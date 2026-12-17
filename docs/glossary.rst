@@ -108,19 +108,22 @@ Validation Terms
 
    gate
       A validation check that returns PASS, WARN, HALT, or SKIP status.
-      Gates form the first line of defense against data leakage.
+      A gate judges one thing; no gate shows that a pipeline is free of leakage.
       See :mod:`temporalcv.gates`.
 
    HALT
-      Gate status indicating critical failure. Pipeline should stop and
-      investigate before proceeding. Typically indicates data leakage.
+      Gate status that asks for an explanation before proceeding. From
+      ``gate_signal_verification`` it means that the model has signal, which is
+      expected of a model that works. From the other gates it means that a
+      limit was broken.
 
    WARN
       Gate status indicating potential issue. Pipeline may continue but
       results should be interpreted with caution.
 
    PASS
-      Gate status indicating check passed. No evidence of problems found.
+      Gate status indicating that the check found nothing. From
+      ``gate_signal_verification`` it means that the model has no detectable signal.
 
    SKIP
       Gate status indicating check was skipped due to insufficient data

@@ -16,14 +16,14 @@ pip install temporalcv
 Verify installation:
 ```python
 import temporalcv
-print(temporalcv.__version__)  # Should print "2.0.0"
+print(temporalcv.__version__)
 ```
 
 ### Python version requirements
 
-temporalcv requires Python 3.9 or higher. Check your version:
+temporalcv requires Python 3.10 or higher. Check your version:
 ```bash
-python --version  # Must be >= 3.9
+python --version  # Must be >= 3.10
 ```
 
 ### Optional dependencies
@@ -50,29 +50,42 @@ Some features require additional packages:
 2. **Overfitting to test period** — Model memorized test patterns during development
 3. **Weak baseline** — Wrong persistence lag or inappropriate baseline model
 
-**Solution**: Run `gate_signal_verification()` first to confirm whether signal exists; if it does, investigate whether the source is legitimate temporal structure or feature leakage:
-```python
-from temporalcv.gates import gate_signal_verification
+**Solution**: Check that the baseline is the real persistence forecast, `y[t-h]`, on the same test rows.
+Then leave the features out one at a time: the
+[leakage tutorial](tutorials/leakage_detection.md#finding-the-leaky-feature) shows the code.
+`gate_signal_verification()` does not answer this question, because it HALTs on honest signal too.
 
-result = gate_signal_verification(model, X, y, n_shuffles=100)
-if result.status == GateStatus.HALT:
-    print("Signal detected — investigate feature engineering for leakage.")
-```
+### "Why does gate_signal_verification HALT?"
 
-### "gate_signal_verification returns high p-value even with leakage"
+**Not a problem**: the model has signal, which is expected of a model that works. The gate compares the
+model with itself on shuffled targets; it cannot tell honest signal from leakage. Do not stop a pipeline
+on it.
 
-**Problem**: Insufficient shuffles to detect small effects.
+### "gate_signal_verification can never HALT"
+
+**Problem**: Too few shuffles. The gate warns when this is so.
 
 **Explanation**:
-- Minimum p-value is `1/(n_shuffles+1)`
-- For p<0.05, need `n_shuffles >= 19`
-- For p<0.01, need `n_shuffles >= 99`
+- Minimum p-value is `1/(n_shuffles+1)`, and a HALT needs a p-value below `alpha`
+- For `alpha=0.05`, use `n_shuffles >= 20`
+- For `alpha=0.01`, use `n_shuffles >= 100`
 
 **Solution**: Use more shuffles:
 ```python
 # Default is 100, which allows p-values down to ~0.01
 result = gate_signal_verification(model, X, y, n_shuffles=100)
 ```
+
+### "A gate raises ValueError: X contains NaN values"
+
+**Problem**: An input is NaN or infinite. NaN makes every comparison false, so a gate that went on would
+return PASS.
+
+**Solution**: Drop or fill the rows before calling the gate. Lag features leave NaN in the first rows.
+
+### "The report says SKIP"
+
+**Problem**: Every gate was skipped, or the report holds no gate. Nothing was checked.
 
 ### "gate_temporal_boundary returns HALT"
 
@@ -97,6 +110,8 @@ cv = WalkForwardCV(n_splits=5, horizon=12, extra_gap=0, test_size=12)
 **Causes**:
 1. Gap enforcement reduces available splits
 2. Train/test sizes are too large for dataset
+
+`split` warns when this happens.
 
 **Solution**: Check with `get_n_splits()`:
 ```python

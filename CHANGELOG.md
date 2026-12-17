@@ -7,8 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Checks that passed when they had checked nothing now say so, and the documentation says what the
+signal gate means. No fold changes. The only statistics that change are those whose automatic bandwidth or
+block length is a cube root (#59, #61).
+
+### Changed
+
+- **A report with nothing judged has the status `"SKIP"`, not `"PASS"`.** This holds for
+  `ValidationReport.status` and `StratifiedValidationReport.status` when every gate was skipped or
+  there was no gate. Code that tests `report.status == "PASS"` now refuses such a report; code that
+  tests only for `"HALT"` behaves as before.
+- **Gates raise `ValueError` on NaN or infinite input**, naming the argument. NaN makes every
+  comparison false, so a gate given NaN returned PASS. A model whose predictions are not finite raises
+  too, also when it diverges only on the shuffled targets of `gate_signal_verification`.
+  `check_suspicious_improvement` and `check_against_ar1_bounds` do the same. An infinite threshold or
+  tolerance still switches a check off.
+- **`GateStatus` members equal their names**: `result.status == "HALT"` is now true when the gate
+  HALTs. It was always false, so a check written that way never fired. `str(result.status)` is
+  unchanged (`"GateStatus.HALT"`).
+- **`gate_signal_verification` warns when it can never HALT**, naming the smallest `n_shuffles` that
+  can: 20 at `alpha=0.05`, 100 at `alpha=0.01`. The earlier text said 19. The permutation test raises
+  when `alpha <= 0`.
+- **The splitters warn when they do less than they were asked.** `WalkForwardCV.split` warns when it
+  yields fewer than `n_splits` folds and when the first expanding fold is shorter than `window_size`.
+  `TimeSeriesCrossValidator` warns that `expanding=False` does not slide (#62), and when the first
+  fold is shorter than a given `min_train_size`. The folds are the same as before.
+- The recommendation of `gate_suspicious_improvement` and `check_suspicious_improvement` no longer sends
+  you to the shuffled target test. It says to check the baseline and to leave features out one at a time.
+
 ### Fixed
 
+- **The quickstart runs as printed** (#68). It raised at its second step, and compared the model with a
+  forecast of zeros under the name of persistence. The README's `mase` call had the wrong arguments.
+  Both pages, and the leakage tutorial, are now run by the test suite, which also compares the outputs
+  they show.
+- **The documentation no longer calls `gate_signal_verification` a leakage detector.** It HALTs on
+  every model that has signal, honest or leaked. The pages, examples and notebooks now say so, read
+  that gate by itself, and use `gate_suspicious_improvement` against persistence to question a result.
+  Several pages described gates that do not exist (`gate_regime_leakage`, `gate_feature_correlation`);
+  those passages are gone.
+- Notebook 06 presented as safe two sets of features that contained the target, and explained the leak
+  of an unshifted rolling window wrongly. The notebook, example 16 and the failure guides now say that the
+  window leaks because it contains the value being forecast, and that no gate finds this reliably.
+- `examples/10_end_to_end_pipeline.py` trained on targets from inside its test period while reporting that
+  its gates had passed, and its "last week" baseline was the load eight days earlier. Both are corrected.
+- The documented rule of `gate_temporal_boundary` was one row short of the rule the code applies:
+  `test_start_idx - train_end_idx - 1 >= horizon + extra_gap`.
 - AIC and BIC lag selection now compare only finite scores and raise `ValueError`
   when no candidate has a finite score. Previously, an all-zero series could
   silently select lag 1 and suggest a misleading cross-validation gap (#52).

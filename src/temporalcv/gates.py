@@ -3,7 +3,7 @@ Validation Gates Module.
 
 Three-stage validation framework with HALT/PASS/WARN/SKIP decisions:
 
-1. **External validation**: Shuffled target, Synthetic AR(1)
+1. **External validation**: Signal verification (shuffled target), Synthetic AR(1)
 2. **Internal validation**: Suspicious improvement detection
 3. **Statistical validation**: Residual diagnostics
 
@@ -33,6 +33,7 @@ Example
 ...     run_gates,
 ...     gate_signal_verification,
 ...     gate_suspicious_improvement,
+...     gate_temporal_boundary,
 ... )
 >>>
 >>> # AR(1) series with a lag-1 feature, so the model has genuine signal
@@ -44,18 +45,17 @@ Example
 >>> y = series[1:]
 >>> model = Ridge()
 >>>
->>> # Signal verification: does model have predictive power?
->>> signal_result = gate_signal_verification(model, X, y, random_state=0)
->>> signal_result.status.name in {"HALT", "WARN", "PASS"}
-True
+>>> # Does the model have signal? HALT is expected of a model that works: read it by itself
+>>> gate_signal_verification(model, X, y, random_state=0).status.name
+'HALT'
 >>>
->>> # Run multiple gates
+>>> # The report to stop on: is the gain over persistence plausible, and the gap long enough?
 >>> report = run_gates(gates=[
-...     signal_result,
-...     gate_suspicious_improvement(0.8, 1.0, threshold=0.20),
+...     gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0),
+...     gate_temporal_boundary(train_end_idx=99, test_start_idx=101, horizon=1),
 ... ])
->>> report.status in {"HALT", "WARN", "PASS"}
-True
+>>> report.status
+'PASS'
 
 References
 ----------
@@ -73,6 +73,7 @@ References
 
 from __future__ import annotations
 
+import math
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -83,17 +84,40 @@ import numpy as np
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import require_finite, require_not_nan
 from temporalcv.cv import WalkForwardCV
 from temporalcv.protocols import SupportsFitPredict
 
 
-class GateStatus(Enum):
-    """Validation gate status."""
+class GateStatus(str, Enum):
+    """
+    Validation gate status.
 
-    HALT = "HALT"  # Critical failure - stop and investigate
+    Each member equals its name, so ``status == "HALT"`` and
+    ``status == GateStatus.HALT`` hold together, for a gate and for a report.
+    """
+
+    HALT = "HALT"  # Needs an explanation before going on
     WARN = "WARN"  # Caution - continue but verify
-    PASS = "PASS"  # Validation passed
+    PASS = "PASS"  # The check found nothing; not clearance to deploy
     SKIP = "SKIP"  # Insufficient data to run gate
+
+    def __str__(self) -> str:
+        """Print as ``GateStatus.HALT`` on every supported Python version."""
+        return f"{type(self).__name__}.{self.name}"
+
+
+def _aggregate_status(gates: list[GateResult]) -> str:
+    """
+    Return HALT if any gate HALTed, else WARN if any WARNed, else PASS if any PASSed.
+
+    When every gate was skipped, or there was none, nothing was judged: SKIP, not PASS.
+    """
+    statuses = {gate.status for gate in gates}
+    for status in (GateStatus.HALT, GateStatus.WARN, GateStatus.PASS):
+        if status in statuses:
+            return status.name
+    return GateStatus.SKIP.name
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -160,18 +184,15 @@ class ValidationReport:
     @property
     def status(self) -> str:
         """
-        Overall status: HALT if any HALT, WARN if any WARN, else PASS.
+        Overall status: HALT if any HALT, WARN if any WARN, PASS if any PASS, else SKIP.
 
         Returns
         -------
         str
-            "HALT", "WARN", or "PASS"
+            "HALT", "WARN", "PASS", or "SKIP". "SKIP" means that no gate judged
+            anything: the report is empty, or every gate was skipped.
         """
-        if any(g.status == GateStatus.HALT for g in self.gates):
-            return "HALT"
-        if any(g.status == GateStatus.WARN for g in self.gates):
-            return "WARN"
-        return "PASS"
+        return _aggregate_status(self.gates)
 
     @property
     def failures(self) -> list[GateResult]:
@@ -294,6 +315,16 @@ def _compute_cv_mae(
     return mae
 
 
+def _require_finite_mae(mae: float, target: str = "target") -> None:
+    """Raise if the model's predictions left no finite error to judge."""
+    if not math.isfinite(mae):
+        raise ValueError(
+            f"The model's out-of-sample MAE is {mae}: it returned non-finite predictions "
+            f"on at least one fold of the {target}. Check that the model fits before "
+            "running the gate."
+        )
+
+
 # =============================================================================
 # Stage 1: External Validation Gates
 # =============================================================================
@@ -326,9 +357,11 @@ def gate_signal_verification(
     be legitimate temporal patterns OR data leakage.
 
     Interpretation:
-    - HALT: Model has signal → investigate source (leakage vs legitimate)
-    - PASS: Model has no signal → concerning (learned nothing)
-    - WARN: Marginal signal → proceed with caution
+    - HALT: Model has signal → expected of a model that works; find its source
+    - PASS: Model has no detectable signal → concerning (learned nothing)
+
+    The gate returns no other status. It cannot tell legitimate signal from leakage:
+    compare with persistence (``gate_suspicious_improvement``) for that.
 
     Parameters
     ----------
@@ -345,8 +378,9 @@ def gate_signal_verification(
         - ``method="permutation"``: default=100 (statistically rigorous)
 
         **Power analysis** [T1]: With n permutations, the minimum achievable
-        p-value is 1/(n+1). For p < 0.05, use n >= 19. For p < 0.01, use n >= 99.
-        See Phipson & Smyth (2010).
+        p-value is 1/(n+1), and the gate HALTs when p < ``alpha``. For alpha = 0.05,
+        use n >= 20. For alpha = 0.01, use n >= 100. With fewer, the permutation test
+        can never HALT, and the gate warns. See Phipson & Smyth (2010).
     threshold : float, default=0.05
         Maximum allowed improvement ratio over shuffled baseline.
         Only used when ``method="effect_size"``.
@@ -491,17 +525,12 @@ def gate_signal_verification(
     if method not in ("effect_size", "permutation"):
         raise ValueError(f"method must be 'effect_size' or 'permutation', got {method!r}")
 
-    # Validate no NaN values
-    if np.any(np.isnan(X)):
-        raise ValueError(
-            "X contains NaN values. Clean data before processing. "
-            "Use np.nan_to_num() or dropna() to handle missing values."
-        )
-    if np.any(np.isnan(y)):
-        raise ValueError(
-            "y contains NaN values. Clean data before processing. "
-            "Use np.nan_to_num() or dropna() to handle missing values."
-        )
+    # The gate HALTs when p < alpha, and no p-value is 0 or below
+    if method == "permutation" and not alpha > 0:
+        raise ValueError(f"alpha must be > 0, got {alpha}")
+    require_not_nan(threshold=threshold)
+
+    require_finite(X=X, y=y)
 
     # Validate shapes
     if X.shape[0] != len(y):
@@ -524,14 +553,16 @@ def gate_signal_verification(
     effective_n_shuffles = n_shuffles
     if strict and method == "permutation":
         effective_n_shuffles = max(n_shuffles, 199)  # p-value resolution of 0.005
-    elif method == "permutation" and n_shuffles < 19:
-        # Warn about insufficient power with small n_shuffles in permutation mode
-        # With n=19, min p-value is 1/20 = 0.05 (just at 5% level)
+    if method == "permutation" and 1 / (effective_n_shuffles + 1) >= alpha:
+        # The gate HALTs when p < alpha, and the smallest p-value is 1 / (n_shuffles + 1)
+        smallest_n = math.floor(1 / alpha)
+        if 1 / (smallest_n + 1) >= alpha:  # 1 / alpha was rounded down
+            smallest_n += 1
         warnings.warn(
-            f"n_shuffles={n_shuffles} provides limited statistical power for permutation test. "
-            f"Minimum achievable p-value is 1/{n_shuffles + 1} ≈ {1 / (n_shuffles + 1):.3f}. "
-            f"Use n_shuffles >= 19 for p < 0.05, or n_shuffles >= 99 for p < 0.01. "
-            f"See Phipson & Smyth (2010) for permutation test power analysis.",
+            f"n_shuffles={effective_n_shuffles} gives the permutation test limited statistical "
+            f"power: it can never HALT at alpha={alpha}. The smallest achievable p-value is "
+            f"1/{effective_n_shuffles + 1} ≈ {1 / (effective_n_shuffles + 1):.3f}, and HALT needs "
+            f"p < alpha. Use n_shuffles >= {smallest_n}. See Phipson & Smyth (2010).",
             UserWarning,
             stacklevel=2,
         )
@@ -583,6 +614,7 @@ def gate_signal_verification(
     # Compute out-of-sample MAE on real target using DRY helper
     result = _compute_cv_mae(model, X, y, n_cv_splits=n_cv_splits, return_errors=True)
     mae_real, errors_real = result  # type: ignore[misc]
+    _require_finite_mae(mae_real)
 
     # Compute out-of-sample MAE on shuffled targets
     shuffled_maes: list[float] = []
@@ -596,6 +628,8 @@ def gate_signal_verification(
             float,
             _compute_cv_mae(shuffle_model, X, y_shuffled, n_cv_splits=n_cv_splits),
         )
+        # A NaN compares as "worse than the model", and would count as evidence of signal
+        _require_finite_mae(mae_shuffled, "shuffled target")
         shuffled_maes.append(mae_shuffled)
 
     mae_shuffled_avg = float(np.mean(shuffled_maes))
@@ -795,6 +829,9 @@ def gate_synthetic_ar1(
     gate_signal_verification : Signal verification via permutation test.
     gate_theoretical_bounds : Test against estimated AR(1) from real data.
     """
+    require_finite(sigma=sigma)
+    require_not_nan(tolerance=tolerance)
+
     # Validate phi for stationarity
     if not (-1 < phi < 1):
         raise ValueError(
@@ -827,6 +864,7 @@ def gate_synthetic_ar1(
     # Compute out-of-sample MAE using DRY helper
     result = _compute_cv_mae(model, X, y, n_cv_splits=n_cv_splits, return_errors=True)
     model_mae, errors_arr = result  # type: ignore[misc]
+    _require_finite_mae(model_mae)
 
     # Theoretical optimal MAE for AR(1) 1-step forecast
     # Optimal predictor is phi * y_{t-1}, error is sigma * epsilon
@@ -928,14 +966,17 @@ def gate_suspicious_improvement(
     Notes
     -----
     Experience shows that genuine forecasting improvements are modest.
-    If your model shows 40%+ improvement over persistence, verify with
-    shuffled target test before trusting the results.
+    If your model shows 40%+ improvement over persistence, look for a feature
+    that could not be known when the forecast was made.
 
     See Also
     --------
-    gate_signal_verification : Signal verification if improvement seems too good.
+    gate_signal_verification : Tests whether the model has any signal.
     gate_theoretical_bounds : Check against AR(1) theoretical minimum.
     """
+    require_finite(model_metric=model_metric, baseline_metric=baseline_metric)
+    require_not_nan(threshold=threshold, warn_threshold=warn_threshold)
+
     if baseline_metric <= 0:
         return GateResult(
             name="suspicious_improvement",
@@ -961,7 +1002,10 @@ def gate_suspicious_improvement(
             metric_value=improvement,
             threshold=threshold,
             details=details,
-            recommendation="Run shuffled target test. This improvement is suspicious.",
+            recommendation=(
+                "Check that the baseline is the persistence forecast, then leave features out "
+                "one at a time to find one that could not be known when the forecast was made."
+            ),
         )
 
     if improvement > warn_threshold:
@@ -1014,15 +1058,22 @@ def gate_temporal_boundary(
 
     Notes
     -----
-    For h-step ahead forecasting, the last training observation should be
-    at least h periods before the first test observation to prevent leakage.
+    For h-step ahead forecasting, at least h rows are left out between the last
+    training observation and the first test observation.
 
-    Required: test_start_idx >= train_end_idx + horizon + extra_gap
+    Required: test_start_idx - train_end_idx - 1 >= horizon + extra_gap
 
     See Also
     --------
     WalkForwardCV : CV class that enforces separation automatically.
     """
+    require_finite(
+        train_end_idx=train_end_idx,
+        test_start_idx=test_start_idx,
+        horizon=horizon,
+        extra_gap=extra_gap,
+    )
+
     required_gap = horizon + extra_gap
     actual_gap = test_start_idx - train_end_idx - 1
 
@@ -1218,12 +1269,7 @@ def gate_residual_diagnostics(
 
     residuals = np.asarray(residuals)
 
-    # Validate no NaN values
-    if np.any(np.isnan(residuals)):
-        raise ValueError(
-            "residuals contains NaN values. Clean data before processing. "
-            "Use np.nan_to_num() or dropna() to handle missing values."
-        )
+    require_finite(residuals=residuals)
 
     n = len(residuals)
 
@@ -1427,6 +1473,8 @@ def gate_theoretical_bounds(
     """
     y = np.asarray(y_train, dtype=np.float64)
     n = len(y)
+    require_finite(model_mae=model_mae, y_train=y)
+    require_not_nan(tolerance=tolerance)
 
     # Minimum sample size for reliable ACF estimation
     if n < 30:
@@ -1605,27 +1653,14 @@ class StratifiedValidationReport:
     @property
     def status(self) -> str:
         """
-        Overall status: HALT if any HALT, WARN if any WARN, else PASS.
+        Overall status: HALT if any HALT, WARN if any WARN, PASS if any PASS, else SKIP.
 
         Checks both overall and per-regime results.
         """
-        # Check overall
-        if self.overall.status == "HALT":
-            return "HALT"
-
-        # Check per-regime
+        gates = list(self.overall.gates)
         for report in self.by_regime.values():
-            if any(g.status == GateStatus.HALT for g in report.gates):
-                return "HALT"
-
-        # Check for warnings
-        if self.overall.status == "WARN":
-            return "WARN"
-        for report in self.by_regime.values():
-            if any(g.status == GateStatus.WARN for g in report.gates):
-                return "WARN"
-
-        return "PASS"
+            gates.extend(report.gates)
+        return _aggregate_status(gates)
 
     def summary(self) -> str:
         """Return human-readable summary with regime breakdown."""
@@ -1756,6 +1791,8 @@ def run_gates_stratified(
             regime_counts={},
             masked_regimes=[],
         )
+
+    require_finite(actuals=actuals, predictions=predictions)
 
     # Get regime labels
     if isinstance(regimes, str) and regimes == "auto":

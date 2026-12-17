@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from temporalcv._validation import require_finite, require_not_nan
 from temporalcv.gates import GateResult, GateStatus
 from temporalcv.simulators import simulate_ar
 
@@ -283,6 +284,9 @@ def check_against_ar1_bounds(
     >>> result.status.value
     'PASS'
     """
+    require_finite(model_mse=model_mse, phi=phi, sigma_sq=sigma_sq)
+    require_not_nan(tolerance=tolerance)
+
     try:
         theoretical_mse = theoretical_ar1_mse_bound(phi=phi, sigma_sq=sigma_sq, h=h)
     except ValueError as e:

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Rigorous cross-validation for time series with leakage detection and gap enforcement.</strong>
+  <strong>Rigorous cross-validation for time series with leakage checks and gap enforcement.</strong>
 </p>
 
 <p align="center">
@@ -31,21 +31,61 @@ pip install temporalcv
 
 ## Quick Start
 
-Validate your model for temporal leakage in 4 lines:
+Does the model beat the naive forecast, and is the result too good to be true?
 
 ```python
-from temporalcv import run_gates
-from temporalcv.gates import gate_signal_verification
+import numpy as np
+from sklearn.linear_model import Ridge
 
-report = run_gates([gate_signal_verification(model, X, y, n_shuffles=100)])
-print(report.status)  # HALT, WARN, or PASS
+from temporalcv import WalkForwardCV
+from temporalcv.gates import gate_signal_verification, gate_suspicious_improvement
+
+# A persistent series: forecast s[t]. The naive (persistence) forecast is s[t-1].
+rng = np.random.default_rng(0)
+s = np.zeros(400)
+for t in range(1, 400):
+    s[t] = 0.95 * s[t - 1] + rng.standard_normal()
+y, naive = s[2:], s[1:-1]
+
+lags = np.column_stack([s[1:-1], s[:-2]])           # s[t-1], s[t-2]: known in time
+centred = np.convolve(s, np.ones(5) / 5, "same")    # averages s[t-2] ... s[t+2]: a leak
+leaky = np.column_stack([lags, centred[2:]])
+
+
+def walk_forward_mae(X):
+    """Out-of-sample MAE of the model and of the naive forecast, on the same rows."""
+    model_errors, naive_errors = [], []
+    for train, test in WalkForwardCV(n_splits=5, horizon=1, test_size=40).split(X):
+        predicted = Ridge().fit(X[train], y[train]).predict(X[test])
+        model_errors.extend(np.abs(y[test] - predicted))
+        naive_errors.extend(np.abs(y[test] - naive[test]))
+    return np.mean(model_errors), np.mean(naive_errors)
+
+
+signal_lags = gate_signal_verification(Ridge(), lags, y, random_state=0)
+signal_leaky = gate_signal_verification(Ridge(), leaky, y, random_state=0)
+improvement_lags = gate_suspicious_improvement(*walk_forward_mae(lags))
+improvement_leaky = gate_suspicious_improvement(*walk_forward_mae(leaky))
+
+for result in (signal_lags, signal_leaky, improvement_lags, improvement_leaky):
+    print(result)
 ```
 
-| Status | Meaning |
-|--------|---------|
-| **HALT** | Signal detected — investigate (legitimate temporal pattern or leakage?) |
-| **WARN** | Marginal signal — proceed with caution |
-| **PASS** | No signal — model has no detectable predictive power |
+```text
+[HALT] signal_verification: Permutation test: p=0.0099 < α=0.05 (model has signal)
+[HALT] signal_verification: Permutation test: p=0.0099 < α=0.05 (model has signal)
+[PASS] suspicious_improvement: Improvement 1.5% is reasonable
+[HALT] suspicious_improvement: Model 38.1% better than baseline (max: 20%)
+```
+
+Both models carry signal, so the signal gate HALTs on both: it cannot tell a useful lag from
+a leak. The comparison with the naive forecast can.
+
+| Gate | HALT means | PASS means |
+|------|------------|------------|
+| `gate_signal_verification` | The model predicts better than it does on shuffled targets. Expected of a model that works; find out where the signal comes from | No detectable signal: check the features |
+| `gate_suspicious_improvement` | More than 20% better than the naive forecast: look for a leak | The improvement is plausible |
+| `gate_temporal_boundary` | The gap between training and test is shorter than the horizon | The gap is long enough |
 
 ---
 
@@ -54,7 +94,7 @@ print(report.status)  # HALT, WARN, or PASS
 Standard cross-validation shuffles data randomly. For time series, this means training on future data to predict the past — a form of data leakage that inflates metrics.
 
 temporalcv provides:
-- **Leakage detection** via validation gates (shuffled target test, suspicious improvement)
+- **Leakage checks** via validation gates (implausible improvement, train/test gap, AR(1) bounds), and a shuffled-target test for signal
 - **Gap enforcement** for h-step forecasting (no lag-feature contamination)
 - **High-persistence metrics** (MASE, MC-SS) that measure actual skill
 - **Conformal coverage** with caveats: marginal under exchangeability; time-series autocorrelation can invalidate the guarantee — use `AdaptiveConformalPredictor` (Gibbs & Candès 2021) for distribution-shift handling
@@ -66,7 +106,7 @@ temporalcv provides:
 | Feature | temporalcv | sklearn | sktime | darts |
 |---------|:----------:|:-------:|:------:|:-----:|
 | Horizon-derived gap (auto) | ✓ | Manual¹ | Manual | Manual |
-| Leakage detection gates | ✓ | ✗ | ✗ | ✗ |
+| Leakage checks as gates | ✓ | ✗ | ✗ | ✗ |
 | Conformal prediction | ✓ | ✗ | Partial | ✓ |
 | sklearn-compatible API | ✓ | ✓ | ✓ | ✗ |
 | Statistical tests (DM, PT) | ✓ | ✗ | Partial | ✗ |
@@ -77,11 +117,11 @@ temporalcv provides:
 
 ## Core Features
 
+The blocks below continue from the Quick Start.
+
 ### Walk-Forward CV with Gap
 
 ```python
-from temporalcv import WalkForwardCV
-
 cv = WalkForwardCV(
     window_type="sliding",
     window_size=104,    # 2 years of weekly data
@@ -89,37 +129,47 @@ cv = WalkForwardCV(
     test_size=1
 )
 
-for train_idx, test_idx in cv.split(X, y):
-    model.fit(X[train_idx], y[train_idx])
-    pred = model.predict(X[test_idx])
+for train, test in cv.split(lags):
+    model = Ridge().fit(lags[train], y[train])
+    predicted = model.predict(lags[test])
 ```
 
-The `horizon` parameter enforces a gap between training and test sets, preventing lagged features from leaking target information.
+The `horizon` parameter sets the gap between the training and the test set, so a training target never reaches into the test period.
 
 ### Validation Gates
 
 ```python
-from temporalcv.gates import gate_signal_verification, gate_suspicious_improvement
+from temporalcv import run_gates
+from temporalcv.gates import gate_temporal_boundary
 
-gates = [
-    gate_signal_verification(model, X, y, n_shuffles=100),
-    gate_suspicious_improvement(model_mae, baseline_mae, threshold=0.20),
-]
-
-report = run_gates(gates)
+report = run_gates([
+    gate_suspicious_improvement(*walk_forward_mae(lags)),
+    gate_temporal_boundary(train_end_idx=train[-1], test_start_idx=test[0], horizon=2),
+])
 if report.status == "HALT":
-    raise ValueError(f"Signal detected — investigate: {report.summary()}")
+    raise ValueError(report.summary())
 ```
+
+A report HALTs when any of its gates does. Leave the signal gate out of a report that stops a pipeline: it would stop every model that works.
 
 ### High-Persistence Metrics
 
 When your series is "sticky" (ACF(1) > 0.9), standard MAE lies — predicting "same as yesterday" looks great but adds no value.
 
 ```python
-from temporalcv.metrics import mase, mc_skill_score
+from temporalcv import compute_move_threshold
+from temporalcv.metrics import compute_naive_error, mase, mc_skill_score
 
-print(f"MASE: {mase(actual, predicted, y_train):.3f}")
-print(f"MC-SS: {mc_skill_score(actual, predicted):.3f}")
+train, test = np.arange(300), np.arange(301, 398)
+predicted = Ridge().fit(lags[train], y[train]).predict(lags[test])
+
+# Scale by the naive error of the training data
+print(f"MASE: {mase(predicted, y[test], compute_naive_error(y[train])):.3f}")
+
+# Skill on moves: pass changes, not levels, and a threshold from the training data
+threshold = compute_move_threshold(np.diff(y[train]))
+score = mc_skill_score(y[test] - naive[test], predicted - naive[test], threshold=threshold)
+print(f"MC-SS: {score:.3f}")
 ```
 
 | Metric | What It Measures |
@@ -133,13 +183,15 @@ print(f"MC-SS: {mc_skill_score(actual, predicted):.3f}")
 
 ```mermaid
 flowchart TD
-    A[Data + Model] --> B{Validation Gates}
-    B -->|HALT| C[Stop & Investigate]
-    B -->|WARN| D[Proceed with Caution]
-    B -->|PASS| E[Walk-Forward CV]
-    E --> F[Statistical Tests]
-    F --> G[Deploy]
+    A[Data + Model] --> B[Walk-Forward CV, gap from the horizon]
+    B --> C[Signal gate: does the model carry signal?]
+    C -->|PASS: no signal| D[Check features and horizon]
+    C -->|HALT: signal| E[Improvement and boundary gates]
+    E -->|HALT| F[Stop: look for a leak]
+    E -->|WARN or PASS| G[Statistical tests against the naive forecast]
 ```
+
+No status is clearance to deploy: a PASS says that one check found nothing.
 
 ---
 
@@ -157,7 +209,7 @@ See the [failure examples gallery](examples/) for detailed walkthroughs:
 - [16: Rolling Stats Leak](examples/16_failure_rolling_stats.py)
 - [17: Threshold Leak](examples/17_failure_threshold_leak.py)
 - [19: Missing Gap](examples/19_failure_missing_gap.py)
-- [20: KFold Trap](examples/20_failure_kfold.py) — 47.8% fake improvement
+- [20: KFold Trap](examples/20_failure_kfold.py) — walk-forward MAE is 47.8% higher than the KFold MAE for the same model
 
 ---
 
@@ -191,10 +243,10 @@ pip install temporalcv[all]          # Everything
 
 | Test | Reference | Result |
 |------|-----------|--------|
-| DM test golden values | R `forecast::dm.test()` | ✓ Match |
+| DM statistic, h = 1 | R `forecast::dm.test()` 9.0.2, same data ([record](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/tooling/e13_dm_vs_r.out)) | Agrees to 1e-14. For h > 1 the variance estimator differs, and so do the numbers |
 | Type I error rate | 500 Monte Carlo sims | 5% ± 2% |
 | Conformal coverage | Synthetic AR(1) | 95% nominal |
-| Benchmark | M4 Competition (4,773 series) | ✓ Validated |
+| Benchmark | M4 Competition (4,773 series) | Historical: 94.7% of the series were scored before M4's official forecast origin ([record](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/resolve/r4_m4_origins.out)). To be rerun |
 
 See [Testing Strategy](https://temporalcv.readthedocs.io/en/latest/testing_strategy.html) for details.
 
@@ -220,7 +272,7 @@ Part of the **Rigorous AI Engineering** ecosystem:
 
 | Project | Description |
 |---------|-------------|
-| **temporalcv** (this repo) | Temporal cross-validation with leakage detection |
+| **temporalcv** (this repo) | Temporal cross-validation with leakage checks |
 | [ir-eval](https://github.com/brandon-behring/ir-eval) | Statistical retrieval evaluation with drift detection |
 | [research-kb](https://github.com/brandon-behring/research-kb) | Graph-boosted semantic search for research literature |
 

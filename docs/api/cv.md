@@ -107,6 +107,9 @@ class WalkForwardCV(BaseCrossValidator):
 | `expanding` | Training window grows from start | More data always helps |
 | `sliding` | Fixed-size window slides forward | Recent data more relevant |
 
+**Warnings**: `split` warns when the data hold fewer folds than `n_splits`, and when the first
+expanding fold is shorter than `window_size`. `get_n_splits(X)` returns the number of folds that fit.
+
 ---
 
 #### Methods

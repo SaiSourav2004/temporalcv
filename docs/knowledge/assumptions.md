@@ -134,11 +134,11 @@ These assumptions apply across all modules:
 
 | Assumption | Required For | Violation Consequence | Validation |
 |------------|--------------|----------------------|------------|
-| Temporal relationship | Shuffling destroys signal | False HALT | Not applicable |
+| Features relate to the target | Shuffling breaks the relation | PASS: no signal to find | Not applicable |
 | Model is fit per call | Fresh fit on shuffled | Stale model state | Provided model |
-| n_shuffles ≥ 3 | Stable average | High variance | Default is 5 |
+| n_shuffles ≥ 20 | p < 0.05 is reachable | Can never HALT | Warns; default is 100 |
 
-**Interpretation**: If model beats shuffled target, the features contain temporal structure correlated with target ordering — likely leakage.
+**Interpretation**: If the model beats the shuffled target, it has signal. The signal can be honest or leaked; this gate cannot tell which.
 
 ### gate_synthetic_ar1()
 

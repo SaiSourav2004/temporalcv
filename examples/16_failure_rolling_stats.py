@@ -5,23 +5,22 @@ Example 16: FAILURE CASE — Rolling Statistics on Full Series
 Real-World Failure: Feature Engineering Leakage
 -----------------------------------------------
 One of the most common—and insidious—bugs in time series ML is computing
-rolling statistics on the full dataset BEFORE splitting into train/test.
+rolling statistics without a shift, so that each window includes the current value.
 
-This creates features that encode information about the future:
-- A rolling mean at time t includes values from t+1, t+2, ... if computed
-  on the full series
-- The model learns to use these "leaky" features
-- Test performance looks great, but production fails catastrophically
+This creates features that contain the value being forecast:
+- A rolling mean at time t averages y[t] together with the values before it
+- The model learns to use a feature that cannot be computed when the forecast is made
+- The test score is not the score of a forecast, whether it looks good or bad
 
 This example demonstrates:
-1. How rolling features leak future information
-2. How temporalcv's gate_signal_verification() catches this bug
+1. How rolling features leak the target
+2. Why gate_suspicious_improvement() does not find this leak: the score is bad, not too good
 3. The correct way to compute rolling features
 
 Key Concepts
 ------------
-- Future information leakage through rolling windows
-- gate_signal_verification: Detects unrealistic model signal
+- Target leakage through rolling windows
+- gate_suspicious_improvement: Flags an implausible gain, which this leak does not produce
 - Proper feature engineering with .shift() to prevent lookahead
 """
 
@@ -110,21 +109,17 @@ print("=" * 70)
 
 print(
     """
-The common mistake: compute rolling statistics BEFORE train/test split.
+The common mistake: compute rolling statistics without a shift.
 
-   # WRONG - computes on full series including test data!
+   # WRONG - the window at t contains y[t]!
    df['rolling_mean'] = df['y'].rolling(10).mean()
    train = df[:400]
    test = df[400:]
 
-This creates TWO problems:
-1. The rolling_mean at t includes y[t] itself (current value in feature)
-2. Near train/test boundary, rolling windows span both sets
+The rolling_mean at t includes y[t] itself, the value being forecast.
 
-The model learns to exploit these artifacts, leading to:
-- Overfitting to training data
-- Poor generalization to production
-- Sometimes WORSE test MAE (model confused by self-referential features)
+The model learns to use a feature that will not exist when the forecast is made.
+The test MAE can be better or worse than an honest one. Here it is worse.
 """
 )
 
@@ -172,19 +167,17 @@ How do we detect this kind of bug? Compare to a persistence baseline:
 
 1. Persistence model: predict y[t] = y[t-1] (naïve forecast)
 2. If our model is WORSE than persistence, something is wrong
-3. Features containing the target confuse the model
+3. gate_suspicious_improvement() looks only for results that are too GOOD
 
-Key insight: Self-referential features (rolling mean including current y)
-don't help prediction — they hurt it by creating spurious correlations.
+So the gate PASSes here, and the bug is still there. Read the feature code.
 """
 )
 
 # Compute a persistence baseline for comparison
 # Persistence = predict y[t] = y[t-1]
 y_series = df_wrong["y"].values
-persistence_pred = np.zeros_like(y_series)
-persistence_pred[1:] = y_series[:-1]
-persistence_mae = np.mean(np.abs(y_series[1:] - persistence_pred[1:]))
+persistence_pred = y_series[split_idx - 1 : -1]  # on the same test rows as the model
+persistence_mae = np.mean(np.abs(y_series[split_idx:] - persistence_pred))
 
 print("\n📊 Baseline comparison:")
 print(f"   Persistence MAE (predict y[t-1]): {persistence_mae:.4f}")
@@ -208,6 +201,8 @@ if str(gate_result_wrong.status) == "GateStatus.HALT":
     print("\n🛑 HALT DETECTED!")
     print("   >15% improvement over persistence is suspicious.")
     print("   This often indicates leakage in feature engineering.")
+else:
+    print("\n⚠️  The gate finds nothing. A PASS does not show that the features are clean.")
 
 # =============================================================================
 # PART 4: THE FIX — Rolling Features with .shift() (CORRECT)
@@ -314,7 +309,7 @@ print(f"{'Metric':<30} {'WRONG (Leaky)':<20} {'CORRECT':<20}")
 print("-" * 70)
 print(f"{'Test MAE':<30} {mae_wrong:<20.4f} {mae_correct:<20.4f}")
 print(f"{'Gate Status':<30} {gate_result_wrong.status:<20} {gate_result_correct.status:<20}")
-print(f"{'Production-Ready':<30} {'NO ❌':<20} {'YES ✅':<20}")
+print(f"{'Known when forecasting':<30} {'NO ❌':<20} {'YES ✅':<20}")
 
 # =============================================================================
 # PART 7: Key Takeaways
@@ -338,7 +333,7 @@ print(
 
 3. COMPARE TO PERSISTENCE BASELINE
    - If model is worse than y[t] = y[t-1], features are broken
-   - gate_suspicious_improvement() flags unrealistic improvements
+   - gate_suspicious_improvement() flags only results that are too good
    - Always check: does the model beat a naïve forecast?
 
 4. BEWARE CENTER=TRUE (Related Bug)

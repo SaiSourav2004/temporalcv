@@ -5,7 +5,7 @@ temporalcv Documentation
 
 temporalcv provides rigorous validation tools for time-series forecasting, including:
 
-- **Validation gates** for detecting data leakage
+- **Validation gates** for implausible results, short gaps and models without signal
 - **Walk-forward cross-validation** with gap enforcement
 - **Statistical tests** (Diebold-Mariano, Pesaran-Timmermann)
 - **High-persistence handling** (MC-SS, move thresholds)
@@ -18,15 +18,16 @@ Quick Example
 
 .. code-block:: python
 
-   from temporalcv import run_gates, WalkForwardCV
-   from temporalcv.gates import gate_signal_verification
+   from temporalcv import run_gates
+   from temporalcv.gates import gate_suspicious_improvement, gate_temporal_boundary
 
-   # Run signal verification gate
-   # Note: n_shuffles>=100 required for statistical power in permutation mode
-   gate_result = gate_signal_verification(my_model, X, y, n_shuffles=100)
-   report = run_gates([gate_result])
+   # Stop when the result is too good to be true, or the gap is too short
+   report = run_gates([
+       gate_suspicious_improvement(model_mae, persistence_mae),
+       gate_temporal_boundary(train_end_idx, test_start_idx, horizon=1),
+   ])
    if report.status == "HALT":
-       raise ValueError(f"Signal detected — investigate: {report.failures}")
+       raise ValueError(report.summary())
 
    # Move-conditional metrics for high-persistence series
    from temporalcv import compute_move_threshold, compute_move_conditional_metrics

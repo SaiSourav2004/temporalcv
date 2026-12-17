@@ -23,7 +23,7 @@ After the foundational reading, complete these notebooks:
 | Step | Notebook | Concept |
 |------|----------|---------|
 | 1 | [01_why_temporal_cv](../../notebooks/01_why_temporal_cv.ipynb) | KFold leakage, WalkForwardCV, diagnose your data |
-| 2 | [05_shuffled_target_gate](../../notebooks/05_shuffled_target_gate.ipynb) | Definitive leakage detection |
+| 2 | [05_shuffled_target_gate](../../notebooks/05_shuffled_target_gate.ipynb) | What the shuffled-target test tells you |
 | 3 | [08_validation_workflow](../../notebooks/08_validation_workflow.ipynb) | Complete HALT/WARN/PASS pipeline |
 | 4 | [10_high_persistence_metrics](../../notebooks/10_high_persistence_metrics.ipynb) | MASE, MC-SS, move-conditional metrics |
 
@@ -38,7 +38,7 @@ If you understand ACF, stationarity, and temporal dependence, skip Tier 0:
 | Step | Notebook | Concept |
 |------|----------|---------|
 | 1 | [01_why_temporal_cv](../../notebooks/01_why_temporal_cv.ipynb) | WalkForwardCV, temporalcv gates |
-| 2 | [05_shuffled_target_gate](../../notebooks/05_shuffled_target_gate.ipynb) | Definitive leakage detection |
+| 2 | [05_shuffled_target_gate](../../notebooks/05_shuffled_target_gate.ipynb) | What the shuffled-target test tells you |
 | 3 | [08_validation_workflow](../../notebooks/08_validation_workflow.ipynb) | Complete HALT/WARN/PASS pipeline |
 
 See the [notebooks README](https://github.com/brandon-behring/temporalcv/blob/main/notebooks/README.md) for the complete 14-hour curriculum.
@@ -83,7 +83,7 @@ uncertainty
 - **[Diagnostic Flowchart](diagnostic_flowchart.md)** — Troubleshooting validation failures
 
 **Core Topics:**
-- **[Leakage Detection](leakage_detection.md)** — Detect and prevent data leakage with validation gates
+- **[Leakage Detection](leakage_detection.md)** — What each validation gate can and cannot tell you about a leak
 - **[Walk-Forward CV](walk_forward_cv.md)** — Time-series cross-validation with gap enforcement
 - **[High Persistence](high_persistence.md)** — Handle high-persistence series with MC-SS metrics
 - **[Uncertainty Quantification](uncertainty.md)** — Conformal prediction and bootstrap intervals
@@ -118,7 +118,7 @@ These notebooks teach *how* to detect and prevent common leakage patterns:
 
 | Notebook | Key Concept | Interactive Link |
 |----------|-------------|------------------|
-| 05_shuffled_target_gate | Permutation testing for leakage detection | [Open](../../notebooks/05_shuffled_target_gate.ipynb) |
+| 05_shuffled_target_gate | Permutation test for signal, and what it cannot tell | [Open](../../notebooks/05_shuffled_target_gate.ipynb) |
 | 06_feature_engineering_pitfalls | Safe rolling stats, feature selection | [Open](../../notebooks/06_feature_engineering_pitfalls.ipynb) |
 | 07_threshold_leakage | Regime/percentile computation without lookahead | [Open](../../notebooks/07_threshold_leakage.ipynb) |
 | 08_validation_workflow | Complete HALT/WARN/PASS pipeline | [Open](../../notebooks/08_validation_workflow.ipynb) |

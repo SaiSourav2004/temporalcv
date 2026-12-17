@@ -1,14 +1,13 @@
 # Guardrails: The HALT/WARN/PASS Framework
 
-A decision-tree guide for using temporalcv's validation gates to catch leakage before it corrupts your results.
+How to read temporalcv's validation gates: which HALT means that something is wrong, and which means that the model works.
 
 ---
 
 ## Philosophy
 
-> "Run gates first, train models second."
-
-Validation gates are **pre-flight checks** for your ML pipeline. They catch problems *before* you waste time on model development that will fail in production.
+A gate judges one thing and returns a status. A HALT asks you to explain something before you go on.
+A PASS says that the check found nothing; it is not clearance to deploy.
 
 ---
 
@@ -16,72 +15,48 @@ Validation gates are **pre-flight checks** for your ML pipeline. They catch prob
 
 ```{mermaid}
 graph TD
-    A[Start: New ML Pipeline] --> B{Running gates?}
-    B -->|No| C[Run gate_signal_verification first]
-    B -->|Yes| D{What did gates return?}
-
-    D -->|HALT| E[STOP: Critical issue detected]
-    D -->|WARN| F[Proceed with caution]
-    D -->|PASS| G[Continue to model training]
-
-    E --> H{Which gate HALTed?}
-    H -->|shuffled_target| I[Features encode target position]
-    H -->|temporal_boundary| J[Gap violation for h-step]
-    H -->|suspicious_improvement| K[Unrealistic performance]
-
-    I --> L[Fix: Check .shift on rolling features]
-    J --> M[Fix: Set horizon parameter]
-    K --> N[Fix: Investigate data pipeline]
-
-    L --> C
-    M --> C
-    N --> C
-
-    F --> O[Verify externally before deploying]
-    G --> P[Proceed to WalkForwardCV]
+    A[Walk-forward errors of the model and of persistence] --> B[gate_signal_verification]
+    B -->|PASS| C[No detectable signal: check features and horizon]
+    B -->|HALT| D[Signal: is it plausible?]
+    D --> E[gate_suspicious_improvement]
+    D --> F[gate_temporal_boundary]
+    E -->|HALT| G[Look for a feature that sees the future]
+    F -->|HALT| H[Set the horizon parameter]
+    E -->|PASS or WARN| I[Test against persistence: dm_test]
+    F -->|PASS| I
 ```
 
 ---
 
 ## Gate Reference
 
-### `gate_signal_verification` — The Definitive Leakage Detector
+### `gate_signal_verification` — Is There Signal?
 
-**What it tests**: Whether features encode information about target position (not just value).
+**What it tests**: Whether the model predicts better than it does on shuffled targets.
 
 **How it works**:
-1. Shuffle the target labels randomly
-2. Train your model on shuffled data
-3. If model still performs well → features leak target position
+1. Compute the walk-forward MAE on the real target
+2. Shuffle the target in blocks and compute it again, 100 times by default
+3. The p-value is the share of shuffled runs that do as well
 
 ```python
 from temporalcv.gates import gate_signal_verification
 
-result = gate_signal_verification(
-    model=my_model,
-    X=X,
-    y=y,
-    n_shuffles=100,  # Statistical power requires ≥100
-    test_size=0.2
-)
+result = gate_signal_verification(model, X, y, random_state=0)
 
 print(f"Status: {result.status}")
-print(f"p-value: {result.pvalue:.4f}")
+print(f"p-value: {result.details['pvalue']:.4f}")
 ```
 
 **Interpretation**:
 
 | Status | p-value | Meaning |
 |--------|---------|---------|
-| HALT | < 0.05 | Model beats shuffled baseline → leakage detected |
-| WARN | 0.05-0.10 | Borderline, investigate further |
-| PASS | > 0.10 | No evidence of position encoding |
+| HALT | < 0.05 | The model has signal: expected of a model that works. Check that it is plausible |
+| PASS | >= 0.05 | No detectable signal: check the features and the horizon |
 
-**Common causes of HALT**:
-- Rolling stats without `.shift()`
-- Centered moving averages
-- Lookahead in feature engineering
-- Target leakage in pipeline
+Useful lags and leaked future values both HALT, so this gate cannot tell them apart. It never returns
+WARN or SKIP.
 
 ---
 
@@ -95,13 +70,13 @@ print(f"p-value: {result.pvalue:.4f}")
 from temporalcv.gates import gate_temporal_boundary
 
 result = gate_temporal_boundary(
-    cv=WalkForwardCV(n_splits=5),
+    train_end_idx=99,
+    test_start_idx=100,
     horizon=5,  # 5-step ahead forecast
-    X=X
 )
 
 if result.status == "HALT":
-    print(f"Gap too small: {result.actual_gap} < {result.required_gap}")
+    print(f"Gap too small: {result.details['actual_gap']} < {result.details['required_gap']}")
 ```
 
 **Interpretation**:
@@ -133,45 +108,44 @@ result = gate_suspicious_improvement(
 
 | Improvement | Status | Meaning |
 |-------------|--------|---------|
-| < 5% | PASS | Realistic, typical for good models |
-| 5-20% | PASS | Good improvement, likely valid |
-| 20-50% | WARN | Investigate — possibly valid, often leakage |
-| > 50% | HALT | Almost certainly leakage or bug |
+| Up to 10% | PASS | Plausible |
+| 10-20% | WARN | Verify on other data |
+| More than 20% | HALT | On a persistent series, usually leakage or a bug |
+
+The limits are rules of thumb; set `threshold` and `warn_threshold` for your domain. The baseline must
+be the real persistence forecast, `y[t-h]`.
 
 ---
 
 ## Running Gates in Sequence
 
-The recommended order:
+Read the signal gate by itself, and put in the report the gates whose HALT means that something is wrong:
 
 ```python
+from temporalcv import run_gates
 from temporalcv.gates import (
     gate_signal_verification,
+    gate_suspicious_improvement,
     gate_temporal_boundary,
-    gate_suspicious_improvement
 )
-from temporalcv import run_gates
 
-# 1. Collect gate results
-gate_results = [
-    gate_signal_verification(model, X, y, n_shuffles=100),
-    gate_temporal_boundary(cv, horizon=h),
-    gate_suspicious_improvement(model_mae, baseline_mae),
-]
+# 1. Is there signal?
+signal = gate_signal_verification(model, X, y, random_state=0)
+if signal.status == "PASS":
+    print("No detectable signal: check the features before going on")
 
-# 2. Aggregate into report
-report = run_gates(gate_results)
-
-# 3. Act on status
+# 2. Is the result plausible, and the gap long enough?
+report = run_gates([
+    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_temporal_boundary(train[-1], test[0], horizon=1),
+])
 if report.status == "HALT":
-    print(f"BLOCKED: {report.summary()}")
-    raise ValueError("Fix leakage before proceeding")
+    raise ValueError(report.summary())
 elif report.status == "WARN":
     print(f"CAUTION: {report.summary()}")
-    # Proceed but verify externally
-else:
-    print("PASS: Proceeding to model training")
 ```
+
+A report of skipped gates, or of none, has the status `SKIP`: nothing was checked.
 
 ---
 
@@ -179,10 +153,9 @@ else:
 
 | Phase | Gates to Run | Why |
 |-------|--------------|-----|
-| **Initial exploration** | `shuffled_target` | Catch pipeline bugs early |
-| **Before CV** | `temporal_boundary` | Verify gap is correct |
-| **After CV** | `suspicious_improvement` | Reality check results |
-| **Before deployment** | All gates | Final validation |
+| **Initial exploration** | `gate_signal_verification` | Did the model learn anything? |
+| **Before CV** | `gate_temporal_boundary` | Verify the gap |
+| **After CV** | `gate_suspicious_improvement` | Is the result plausible? |
 
 ---
 
@@ -190,18 +163,10 @@ else:
 
 Gates can occasionally produce false signals. Here's how to diagnose:
 
-### `shuffled_target` False HALT
+### `signal_verification` HALTs on features you trust
 
-**Symptoms**: Gate HALTs but you've verified features are correct.
-
-**Possible causes**:
-- Very strong signal (rare but possible)
-- Deterministic features that naturally correlate with position
-
-**Resolution**:
-1. Increase `n_shuffles` to 500+
-2. Check p-value distribution across multiple runs
-3. If consistently < 0.01, it's likely real leakage
+This is not a false positive: the gate found the signal that the features carry. More shuffles make the
+p-value smaller, not more informative about leakage. Check the improvement over persistence instead.
 
 ### `suspicious_improvement` False WARN
 

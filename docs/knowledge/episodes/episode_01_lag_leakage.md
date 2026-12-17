@@ -20,7 +20,7 @@ train = df[:split_point]
 test = df[split_point:]
 ```
 
-**Problem**: The rolling mean at time `t` in the test set used values from times `t-9` through `t`, some of which may be in the test period. This means future information leaked into the features.
+**Problem**: The rolling mean at time `t` averages `t-9` through `t`. The value at `t` is the one being forecast, so the feature contains part of the answer.
 
 ---
 
@@ -29,83 +29,79 @@ test = df[split_point:]
 Suspiciously good results triggered investigation:
 - Model beat persistence by 28% (threshold: 20%)
 - Improvement held across all horizons (unusual)
-- Model beat shuffled target at p < 0.001
+- Model beat a shuffled target
 
-Running `gate_signal_verification()` revealed the bug:
-
-```python
-result = gate_signal_verification(model, X, y, n_shuffles=100)
-print(result.status)  # HALT
-print(result.message)  # "Model beats shuffled by 32% (max: 5%)"
-```
+The first sign is the evidence: 28% over persistence is more than honest lags explain.
+`gate_suspicious_improvement()` HALTs on it. Beating a shuffled target is not evidence of a bug, because
+every model with signal does.
 
 ---
 
 ## Root Cause Analysis
 
-The bug is subtle because rolling operations are "causal" (they only look backwards). The issue is:
+The bug is subtle because a trailing window looks causal: it never reaches past `t`.
 
-1. When you compute `rolling(10)` on the full series at index `t`, you use values `t-9, t-8, ..., t`
-2. If `t` is in the test set but `t-9` is in the training set, no problem
-3. But if both `t` and `t-5` are in the test set, the rolling mean at `t` used the "future" value at `t-5` that shouldn't be available during training
+1. The row for time `t` is used to forecast the value at `t`
+2. `rolling(10)` at `t` includes that value, with weight 1/10
+3. The same holds in training, so the model learns to use it
 
-**The fix**: Compute rolling features WITHIN each walk-forward split:
+Earlier test values in the window are not the problem. When the forecast for `t` is made, `t-1` is known.
+
+**The fix**: End the window one step earlier:
 
 ```python
 # CORRECT CODE
-for train_idx, test_idx in cv.split(X, y):
-    # Compute features using only training data
-    train_data = df.iloc[train_idx]
-    train_rolling_mean = train_data['price'].rolling(10).mean()
-
-    # For test, extend the rolling window properly
-    extended_data = df.iloc[:test_idx[-1]+1]
-    all_rolling_mean = extended_data['price'].rolling(10).mean()
-    test_rolling_mean = all_rolling_mean.iloc[test_idx]
+df['rolling_mean'] = df['price'].shift(1).rolling(10).mean()
+df['rolling_std'] = df['price'].shift(1).rolling(10).std()
 ```
+
+For a forecast `h` steps ahead, shift by `h`.
 
 ---
 
-## Why gate_signal_verification Catches This
+## Why gate_signal_verification Does Not Settle It
 
-When targets are shuffled randomly:
-- The temporal alignment between features and targets is broken
-- Rolling features no longer have any relationship to the target
-- A legitimate model should NOT beat this random baseline
-
-If the model beats shuffled targets, it means the features encode the target's *position* in the series, not genuine predictive signal.
+The gate shuffles the target, refits, and compares. Honest lags predict the real target better than a
+shuffled one, and so do leaked values. Both HALT. The gate shows that there is signal; the comparison
+with persistence, and leaving the features out one at a time, show whether it is plausible.
 
 ---
 
 ## Prevention Checklist
 
-- [ ] Compute all rolling/lagged features WITHIN walk-forward splits
+- [ ] Shift every rolling and lagged feature by at least the horizon
 - [ ] Verify features don't use information from test indices
-- [ ] Run `gate_signal_verification()` on every model before deployment
+- [ ] Compare every model with persistence: `gate_suspicious_improvement()`
 - [ ] Document all feature computation in the pipeline
 
 ---
 
 ## Test Case
 
+A related leak, a centred window, is large enough for the gate to see. A trailing window that contains
+`y[t]` can pass it: [`examples/16_failure_rolling_stats.py`](../../../examples/16_failure_rolling_stats.py)
+shows one that does.
+
 ```python
-def test_lag_leakage_detection():
-    """Gate should catch rolling features computed on full series."""
-    # Create data with leaky features
-    n = 200
-    y = np.random.randn(n)
-    X_leaky = np.column_stack([
-        y.cumsum(),  # Leaky: uses all data
-        np.roll(y, 1),  # Safe: proper lag
-    ])
+def test_centred_mean_is_implausible():
+    """The improvement gate HALTs on a centred mean, and not on honest lags."""
+    rng = np.random.default_rng(0)
+    series = np.zeros(400)
+    for t in range(1, 400):
+        series[t] = 0.95 * series[t - 1] + rng.standard_normal()
+    y, lags = series[2:], np.column_stack([series[1:-1], series[:-2]])
+    centred = np.convolve(series, np.ones(5) / 5, mode="same")[2:]
 
-    # Train simple model
-    model = LinearRegression()
-    cv = WalkForwardCV(window_size=100)
+    def improvement_gate(X):
+        model_errors, naive_errors = [], []
+        for train, test in WalkForwardCV(n_splits=5, horizon=1, test_size=40).split(X):
+            predicted = Ridge().fit(X[train], y[train]).predict(X[test])
+            model_errors.extend(np.abs(y[test] - predicted))
+            naive_errors.extend(np.abs(y[test] - lags[test, 0]))
+        return gate_suspicious_improvement(np.mean(model_errors), np.mean(naive_errors))
 
-    # Gate should HALT
-    result = gate_signal_verification(model, X_leaky, y)
-    assert result.status == GateStatus.HALT
+    assert improvement_gate(lags).status == GateStatus.PASS
+    assert improvement_gate(np.column_stack([lags, centred])).status == GateStatus.HALT
 ```
 
 ---

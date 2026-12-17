@@ -9,8 +9,8 @@ Run this example:
     python examples/00_quickstart.py
 
 What you'll learn:
-    1. How validation gates catch data leakage
-    2. The HALT/WARN/PASS decision framework
+    1. How to compare a model with persistence, y[t-1]
+    2. What a HALT means from each validation gate
     3. Basic walk-forward cross-validation
 """
 
@@ -35,7 +35,7 @@ X, y = X[5:], y[5:]  # Remove NaN rows
 cv = WalkForwardCV(n_splits=5, extra_gap=1, test_size=20)
 print("Walk-Forward CV splits:")
 for i, (train, test) in enumerate(cv.split(X, y)):
-    print(f"  Fold {i+1}: train={len(train)}, test={len(test)}, gap enforced")
+    print(f"  Fold {i + 1}: train={len(train)}, test={len(test)}, gap enforced")
 
 # Step 2: Fit model and compute errors
 model = Ridge(alpha=1.0)
@@ -51,24 +51,23 @@ model_mae = np.mean(all_errors)
 baseline_mae = np.mean(persistence_errors)
 print(f"\nModel MAE: {model_mae:.4f}")
 print(f"Baseline MAE: {baseline_mae:.4f}")
-print(f"Improvement: {(1 - model_mae/baseline_mae)*100:.1f}%")
+print(f"Improvement: {(1 - model_mae / baseline_mae) * 100:.1f}%")
 
-# Step 3: Run validation gates
+# Step 3: Does the model have signal? A HALT says yes: expected of a model that works
+print("\n--- Signal ---")
+print(gate_signal_verification(model, X, y, random_state=42))
+
+# Step 4: Is the result too good to be true? This is the report to stop on
 print("\n--- Validation Gates ---")
-gates = [
-    gate_signal_verification(model, X, y, n_shuffles=100, random_state=42),
-    gate_suspicious_improvement(model_mae, baseline_mae, threshold=0.20),
-]
-report = run_gates(gates)
+report = run_gates([gate_suspicious_improvement(model_mae, baseline_mae, threshold=0.20)])
 print(report.summary())
 
-# Step 4: Make decision
 if report.status == "HALT":
-    print("\n⛔ HALT: Investigate before deploying!")
+    print("\nHALT: implausible improvement. Look for a feature that sees the future.")
 elif report.status == "WARN":
-    print("\n⚠️  WARN: Proceed with caution")
+    print("\nWARN: verify on other data.")
 else:
-    print("\n✅ PASS: Safe to continue")
+    print("\nPASS: this check found nothing. Next, test against persistence with dm_test.")
 
 # %%
 # Visualize Walk-Forward CV Folds
@@ -118,7 +117,7 @@ for fold_idx, (train_idx, test_idx) in enumerate(cv.split(X, y)):
 ax.set_xlabel("Sample Index")
 ax.set_ylabel("CV Fold")
 ax.set_yticks(range(5))
-ax.set_yticklabels([f"Fold {i+1}" for i in range(5)])
+ax.set_yticklabels([f"Fold {i + 1}" for i in range(5)])
 ax.set_title("Walk-Forward Cross-Validation with Gap Enforcement")
 ax.legend(loc="upper left")
 ax.set_xlim(0, n_samples)

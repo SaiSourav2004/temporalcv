@@ -328,7 +328,7 @@ print(
    - pct_embargo: 0.5-2% of data is typical
 
 5. COMBINE WITH VALIDATION GATES
-   - gate_signal_verification catches many feature leakage issues
+   - gate_suspicious_improvement flags an implausible gain over persistence
    - PurgedKFold handles label overlap specifically
 """
 )

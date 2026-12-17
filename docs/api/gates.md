@@ -1,39 +1,33 @@
 # API Reference: Validation Gates
 
-Three-stage validation framework with HALT/PASS/WARN/SKIP decisions for leakage detection.
+Checks that return HALT, WARN, PASS or SKIP, and a report that combines them.
 
 ---
 
 ## When to Use
 
-```{mermaid}
-graph TD
-    A[New Pipeline] --> B{Which leakage type?}
-
-    B -->|Features encode target| C[gate_signal_verification]
-    B -->|Train/test overlap| D[gate_temporal_boundary]
-    B -->|Too-good results| E[gate_suspicious_improvement]
-    B -->|Model beats theory| F[gate_synthetic_ar1]
-    B -->|Unsure| G[Run all gates]
-
-    C -->|HALT| H[Fix: Check .shift on rolling features]
-    D -->|HALT| I[Fix: Set horizon parameter]
-    E -->|HALT| J[Fix: Investigate data pipeline]
-```
+| Question | Gate |
+|----------|------|
+| Does the model carry signal at all? | `gate_signal_verification` (a HALT means yes) |
+| Is the result too good to be true? | `gate_suspicious_improvement`, against persistence |
+| Is the gap long enough for the horizon? | `gate_temporal_boundary` |
+| Does the model beat a bound that no model can beat? | `gate_synthetic_ar1` |
 
 ### Common Mistakes
 
 - **Using `n_shuffles=10`** for permutation testing
-  - Minimum p-value is 1/11 ≈ 0.09, can't detect leakage
-  - Use `n_shuffles >= 100` for statistical power
+  - The smallest p-value is 1/11 ≈ 0.09, so the gate can never HALT at `alpha=0.05`; it warns
+  - Use at least 20 at `alpha=0.05` and at least 100 at `alpha=0.01`
 
-- **Ignoring WARN status**
-  - WARNs often precede HALTs in production
-  - Always investigate WARNs before deployment
+- **Stopping a pipeline when `gate_signal_verification` HALTs**
+  - It HALTs on every model that works
+  - Use it to ask where the signal comes from; stop on the other gates
 
-- **Running gates after training**
-  - Gates should run *before* investing time in model development
-  - Pattern: validate → develop → validate again
+- **Reading PASS as clearance to deploy**
+  - A PASS says that one check found nothing
+
+- **Passing NaN or infinite values**
+  - Every gate raises `ValueError` and names the input
 
 **See Also**: [Guardrails Tutorial](../tutorials/guardrails.md), [Example 16-20](../tutorials/examples_index.md#failure-cases)
 
@@ -47,10 +41,13 @@ Validation gate status enumeration.
 
 | Value | Meaning |
 |-------|---------|
-| `HALT` | Critical failure - stop and investigate |
+| `HALT` | Needs an explanation before going on. From the signal gate: the model has signal |
 | `WARN` | Caution - continue but verify |
-| `PASS` | Validation passed |
+| `PASS` | The check found nothing. Not clearance to deploy |
 | `SKIP` | Insufficient data to run gate |
+
+Each member equals its name, so `result.status == "HALT"` and `result.status == GateStatus.HALT` are
+the same test.
 
 ---
 
@@ -90,7 +87,7 @@ class ValidationReport:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `status` | `str` | Overall status: "HALT" if any HALT, "WARN" if any WARN, else "PASS" |
+| `status` | `str` | "HALT" if any gate HALTed, else "WARN" if any WARNed, else "PASS" if any PASSed, else "SKIP": every gate was skipped, or there was none |
 | `failures` | `List[GateResult]` | Gates that HALTed |
 | `warnings` | `List[GateResult]` | Gates that WARNed |
 
@@ -104,7 +101,15 @@ class ValidationReport:
 
 ### `gate_signal_verification`
 
-**Definitive leakage detection.** If a model beats a shuffled target, features contain temporal information that shouldn't exist.
+**Does the model have signal?** The gate compares the model's walk-forward MAE with the MAE it gets
+when the target is shuffled.
+
+- **HALT**: the model has signal. This is expected of a model that works, and is *not* evidence of
+  leakage by itself. Check that the result is plausible with `gate_suspicious_improvement` against
+  persistence.
+- **PASS**: no detectable signal. Check the features and the horizon.
+
+This gate never returns WARN or SKIP.
 
 ```python
 def gate_signal_verification(
@@ -157,9 +162,9 @@ def gate_signal_verification(
 | `"permutation"` | p-value | `pvalue < alpha` |
 | `"effect_size"` | improvement ratio | `improvement > threshold` |
 
-**Important**: For permutation mode, use `n_shuffles >= 100` for adequate statistical power. With small n_shuffles, the minimum achievable p-value is 1/(n_shuffles+1), which may prevent HALT even for blatant leakage.
+**Important**: For permutation mode, keep `n_shuffles >= 100`, the default. The smallest achievable p-value is 1/(n_shuffles+1), so below 20 shuffles at `alpha=0.05` the gate can never HALT, and it warns.
 
-**Returns**: `GateResult` with status HALT if model beats shuffled baseline
+**Returns**: `GateResult` with status HALT if the model beats the shuffled baseline, else PASS
 
 **Details dict**:
 - `mae_real`: MAE on real target
@@ -267,7 +272,7 @@ def gate_temporal_boundary(
     train_end_idx: int,
     test_start_idx: int,
     horizon: int,
-    gap: int = 0,
+    extra_gap: int = 0,
 ) -> GateResult
 ```
 
@@ -278,11 +283,11 @@ def gate_temporal_boundary(
 | `train_end_idx` | `int` | required | Last training index (inclusive) |
 | `test_start_idx` | `int` | required | First test index |
 | `horizon` | `int` | required | Forecast horizon (h) |
-| `gap` | `int` | `0` | Additional gap beyond horizon |
+| `extra_gap` | `int` | `0` | Additional gap beyond horizon |
 
 **Returns**: `GateResult` with status HALT if boundary violated
 
-**Requirement**: `test_start_idx >= train_end_idx + horizon + gap`
+**Requirement**: `test_start_idx - train_end_idx - 1 >= horizon + extra_gap`
 
 ---
 
@@ -309,13 +314,14 @@ def run_gates(gates: List[GateResult]) -> ValidationReport
 ```python
 from temporalcv.gates import (
     run_gates,
-    gate_signal_verification,
     gate_suspicious_improvement,
+    gate_temporal_boundary,
 )
 
+# Gates whose HALT means that something is wrong
 results = [
-    gate_signal_verification(model, X, y, random_state=42),
     gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_temporal_boundary(train[-1], test[0], horizon=1),
 ]
 
 report = run_gates(results)

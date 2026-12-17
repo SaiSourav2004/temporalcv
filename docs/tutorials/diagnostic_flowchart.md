@@ -32,8 +32,8 @@
                       │                     │
                       ▼                     ▼
                ┌─────────────┐      ┌─────────────┐
-               │ Go to       │      │ PASS:       │
-               │ Section B   │      │ Valid model │
+               │ Go to       │      │ Test it     │
+               │ Section B   │      │ (dm_test)   │
                └─────────────┘      └─────────────┘
 ```
 
@@ -41,33 +41,30 @@
 
 ## Section A: Suspiciously Good Results (>20% Improvement)
 
-### Step A1: Run Shuffled Target Test FIRST
+### Step A1: Confirm the Improvement Against Persistence
 
-This is the definitive leakage detector.
+Compare the model with the real persistence forecast, `y[t-1]`, on the same test rows. A baseline of
+zeros makes almost any model look suspicious.
 
 ```python
-from temporalcv import gate_signal_verification
-from sklearn.linear_model import Ridge
+from temporalcv.gates import gate_suspicious_improvement
 
-result = gate_signal_verification(
-    model=your_model,
-    X=X_train, y=y_train,
-    n_shuffles=100,
-    method="permutation",
-    random_state=42,
-)
+result = gate_suspicious_improvement(model_mae, persistence_mae)
 
-if result.status.value == "HALT":
-    print("LEAKAGE DETECTED — Go to A1a")
+if result.status == "HALT":
+    print("More than 20% better than persistence: go to A1a")
 else:
-    print("No leakage evidence — Go to A2")
+    print("The improvement is plausible: go to A2")
 ```
 
-### Step A1a: Shuffled Target HALT → Investigate Feature Leakage
+`gate_signal_verification` does not answer this question. It HALTs on every model that has signal,
+whether the signal is honest or leaked.
+
+### Step A1a: Find the Leaky Feature
 
 **Symptoms**:
-- Model performs nearly as well on shuffled targets
-- p-value ≥ 0.05 in shuffled target test
+- The improvement disappears when one feature is removed
+- That feature could not have been computed when the forecast was made
 
 **Common Causes**:
 
@@ -81,19 +78,11 @@ else:
 
 **Diagnostic Code**:
 ```python
-# Check each feature individually
+# Leave each feature out in turn. walk_forward_mae(X) returns the model's and
+# persistence's MAE; the leakage detection tutorial defines it.
 for i in range(X.shape[1]):
-    single_feature = X[:, [i]]
-    result = gate_signal_verification(
-        model=Ridge(alpha=1.0),
-        X=single_feature, y=y,
-        method="effect_size",  # Fast check per feature
-        random_state=42,
-    )
-    if result.status.value == "HALT":
-        print(f"Feature {i}: LEAKY")
-    else:
-        print(f"Feature {i}: OK")
+    model_mae, naive_mae = walk_forward_mae(np.delete(X, i, axis=1))
+    print(f"without feature {i}: {1 - model_mae / naive_mae:+.0%} against persistence")
 ```
 
 **Resolution**: Remove or fix leaky features, then re-run validation.
@@ -102,7 +91,7 @@ for i in range(X.shape[1]):
 
 ### Step A2: Check Gap Enforcement
 
-If shuffled target passed, check temporal boundaries.
+If the improvement is plausible, check temporal boundaries.
 
 ```python
 from temporalcv import gate_temporal_boundary
@@ -279,11 +268,11 @@ if min_train < 100 and X.shape[1] > 10:
 
 ## Section C: Common Error Messages
 
-### "Gate HALT: Features beat shuffled target"
+### "Gate HALT: signal_verification … (model has signal)"
 
-**Meaning**: Model performs equally well on shuffled targets → features encode target position.
+**Meaning**: The model predicts better than it does on shuffled targets. This is expected of a model that works.
 
-**Fix**: Check for centered rolling windows, full-series normalization, or target leakage.
+**Fix**: Nothing to fix by itself. Run Section A to see whether the signal is plausible.
 
 ---
 
@@ -291,7 +280,7 @@ if min_train < 100 and X.shape[1] > 10:
 
 **Meaning**: Temporal gap between train and test is insufficient.
 
-**Fix**: Set `gap >= horizon` in `WalkForwardCV`.
+**Fix**: Set `horizon` in `WalkForwardCV`.
 
 ---
 
@@ -305,7 +294,7 @@ if min_train < 100 and X.shape[1] > 10:
 
 ### "Gate HALT: Improvement > 20%"
 
-**Meaning**: Results are too good. Almost always indicates leakage.
+**Meaning**: Results are too good. On a persistent series this usually means leakage.
 
 **Fix**: Run through Section A flowchart.
 
@@ -315,7 +304,7 @@ if min_train < 100 and X.shape[1] > 10:
 
 Before trusting any time-series model:
 
-- [ ] **Shuffled target test PASS** — Features don't encode position
+- [ ] **Signal accounted for** — `gate_signal_verification` HALTs, and you can say which features carry the signal
 - [ ] **Gap >= horizon** — No temporal overlap
 - [ ] **Thresholds from training only** — Percentiles, normalization, regimes
 - [ ] **Features lagged properly** — `shift(1)` before rolling operations
@@ -328,86 +317,49 @@ Before trusting any time-series model:
 ## Code Template: Full Validation
 
 ```python
-def full_validation_check(model, X, y, horizon=1, verbose=True):
-    """
-    Complete validation pipeline with diagnostics.
+import numpy as np
+from sklearn.base import clone
 
-    Returns: (is_valid, report_dict)
-    """
-    from temporalcv import (
-        gate_signal_verification,
-        gate_temporal_boundary,
-        gate_suspicious_improvement,
-        WalkForwardCV,
-        compute_mase,
+from temporalcv import WalkForwardCV, dm_test, run_gates
+from temporalcv.gates import (
+    gate_signal_verification,
+    gate_suspicious_improvement,
+    gate_temporal_boundary,
+)
+
+
+def full_validation_check(model, X, y, horizon=1):
+    """Check the signal, the gap, the plausibility, and the comparison with persistence."""
+    # 1. Does the model have signal? Read by itself: HALT is expected of a model that works
+    signal = gate_signal_verification(model, X, y, random_state=42)
+    print(signal)
+
+    # 2. Walk-forward errors of the model and of persistence, y[t - horizon]
+    model_errors, naive_errors, boundaries = [], [], []
+    cv = WalkForwardCV(n_splits=5, horizon=horizon, test_size=40)
+    for train, test in cv.split(X):
+        predicted = clone(model).fit(X[train], y[train]).predict(X[test])
+        model_errors.extend(y[test] - predicted)
+        naive_errors.extend(y[test] - y[test - horizon])
+        boundaries.append(gate_temporal_boundary(train[-1], test[0], horizon=horizon))
+    model_errors, naive_errors = np.array(model_errors), np.array(naive_errors)
+
+    # 3. Stop on the gates whose HALT means that something is wrong
+    improvement = gate_suspicious_improvement(
+        np.mean(np.abs(model_errors)), np.mean(np.abs(naive_errors))
     )
-    from sklearn.metrics import mean_absolute_error
-    from sklearn.base import clone
+    report = run_gates([improvement, *boundaries])
+    print(report.summary())
 
-    report = {"checks": [], "status": "PASS"}
+    # 4. Is the model better than persistence?
+    print(dm_test(model_errors, naive_errors, h=horizon, loss="absolute"))
+    return report
 
-    # 1. Shuffled target test
-    shuffle_result = gate_signal_verification(
-        model=model, X=X, y=y,
-        n_shuffles=100, method="permutation", random_state=42
-    )
-    report["checks"].append({
-        "name": "shuffled_target",
-        "status": shuffle_result.status.value,
-        "details": shuffle_result.message
-    })
-    if shuffle_result.status.value == "HALT":
-        report["status"] = "HALT"
-        report["primary_issue"] = "Feature leakage detected"
-
-    # 2. Walk-forward with gap
-    cv = WalkForwardCV(n_splits=5, horizon=horizon, extra_gap=0, test_size=50)
-    all_preds, all_actuals = [], []
-
-    for train_idx, test_idx in cv.split(X):
-        m = clone(model)
-        m.fit(X[train_idx], y[train_idx])
-        preds = m.predict(X[test_idx])
-        all_preds.extend(preds)
-        all_actuals.extend(y[test_idx])
-
-    all_preds = np.array(all_preds)
-    all_actuals = np.array(all_actuals)
-
-    # 3. Compute MASE
-    mase = compute_mase(all_preds, all_actuals, y[:len(y)//2])  # Training half
-    report["mase"] = mase
-
-    # 4. Check improvement
-    model_mae = mean_absolute_error(all_actuals, all_preds)
-    persistence_mae = mean_absolute_error(all_actuals[1:], all_actuals[:-1])
-    improvement = (persistence_mae - model_mae) / persistence_mae
-
-    improvement_result = gate_suspicious_improvement(
-        model_metric=model_mae,
-        baseline_metric=persistence_mae,
-        threshold=0.20
-    )
-    report["checks"].append({
-        "name": "suspicious_improvement",
-        "status": improvement_result.status.value,
-        "improvement": improvement
-    })
-    if improvement_result.status.value == "HALT":
-        report["status"] = "HALT"
-        report["primary_issue"] = "Suspiciously large improvement"
-
-    if verbose:
-        print(f"Validation Status: {report['status']}")
-        print(f"MASE: {mase:.3f}")
-        print(f"Improvement: {improvement:.1%}")
-        for check in report["checks"]:
-            print(f"  {check['name']}: {check['status']}")
-
-    return report["status"] == "PASS", report
 
 # Usage
-is_valid, report = full_validation_check(Ridge(alpha=1.0), X, y, horizon=1)
+report = full_validation_check(Ridge(alpha=1.0), X, y, horizon=1)
+if report.status == "HALT":
+    raise ValueError(report.summary())
 ```
 
 ---

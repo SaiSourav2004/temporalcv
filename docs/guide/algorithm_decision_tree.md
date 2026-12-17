@@ -235,62 +235,50 @@ Gate returns HALT
 │       • Verify date indexing is correct
 │       • Add gap parameter if h-step forecast
 │
-├─ gate_signal_verification → Target looks randomly shuffled
+├─ gate_suspicious_improvement → More than 20% better than persistence
 │   │
-│   └─ FIX: Your features contain the target
-│       • Check rolling calculations (need .shift(1))
-│       • Verify no direct target leakage
-│       • Review feature engineering pipeline
+│   └─ INVESTIGATE: Look for a feature that sees the future
+│       • Leave each feature out in turn
+│       • Check rolling calculations (need .shift(1), never center=True)
+│       • Check that the baseline is y[t-h], not zero
 │
-├─ gate_regime_leakage → Future regime info in features
+├─ gate_synthetic_ar1 → Model beats the best possible error
 │   │
-│   └─ FIX: Regime computed using future data
-│       • Use expanding quantiles with .shift()
-│       • Don't use full-sample thresholds
-│       • Compute regime on train only
+│   └─ FIX: The model or its fitting code sees the future
 │
-└─ gate_feature_correlation → Suspicious train/test correlation
+└─ gate_signal_verification → The model has signal
     │
-    └─ INVESTIGATE: May be legitimate or leakage
-        • Check for normalizing on full data
-        • Verify group statistics computed on train only
-        • Review any feature transformations
+    └─ EXPECTED of a model that works
+        • It is not a verdict of leakage
+        • A PASS is the result to worry about: nothing was learned
 ```
 
 ### HALT Response Protocol
 
 ```python
-from temporalcv.gates import run_gates
+from temporalcv import run_gates
+from temporalcv.gates import gate_suspicious_improvement, gate_temporal_boundary
 
-result = run_gates(X_train, y_train, X_test, y_test)
+report = run_gates([
+    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_temporal_boundary(train[-1], test[0], horizon=1),
+])
 
-if result.status == "HALT":
-    # 1. Identify the failing gate
-    failing_gate = result.failed_gates[0]
-    print(f"HALT triggered by: {failing_gate.name}")
-    print(f"Reason: {failing_gate.reason}")
-
-    # 2. Do NOT proceed with model training
-    raise ValueError(f"Data leakage detected: {failing_gate.reason}")
-
-elif result.status == "WARN":
-    # Investigate but may proceed with caution
-    print(f"Warning: {result.warnings}")
-    # Log warning for review
-
-else:  # PASS
-    # Safe to proceed
-    model.fit(X_train, y_train)
+if report.status == "HALT":
+    for failure in report.failures:
+        print(f"{failure.name}: {failure.message}. {failure.recommendation}")
+    raise ValueError(report.summary())
+elif report.status == "WARN":
+    # Go on, but verify on other data
+    print(report.summary())
 ```
 
 ### Common HALT Causes and Fixes
 
 | Gate | Common Cause | Fix |
 |------|--------------|-----|
-| `temporal_boundary` | Dates shuffled during preprocessing | Sort by date before splitting |
-| `shuffled_target` | `.rolling().mean()` without `.shift()` | Add `.shift(1)` to all rolling features |
-| `regime_leakage` | `df['vol'].quantile(0.9)` on full data | Use `expanding().quantile().shift(1)` |
-| `feature_correlation` | `StandardScaler().fit(X_all)` | Fit scaler on `X_train` only |
+| `gate_temporal_boundary` | `horizon` not set in the splitter | `WalkForwardCV(horizon=h)` |
+| `gate_suspicious_improvement` | `.rolling(center=True)`, or a baseline of zeros | Shift before rolling; use persistence |
 
 ---
 

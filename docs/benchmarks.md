@@ -1,5 +1,9 @@
 # Benchmark Results
 
+> **Historical results.** The M4 table on this page was computed on 2025-12-31 and scores 94.7% of
+> the series before M4's official forecast origin, so its numbers are not comparable with published
+> M4 results. It will be rerun on the official origins.
+
 **Last updated**: 2025-12-31
 **temporalcv version**: 1.0.0-rc1
 **Run ID**: run_c700bfd9 (full benchmark)

@@ -332,7 +332,7 @@ class TestEdgeCases:
         report = run_gates_stratified([], actuals, predictions, regimes=None)
 
         assert len(report.overall.gates) == 0
-        assert report.status == "PASS"
+        assert report.status == "SKIP"
 
     def test_mixed_status_overall(self) -> None:
         """Should handle mixed statuses in overall gates."""

@@ -8,11 +8,11 @@ This document provides verifiable evidence of temporalcv's correctness for users
 
 | Validation Layer | Tests | Purpose |
 |-----------------|-------|---------|
-| **Golden Reference** | 5 cases | Verify against R's `forecast` package |
+| **Golden Reference** | 5 cases | Sign and p-value range on fixed inputs |
 | **Monte Carlo Calibration** | 20+ tests | Type I/II error rates |
 | **Property-Based** | 30+ tests | Statistical invariants (Hypothesis) |
-| **Anti-Pattern Detection** | 10+ tests | Leakage scenarios caught |
-| **Benchmark Suite** | M4 Competition | 4,773 series validation |
+| **Anti-Pattern Tests** | 10+ tests | HALT on short gaps and on features that predict the target |
+| **Benchmark Suite** | M4 Competition | 4,773 series. Historical: to be rerun, see [benchmarks](benchmarks.md) |
 
 **Reproduction**: All tests run via `pytest tests/ -v --cov=temporalcv`
 
@@ -22,7 +22,10 @@ This document provides verifiable evidence of temporalcv's correctness for users
 
 **Location**: `tests/test_golden_reference.py`, `tests/fixtures/golden_reference.json`
 
-Pre-computed values from R's `forecast::dm.test()`. Any deviation from these frozen values fails CI.
+Fixed inputs with the expected sign of the statistic and an expected p-value range. The tests do not
+compare numbers with R's `forecast::dm.test()`. A comparison on the same data was recorded on
+2026-12-08 (`forecast` 9.0.2): at h = 1 the statistics agree to 1e-14, and for h > 1 they differ,
+because the variance estimators differ.
 
 ### DM Test Cases
 
@@ -30,7 +33,7 @@ Pre-computed values from R's `forecast::dm.test()`. Any deviation from these fro
 |------|----------|-------------------|
 | `case_001` | Equal forecasters (null true) | p-value in [0.4, 0.6] range |
 | `case_002` | Model 1 clearly better | Statistic < -2, low p-value |
-| `case_003` | Multi-step with HAC | h=3 correction applied |
+| `case_003` | Multi-step with HAC | p-value in its expected range at h=3 |
 
 ### Wild Bootstrap Cases
 
@@ -124,17 +127,17 @@ Uses [Hypothesis](https://hypothesis.readthedocs.io/) for exhaustive property te
 
 **Location**: `tests/anti_patterns/`
 
-Tests that intentionally introduce leakage to verify gates catch it.
+Tests of the two gates on pipelines built to break them.
 
-| Bug Category | Test Method | Expected Result |
-|--------------|-------------|-----------------|
-| **Lag leakage** | Compute lag on full series | Gate HALT |
-| **Threshold leakage** | Percentiles on future data | Gate HALT |
-| **Missing gap** | train_end == test_start | Gate HALT |
-| **Feature selection on target** | Correlation with y[full] | Gate HALT |
-| **Regime lookahead** | Use future regime labels | Gate HALT |
+| Case | Gate | Expected Result |
+|------|------|-----------------|
+| **Overlapping train and test** | `gate_temporal_boundary` | HALT |
+| **No gap, or a gap below the horizon** | `gate_temporal_boundary` | HALT |
+| **Valid gap** | `gate_temporal_boundary` | PASS |
+| **Features that predict the target strongly** | `gate_signal_verification` | HALT (signal, not a verdict of leakage) |
 
-These tests prove the gates work by verifying they catch known bugs.
+These tests do not cover thresholds, feature selection or regime labels computed on the full series.
+No gate detects those.
 
 ---
 
@@ -163,6 +166,9 @@ MAE_optimal = σ × √(2/π)
 **Location**: `docs/benchmarks.md`, `benchmarks/results/`
 
 ### M4 Competition Validation
+
+Historical: 94.7% of the series were scored before M4's official forecast origin. See the note in
+[benchmarks](benchmarks.md). To be rerun.
 
 | Metric | Value |
 |--------|-------|
@@ -243,7 +249,7 @@ python -m temporalcv.benchmarks.run --dataset m4_subset --output results/
 
 For users auditing this library:
 
-- [ ] Run `pytest tests/test_golden_reference.py -v` — Verify R agreement
+- [ ] Run `pytest tests/test_golden_reference.py -v` — Check signs and p-value ranges
 - [ ] Run `pytest tests/monte_carlo/ -v -m monte_carlo` — Verify calibration
 - [ ] Check `tests/fixtures/golden_reference.json` — Review frozen values
 - [ ] Read `docs/benchmarks.md` — Verify benchmark claims

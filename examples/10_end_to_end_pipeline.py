@@ -9,7 +9,7 @@ series forecasting, from data preparation through deployment-ready model.
 
 Pipeline Stages:
 1. Data preparation and feature engineering (with shift protection)
-2. Validation gates (catch leakage before training)
+2. Validation gates (check the gap before training)
 3. Model training with proper cross-validation
 4. Statistical testing (compare to baseline)
 5. Conformal prediction intervals
@@ -242,20 +242,22 @@ print(f"Final dataset size: {len(df_features)} observations")
 # =============================================================================
 
 print("\n" + "=" * 70)
-print("PART 3: Validation Gates (Catch Leakage Before Training)")
+print("PART 3: Validation Gates (Check the Gap Before Training)")
 print("=" * 70)
 
-# Temporal split (last 30 days for test)
+# Temporal split (last 30 days for test). The rows just before the test period are left
+# out of training: their 24-hour-ahead targets fall inside it.
 test_days = 30
 split_idx = len(df_features) - test_days * 24
+train_stop = split_idx - forecast_horizon
 
 X = df_features[feature_cols].values
 y = df_features["target"].values
 timestamps = df_features["timestamp"].values
 
-X_train, X_test = X[:split_idx], X[split_idx:]
-y_train, y_test = y[:split_idx], y[split_idx:]
-timestamps_train = timestamps[:split_idx]
+X_train, X_test = X[:train_stop], X[split_idx:]
+y_train, y_test = y[:train_stop], y[split_idx:]
+timestamps_train = timestamps[:train_stop]
 timestamps_test = timestamps[split_idx:]
 
 print(f"\nTrain: {len(X_train)} samples ({timestamps_train[0]} to {timestamps_train[-1]})")
@@ -268,7 +270,7 @@ gate_results = []
 
 # Gate 1: Temporal boundary
 # Check that train/test split respects forecast horizon
-train_end_idx = split_idx - 1
+train_end_idx = train_stop - 1
 test_start_idx = split_idx
 
 gate1 = gate_temporal_boundary(
@@ -279,8 +281,8 @@ gate1 = gate_temporal_boundary(
 gate_results.append(gate1)
 print(f"  Temporal Boundary: {gate1.status.value} - {gate1.message}")
 
-# Gate 2: Signal verification (checks for suspicious predictive power)
-# Using a simple model to verify features don't have leakage
+# Signal verification: does a simple model find any signal in the features?
+# HALT means yes. It is expected of useful features, so it stays out of the report.
 from sklearn.linear_model import LinearRegression
 
 simple_model = LinearRegression()
@@ -292,7 +294,6 @@ gate2 = gate_signal_verification(
     n_shuffles=20,  # Reduced for speed
     random_state=42,
 )
-gate_results.append(gate2)
 print(f"  Signal Verification: {gate2.status.value} - {gate2.message}")
 
 # Aggregate gate report
@@ -300,13 +301,9 @@ report = run_gates(gate_results)
 print(f"\nOverall Gate Status: {report.status}")
 
 if report.status == "HALT":
-    # HALT from signal_verification means model HAS signal
-    # This is expected for a valid model - it's not necessarily leakage
-    print("Note: Model shows predictive signal (expected for valid features)")
+    raise ValueError(report.summary())
 elif report.status == "WARN":
     print(f"WARNING: {[g.message for g in gate_results if g.status.value == 'WARN']}")
-else:
-    print("All gates passed. Safe to proceed with training.")
 
 # =============================================================================
 # PART 4: Model Training with Walk-Forward CV
@@ -384,8 +381,9 @@ for name, model in models.items():
     final_models[name] = final_model
     predictions[name] = final_model.predict(X_test_scaled)
 
-# Naive baseline (same hour last week)
-naive_predictions = df_features["load_same_hour_last_week"].values[split_idx:]
+# Naive baseline: the load one week before the hour being forecast. Row t forecasts
+# t + horizon, so that is t + horizon - 168
+naive_predictions = df_features["load"].shift(168 - forecast_horizon).values[split_idx:]
 
 # Compute metrics
 print("\nTest Set Performance:")
@@ -509,12 +507,12 @@ COMPLETE PIPELINE SUMMARY
 2. VALIDATION GATES
    - Temporal boundary: Verified train/test separation
    - Signal verification: Model has learned signal
-   - Pipeline is safe to proceed
+   - No gate found a problem: go on to the evaluation
 
 3. CROSS-VALIDATION
    - Method: Walk-Forward CV (5 splits)
    - Best model: {best_model_name}
-   - CV MAE: {cv_results[best_model_name]['mean_mae']:.2f} +/- {cv_results[best_model_name]['std_mae']:.2f}
+   - CV MAE: {cv_results[best_model_name]["mean_mae"]:.2f} +/- {cv_results[best_model_name]["std_mae"]:.2f}
 
 4. TEST SET EVALUATION
    - Test MAE: {mean_absolute_error(y_test, predictions[best_model_name]):.2f}
@@ -530,7 +528,7 @@ COMPLETE PIPELINE SUMMARY
 PRODUCTION CHECKLIST
 ====================
 [x] Features use .shift() to prevent lookahead bias
-[x] Validation gates passed (no leakage)
+[x] Gap between training and test matches the horizon
 [x] Walk-forward CV used (temporal order respected)
 [x] Statistical significance tested (DM test)
 [x] Prediction intervals provided (conformal)
@@ -583,11 +581,11 @@ print(
     """
 1. FEATURE ENGINEERING
    - ALWAYS use .shift(1) for rolling statistics
-   - Verify with gate_signal_verification before training
+   - Ask of each feature: was it known when the forecast was made?
 
 2. VALIDATION GATES
-   - Run gates BEFORE training, not after
-   - HALT on gate failures - fix pipeline first
+   - Stop when gate_temporal_boundary or gate_suspicious_improvement HALTs
+   - A HALT from gate_signal_verification means signal, not leakage
 
 3. CROSS-VALIDATION
    - Use WalkForwardCV for temporal order

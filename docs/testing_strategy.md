@@ -104,33 +104,24 @@ def test_walk_forward_with_gates(self):
 
 ### Layer 3: Anti-Pattern Tests
 
-**Purpose**: Verify that leakage bugs are **caught** by gates.
+**Purpose**: Verify that the gates HALT on the pipelines built to break them.
 
 **Location**: `tests/anti_patterns/test_*.py`
 
 **Coverage**:
-- 10 bug categories from `data_leakage_prevention.md`
-- Each anti-pattern must HALT validation
+- Overlapping, adjacent and too-short train/test boundaries
+- Features that predict the target strongly
 
 **Example**:
 ```python
-def test_lag_leakage_detected():
-    """Gate should HALT when lag computed on full series."""
-    # Intentional leakage: compute lag-1 on FULL series (train + test)
-    X_full = np.random.randn(100, 1)
-    X_leaky = np.column_stack([X_full, np.roll(X_full[:, 0], 1)])
-
-    # Shuffled target gate should catch this
-    result = gate_signal_verification(DummyModel(), X_leaky, y, n_shuffles=100)
+def test_detects_insufficient_gap():
+    """Gate should HALT when the gap is shorter than the horizon."""
+    result = gate_temporal_boundary(train_end_idx=99, test_start_idx=101, horizon=2)
     assert result.status == GateStatus.HALT
 ```
 
-**Bug categories tested** (from `docs/knowledge/leakage_audit_trail.md`):
-1. Lag leakage (full series computation)
-2. Temporal boundary violations (no gap)
-3. Threshold leakage (full series percentiles)
-4. Feature selection on target
-5. Regime computation lookahead
+Thresholds, feature selection and regime labels computed on the full series have no test here: no gate
+detects them.
 
 ### Layer 4: Property Tests
 
@@ -192,8 +183,8 @@ def test_full_validation_workflow():
     """End-to-end: gates → CV → metrics → DM test."""
     # 1. Run gates
     gates = [
-        gate_signal_verification(model, X, y, n_shuffles=100),
-        gate_suspicious_improvement(model_mae=0.10, baseline_mae=0.15),
+        gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0),
+        gate_temporal_boundary(train_end_idx=99, test_start_idx=101, horizon=1),
     ]
     report = run_gates(gates)
     assert report.status == GateStatus.PASS

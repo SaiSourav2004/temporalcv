@@ -2,17 +2,21 @@
 
 **Version**: 1.0.0
 **Module**: `temporalcv.gates`
-**Type**: Validation gate (HALT/PASS/WARN/SKIP)
+**Type**: Diagnostic gate (HALT/PASS)
 **License**: MIT
-**Knowledge Tier**: [T1] Permutation test principle; [T2] Shuffled target as leakage test
+**Knowledge Tier**: [T1] Permutation test principle; [T2] Shuffled target as a test for signal
 
 ---
 
 ## Component Details
 
-`gate_signal_verification` is the **definitive leakage detection test** for time-series ML pipelines. It shuffles the target vector to destroy temporal relationships, then tests whether the model can still beat the shuffled baseline.
+`gate_signal_verification` tests whether a model has **any predictive signal**. It shuffles the target
+vector to break its link to the features, then compares the model's walk-forward MAE on the real
+target with its MAE on the shuffled ones.
 
-**Key Insight**: If a model beats a shuffled target, it's using information about target *position* rather than legitimate predictive signal—this indicates data leakage.
+**Key Insight**: a model that works beats a shuffled target, so a HALT is the expected answer for a
+useful model. Honest lags and leaked future values both HALT. The gate asks where the signal comes
+from; it does not say.
 
 ---
 
@@ -20,13 +24,14 @@
 
 ### Primary Use Cases
 
-- Definitive data leakage detection in time-series ML pipelines
-- First-stage external validation before internal metrics
-- Pre-deployment sanity check for forecasting models
-- Publication-quality validation (use `method="permutation"`, `strict=True`)
+- Confirm that a model learned something before comparing it with other models
+- Open the question of where the signal comes from, to be answered by the other gates
+- Permutation p-value for a report (use `method="permutation"`, `strict=True`)
 
 ### Out-of-Scope Uses
 
+- **A verdict of leakage**: use `gate_suspicious_improvement` against persistence, and inspect the features
+- **A stop condition in a pipeline**: it would stop every model that works
 - **Detecting overfitting**: Use held-out test set instead
 - **Feature importance**: Use SHAP or permutation importance
 - **Model comparison**: Use DM test instead
@@ -78,8 +83,8 @@
 
 | Assumption | Required For | Violation Consequence | Validation Method |
 |------------|--------------|----------------------|-------------------|
-| Temporal relationship in data | Shuffling destroys signal | False HALT | Domain knowledge |
-| No NaN values | Valid computation | `ValueError` raised | Validated at entry |
+| Features relate to the target | Shuffling breaks the relation | PASS: no signal to find | Domain knowledge |
+| No NaN or infinite values | Valid computation | `ValueError` raised | Validated at entry |
 | Model can be cloned | Fresh fit per shuffle | State leakage | Uses `sklearn.base.clone()` |
 | `X.shape[0] == len(y)` | Paired data | `ValueError` raised | Validated at entry |
 
@@ -102,7 +107,7 @@
 
 | Context | Minimum | Recommended | Justification |
 |---------|---------|-------------|---------------|
-| Permutation test (p < 0.05) | n_shuffles >= 19 | n_shuffles >= 100 | Min p-value = 1/(n+1) |
+| Permutation test (p < 0.05) | n_shuffles >= 20 | n_shuffles >= 100 | Min p-value = 1/(n+1) |
 | Effect size mode | n_shuffles >= 3 | n_shuffles >= 5 | Variance reduction |
 | Data samples | 30+ | 100+ | CV fold requirements |
 
@@ -114,21 +119,23 @@
 
 | Status | Meaning | Action |
 |--------|---------|--------|
-| **HALT** | Model beats shuffled target significantly | **STOP** - Investigate leakage |
-| **PASS** | Model does NOT beat shuffled target | Proceed to next gate |
-| **WARN** | Marginal result | Review with caution |
-| **SKIP** | Insufficient data | Provide more samples |
+| **HALT** | The model beats the shuffled target: it has signal | Find out where the signal comes from |
+| **PASS** | The model does not beat the shuffled target: no detectable signal | Check the features and the horizon |
+
+The gate returns no other status.
 
 ### Details Dictionary
 
 ```python
 result.details = {
-    "model_mae": 0.123,           # Model MAE on real target
-    "shuffled_mae_mean": 0.145,   # Mean MAE on shuffled targets
-    "shuffled_mae_std": 0.012,    # Std of shuffled MAEs
-    "improvement_ratio": 0.15,    # How much model beats shuffled
+    "mae_real": 0.123,            # Model MAE on the real target
+    "mae_shuffled_avg": 0.145,    # Mean MAE on the shuffled targets
+    "mae_shuffled_all": [...],    # MAE of each shuffled run
+    "improvement_ratio": 0.15,    # 1 - mae_real / mae_shuffled_avg
     "pvalue": 0.03,               # (permutation method only)
-    "n_shuffles": 100,            # Actual shuffles performed
+    "n_shuffles": 100,            # Shuffles requested
+    "n_shuffles_effective": 100,  # Shuffles performed (at least 199 when strict)
+    ...
 }
 ```
 
@@ -139,23 +146,23 @@ result.details = {
 ### Known Limitations
 
 1. **Computationally expensive**: n_shuffles × n_cv_splits model fits required
-2. **Assumes leakage causes feature-target alignment**: May miss other leakage types
+2. **Cannot tell honest signal from leakage**: both HALT
 3. **Block permutation heuristics**: Block size n^(1/3) is rule of thumb
-4. **IID permutation limitation**: May false-positive on legitimately persistent series
+4. **IID permutation**: its p-value assumes exchangeable observations, and a persistent series is not exchangeable
 
 ### When NOT to Use
 
 - Data is already known to have temporal structure destroyed
 - Model training is extremely expensive (consider effect_size mode)
-- You want to detect non-temporal leakage patterns
+- You want to know whether the features leak: the answer is the same either way
 
 ### Common Misconfigurations
 
 | Mistake | Problem | Fix |
 |---------|---------|-----|
-| Using `permutation="iid"` on persistent series | False positives | Use `permutation="block"` (default) |
+| Using `permutation="iid"` on persistent series | The p-value assumes exchangeable observations | Use `permutation="block"` (default) |
 | `n_shuffles=10` for permutation test | Min p-value = 0.09, can't detect at α=0.05 | Use `n_shuffles >= 100` (or `method="effect_size"` for fast checks) |
-| Ignoring HALT result | Deploying leaky model | **Always investigate HALT** |
+| Raising on HALT | Stops every model that works | Stop on `gate_suspicious_improvement` and `gate_temporal_boundary` |
 | Using effect_size for publication | Not statistically rigorous | Use `method="permutation", strict=True` |
 
 ---
@@ -186,24 +193,31 @@ result = gate_signal_verification(
 )
 print(f"p-value: {result.details['pvalue']:.4f}")
 if result.status == "HALT":
-    print("WARNING: Model beats shuffled target - investigate leakage!")
+    print("The model has signal: check that the result is plausible")
 ```
 
 ### In Validation Pipeline
 
 ```python
-from temporalcv.gates import gate_signal_verification, gate_synthetic_ar1
+from temporalcv import run_gates
+from temporalcv.gates import (
+    gate_signal_verification,
+    gate_suspicious_improvement,
+    gate_temporal_boundary,
+)
 
-# Stage 1: External validation (run first)
-result1 = gate_signal_verification(model, X, y)
-if result1.status == "HALT":
-    raise ValueError("Signal detected — investigate (legitimate or leakage?) before proceeding")
+# 1. Is there signal? Read this one by itself
+signal = gate_signal_verification(model, X, y)
+if signal.status == "PASS":
+    print("No detectable signal: check the features before going on")
 
-# Stage 2: Synthetic validation
-result2 = gate_synthetic_ar1(model, ar_coef=0.9)
-
-# Stage 3: Internal validation (only if stages 1-2 pass)
-# ... proceed with normal evaluation
+# 2. Is the result plausible, and the gap long enough? Stop on these
+report = run_gates([
+    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_temporal_boundary(train[-1], test[0], horizon=1),
+])
+if report.status == "HALT":
+    raise ValueError(report.summary())
 ```
 
 ---

@@ -1,6 +1,6 @@
 # Leakage Audit Trail
 
-**Purpose**: Document data leakage patterns, how they were discovered, and how temporalcv's gates prevent them.
+**Purpose**: Document data leakage patterns, how they were discovered, and which of them temporalcv's gates can show.
 
 **Source**: Compiled from lever_of_archimedes patterns and myga-forecasting postmortems.
 
@@ -10,14 +10,14 @@
 
 These categories were identified through multiple production ML projects. Each bug was discovered the hard way—through suspiciously good results that couldn't replicate.
 
-| # | Category | What Goes Wrong | Gate That Catches It |
-|---|----------|-----------------|---------------------|
+| # | Category | What Goes Wrong | What Can Show It |
+|---|----------|-----------------|------------------|
 | 1 | Target Alignment | Train/test date boundaries violated | `gate_temporal_boundary()` |
-| 2 | Future Data in Lags | Lag features use future information | `gate_signal_verification()` |
+| 2 | Future Data in Lags | Lag features use future information | `gate_suspicious_improvement()`, when the leak is large |
 | 3 | Persistence Implementation | Predicted levels instead of changes | Manual verification |
-| 4 | Feature Selection on Target | Feature selection used test target | `gate_signal_verification()` |
-| 5 | Regime Computation | Thresholds computed from full series | `gate_signal_verification()` |
-| 6 | Weights Computation | Look-ahead in sample weighting | `gate_signal_verification()` |
+| 4 | Feature Selection on Target | Feature selection used test target | No gate: select inside each fold |
+| 5 | Regime Computation | Thresholds computed from full series | No gate: use training data only |
+| 6 | Weights Computation | Look-ahead in sample weighting | No gate: use training data only |
 | 7 | Walk-Forward Splits | Incorrect gap calculation | `gate_temporal_boundary()` |
 | 8 | Multiple Sources of Truth | Conflicting documentation | SPECIFICATION.md |
 | 9 | Internal-Only Validation | No external verification | `gate_synthetic_ar1()` |
@@ -44,28 +44,26 @@ train_idx = range(0, split_point - gap)
 test_idx = range(split_point, n)
 ```
 
-**Prevention**: `gate_temporal_boundary(horizon=h)` verifies `train_end + gap < test_start`.
+**Prevention**: `gate_temporal_boundary(train_end_idx, test_start_idx, horizon=h)` checks `test_start_idx - train_end_idx - 1 >= horizon`.
 
 ---
 
 ### Category 2: Future Data in Lags
 
-**Symptom**: Lag features have predictive power on shuffled target.
+**Symptom**: The model beats persistence by more than honest lags can explain.
 
-**Root Cause**: Rolling statistics (mean, std, EMA) computed on full series before train/test split.
+**Root Cause**: The window of a rolling statistic (mean, std, EMA) contains the value being forecast, or later ones.
 
 **Example**:
 ```python
-# WRONG: computes on full series, leaks future
+# WRONG: the window at t contains target[t]
 df['rolling_mean'] = df['target'].rolling(10).mean()
-train, test = df[:split], df[split:]
 
-# RIGHT: compute within each training window
-for train_idx, test_idx in cv.split(X, y):
-    train_mean = y[train_idx].rolling(10).mean()
+# RIGHT: the window at t ends at t-1
+df['rolling_mean'] = df['target'].shift(1).rolling(10).mean()
 ```
 
-**Prevention**: `gate_signal_verification()` detects when features encode target position.
+**Prevention**: Compare with persistence (`gate_suspicious_improvement()`). `gate_signal_verification()` HALTs on honest lags too.
 
 ---
 
@@ -103,7 +101,7 @@ selected = SelectKBest(k=5).fit(X_all, y_all)
 selected = SelectKBest(k=5).fit(X_train, y_train)
 ```
 
-**Prevention**: `gate_signal_verification()` catches this—selected features will encode target position.
+**Prevention**: Select features inside each training fold.
 
 ---
 
@@ -123,7 +121,6 @@ threshold = compute_move_threshold(y_train, percentile=70)
 ```
 
 **Prevention**:
-- `gate_signal_verification()` catches this indirectly
 - Explicit training-only computation in `compute_move_threshold()`
 - Documentation warning in docstrings
 
@@ -144,7 +141,7 @@ weights = compute_importance_weights(y_all)
 weights = compute_importance_weights(y_train)
 ```
 
-**Prevention**: `gate_signal_verification()` can detect when weights encode future information.
+**Prevention**: Compute the weights inside each training fold. No gate sees them.
 
 ---
 
@@ -197,9 +194,8 @@ test = data[102:107]  # Gap of 2 for h=2
 **Root Cause**: Model validated only on internal cross-validation, not external data.
 
 **Solution Order**:
-1. `gate_signal_verification()` — Does model beat random alignment?
-2. `gate_synthetic_ar1()` — Does model beat theoretical bounds?
-3. Then internal validation
+1. `gate_synthetic_ar1()` — Does the model beat a bound that no model can beat?
+2. Then internal validation
 
 **Prevention**: Always run external gates BEFORE reporting internal metrics.
 
@@ -223,39 +219,41 @@ Data was already weekly → model misinterpreted
 
 ## Gate Coverage Matrix
 
-| Gate | Categories Caught | Detection Mechanism |
-|------|------------------|---------------------|
-| `gate_signal_verification()` | 2, 4, 5, 6 | Model shouldn't beat random target alignment |
-| `gate_synthetic_ar1()` | 9 | Model shouldn't beat theoretical optimum |
-| `gate_suspicious_improvement()` | 1, 2, 3, 4, 5 | >20% improvement = likely bug |
-| `gate_temporal_boundary()` | 1, 7 | Explicit gap enforcement |
+| Gate | Categories It Can Show | How |
+|------|------------------------|-----|
+| `gate_temporal_boundary()` | 1, 7 | The gap is shorter than the horizon |
+| `gate_suspicious_improvement()` | 1, 2, 3, 7, when the effect is large | The gain over persistence is above 20% |
+| `gate_synthetic_ar1()` | 9 | The model beats a bound that no model can beat |
+
+Categories 4, 5 and 6 have no gate. `gate_signal_verification()` is not in the table: it HALTs whenever
+the model has signal, with or without a bug.
 
 ---
 
 ## Verification Protocol
 
-For any new model, run gates in this order:
+For any new model:
 
 ```python
-from temporalcv import run_gates, gate_signal_verification, gate_synthetic_ar1
-from temporalcv import gate_suspicious_improvement, gate_temporal_boundary
+from temporalcv import run_gates
+from temporalcv.gates import (
+    gate_signal_verification,
+    gate_suspicious_improvement,
+    gate_synthetic_ar1,
+    gate_temporal_boundary,
+)
 
-# 1. External verification FIRST
-gates = [
-    gate_signal_verification(model, X, y),
+# 1. Is there signal? HALT is expected of a model that works, so read it by itself
+print(gate_signal_verification(model, X, y))
+
+# 2. Is something wrong? Both errors come from the same walk-forward test rows
+report = run_gates([
     gate_synthetic_ar1(model),
-]
-
-# 2. Then internal validation
-gates += [
-    gate_suspicious_improvement(model_mae, baseline_mae),
-    gate_temporal_boundary(cv, horizon=h),
-]
-
-# 3. Aggregate
-report = run_gates(gates)
-if report.status == "HALT":
-    raise ValueError(f"Validation failed: {report.summary()}")
+    gate_suspicious_improvement(model_mae, persistence_mae),
+    *(gate_temporal_boundary(train[-1], test[0], horizon=h) for train, test in cv.split(X)),
+])
+if report.status != "PASS":
+    print(report.summary())
 ```
 
 ---
@@ -275,7 +273,7 @@ if report.status == "HALT":
 ### From myga-forecasting-v3 (2024-Q2)
 - **Bug**: Rolling mean computed on full series before split
 - **Impact**: Lag features encoded future information
-- **Lesson**: Compute features WITHIN walk-forward splits
+- **Lesson**: Shift before rolling, so that no window contains the value being forecast
 
 ---
 
@@ -286,7 +284,7 @@ When a new leakage bug is discovered:
 1. **Document the symptom**: What made you suspicious?
 2. **Identify the root cause**: What code allowed future information?
 3. **Map to category**: Does it fit existing categories or is it new?
-4. **Verify gate detection**: Does an existing gate catch it?
+4. **Verify gate detection**: Does an existing gate show it?
 5. **Add test case**: Create regression test to prevent recurrence
 6. **Update this document**: Add to Lessons Learned
 

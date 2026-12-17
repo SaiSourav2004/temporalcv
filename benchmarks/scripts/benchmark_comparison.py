@@ -96,16 +96,16 @@ def check_window_types(n: int = 1000) -> BenchmarkResult:
 
 
 def check_leakage_detection() -> BenchmarkResult:
-    """Check if leakage detection is available."""
+    """Check if validation gates are available."""
     # temporalcv has gates
 
     tcv_has_gates = True
 
-    # sklearn has no built-in leakage detection
+    # sklearn has no equivalent
     sklearn_has_gates = False
 
     return BenchmarkResult(
-        name="Leakage Detection",
+        name="Validation Gates",
         temporalcv_value="gate_signal_verification, gate_suspicious_improvement, gate_synthetic_ar1",
         sklearn_value="None (external tools needed)",
         winner="temporalcv",
@@ -234,7 +234,9 @@ def main():
     print(f"- Comparable/Both: {ties}")
 
     print("\n### Key Differentiators")
-    print("1. **Leakage Detection**: temporalcv's validation gates catch data leakage")
+    print(
+        "1. **Validation Gates**: checks for implausible gains, short gaps and models without signal"
+    )
     print("2. **Statistical Testing**: Integrated DM/PT tests for forecast evaluation")
     print("3. **Conformal Prediction**: Built-in uncertainty quantification")
     print("4. **Financial CV**: Purging and embargo for overlapping labels")

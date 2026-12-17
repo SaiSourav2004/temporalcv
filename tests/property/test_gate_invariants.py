@@ -209,6 +209,5 @@ class TestPriorityOrderInvariants:
         # Remove WARN, PASS should dominate
         assert run_gates(gates[2:]).status == "PASS"
 
-        # Only SKIP - note: when only skips, returns PASS (nothing failed)
-        # This is correct behavior - SKIP doesn't indicate failure
-        assert run_gates([gates[3]]).status in ("PASS", "SKIP")
+        # Only SKIP: nothing was judged, so the report does not pass
+        assert run_gates([gates[3]]).status == "SKIP"

@@ -18,13 +18,13 @@ These five examples demonstrate the most common ways time-series ML pipelines fa
 
 ## The Five Failure Modes
 
-| # | Failure | Root Cause | Gate That Catches It |
-|---|---------|------------|---------------------|
-| 16 | Rolling Stats | `.rolling()` without `.shift()` | `gate_signal_verification` |
+| # | Failure | Root Cause | What Shows It |
+|---|---------|------------|---------------|
+| 16 | Rolling Stats | `.rolling()` without `.shift()` | No gate reliably: shift first |
 | 17 | Threshold Leak | Quantile on full series | Regime validation |
 | 18 | Nested DM Test | DM bias for nested models | Statistical knowledge |
 | 19 | Missing Gap | No gap for h-step | `gate_temporal_boundary` |
-| 20 | KFold Trap | Random CV on time series | `gate_signal_verification` |
+| 20 | KFold Trap | Random CV on time series | Comparing with `WalkForwardCV` |
 
 ---
 
@@ -47,8 +47,8 @@ At time `t`, the rolling mean includes `price[t]` in the calculation. If you're 
 ### Why It's Dangerous
 
 - The leakage is subtle and often passes manual review
-- Cross-validation metrics look great (because the leak helps prediction)
-- Real-world performance crashes when the leak disappears
+- The test score is not the score of a forecast, because the feature contains part of the answer
+- The same feature cannot be computed when the forecast is made
 
 ### The Fix
 
@@ -63,12 +63,17 @@ df['volatility_20'] = df['price'].shift(1).rolling(20).std()
 ### Detection
 
 ```python
-from temporalcv.gates import gate_signal_verification
+from temporalcv.gates import gate_suspicious_improvement
 
-result = gate_signal_verification(model, X, y, n_shuffles=100)
+# Both errors on the same walk-forward test rows
+result = gate_suspicious_improvement(model_mae, persistence_mae)
 if result.status == "HALT":
-    print("LEAKAGE DETECTED: Features encode target position")
+    print("Implausible improvement: leave the rolling features out one at a time")
 ```
+
+This finds a large leak, such as a centred window. It does not find this one: in example 16 the leaky
+model is 7.7% worse than persistence, and the gate PASSes. Read the code: each window must end before
+the value being forecast.
 
 ---
 
@@ -191,14 +196,15 @@ cv = WalkForwardCV(n_splits=5, horizon=5)
 ```python
 from temporalcv.gates import gate_temporal_boundary
 
-result = gate_temporal_boundary(cv, horizon=5)
+# For each fold
+result = gate_temporal_boundary(train[-1], test[0], horizon=5)
 if result.status == "HALT":
     print("GAP VIOLATION: Insufficient separation for h-step forecast")
 ```
 
 ---
 
-## Failure 20: KFold on Time Series (47.8% Fake Improvement)
+## Failure 20: KFold on Time Series (Walk-Forward MAE 47.8% Higher)
 
 **File**: [`examples/20_failure_kfold.py`](../../examples/20_failure_kfold.py)
 
@@ -217,10 +223,10 @@ score = cross_val_score(model, X, y, cv=cv)  # Optimistically biased!
 ### Why It's Catastrophic
 
 In the example, a simple autoregressive model shows:
-- **KFold**: MAE = 0.52
-- **WalkForwardCV**: MAE = 0.77
+- **KFold**: MAE = 0.59
+- **WalkForwardCV**: MAE = 0.87
 
-That's a **47.8% fake improvement** from the validation bug alone!
+The walk-forward error is **47.8% higher** than the KFold error for the same model and data. (As a share of the walk-forward error, KFold understates it by 32.3%.)
 
 ### Why It Happens
 
@@ -244,11 +250,14 @@ score = cross_val_score(model, X, y, cv=cv)  # Realistic estimate
 ### Detection
 
 ```python
-from temporalcv.gates import gate_signal_verification
+from temporalcv import WalkForwardCV
 
-result = gate_signal_verification(model, X, y, n_shuffles=100)
-# If the model beats shuffled targets, something is leaking
+# Score the model both ways: a large difference means that KFold was seeing the future
+kfold_mae = -cross_val_score(model, X, y, cv=KFold(5, shuffle=True), scoring="neg_mean_absolute_error").mean()
+walk_mae = -cross_val_score(model, X, y, cv=WalkForwardCV(n_splits=5), scoring="neg_mean_absolute_error").mean()
 ```
+
+No gate sees which splitter you used, so no gate catches this one.
 
 ---
 
@@ -256,9 +265,9 @@ result = gate_signal_verification(model, X, y, n_shuffles=100)
 
 | Gate | What It Catches | When to Use |
 |------|-----------------|-------------|
-| `gate_signal_verification` | Feature leakage, KFold trap | Always (first check) |
+| `gate_signal_verification` | A model that learned nothing (PASS) | First; a HALT is expected of a model that works |
 | `gate_temporal_boundary` | Insufficient gap | h-step forecasting |
-| `gate_suspicious_improvement` | Unrealistic performance | Any time results seem too good |
+| `gate_suspicious_improvement` | Improvement over persistence too large to be honest | After every walk-forward run |
 
 ### The Golden Rule
 

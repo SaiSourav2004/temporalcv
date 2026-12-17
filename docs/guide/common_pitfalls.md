@@ -40,13 +40,8 @@ scores = cross_val_score(model, X, y, cv=cv)
 
 ### Gate Detection
 
-```python
-from temporalcv.gates import gate_signal_verification
-
-# Detects whether the model has any signal beyond a shuffled-target baseline.
-# HALT means signal exists — investigate whether legitimate temporal pattern or leakage.
-result = gate_signal_verification(model, X, y, n_shuffles=100)
-```
+No gate sees which splitter you used. Score the model with `WalkForwardCV` as well: a large difference
+between the two scores means that KFold was seeing the future.
 
 ---
 
@@ -77,11 +72,11 @@ df['rolling_std'] = df['price'].shift(1).rolling(5).std()
 ### Gate Detection
 
 ```python
-from temporalcv.gates import gate_signal_verification
+from temporalcv.gates import gate_suspicious_improvement
 
-# Detects rolling-feature leakage: features built on the full series will let the
-# model beat a shuffled-target baseline at p < 0.05, triggering HALT.
-result = gate_signal_verification(model, X, y, n_shuffles=100)
+# Compare with persistence, y[t-1], on the same walk-forward test rows.
+# HALT: more than 20% better. A small leak can stay under the limit.
+result = gate_suspicious_improvement(model_mae, persistence_mae)
 ```
 
 ---
@@ -160,16 +155,7 @@ df['high_vol'] = df['volatility'] > (
 
 ### Gate Detection
 
-```python
-from temporalcv.gates import gate_regime_leakage
-
-result = gate_regime_leakage(
-    regime_indicator=df['high_vol'],
-    target=df['returns'],
-    train_mask=train_mask
-)
-# Returns HALT if regime indicator shows impossible predictive power
-```
+No gate reads how a threshold was computed. Compute it inside each training fold.
 
 ---
 
@@ -213,9 +199,9 @@ cv = WalkForwardCV(
 from temporalcv.gates import gate_temporal_boundary
 
 result = gate_temporal_boundary(
-    train_times=train_dates,
-    test_times=test_dates,
-    gap_required=5
+    train_end_idx=train[-1],
+    test_start_idx=test[0],
+    horizon=5,
 )
 # Returns HALT if gap is insufficient
 ```
@@ -343,33 +329,33 @@ df['sector_mean'] = (
 
 | Pitfall | Gate | Status When Violated |
 |---------|------|---------------------|
-| #1 KFold on time series | `gate_signal_verification` | HALT |
-| #2 Rolling without shift | `gate_signal_verification` | HALT |
-| #3 Normalizing on full data | `gate_feature_correlation` | WARN |
-| #4 Thresholds on all data | `gate_regime_leakage` | HALT |
+| #1 KFold on time series | None: compare with `WalkForwardCV` | — |
+| #2 Rolling without shift | None reliably: example 16 PASSes. Shift before rolling | — |
+| #3 Normalizing on full data | None: fit inside each fold | — |
+| #4 Thresholds on all data | None: fit inside each fold | — |
 | #5 Insufficient gap | `gate_temporal_boundary` | HALT |
-| #6 Trusting raw MAE | (use `compare_to_naive`) | — |
-| #7 center=True rolling | `gate_signal_verification` | HALT |
-| #8 GroupBy with test data | `gate_feature_correlation` | WARN |
+| #6 Trusting raw MAE | None: use `compare_to_naive` | — |
+| #7 center=True rolling | `gate_suspicious_improvement`, when the leak is large | HALT or WARN |
+| #8 GroupBy with test data | None: compute on the training data | — |
+
+`gate_signal_verification` is not in this table. It HALTs whenever the model has signal, with or
+without a leak.
 
 ## Running All Gates
 
 ```python
-from temporalcv.gates import run_gates
+from temporalcv import run_gates
+from temporalcv.gates import gate_suspicious_improvement, gate_temporal_boundary
 
-result = run_gates(
-    X_train, y_train,
-    X_test, y_test,
-    dates_train=train_dates,
-    dates_test=test_dates
-)
+report = run_gates([
+    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_temporal_boundary(train[-1], test[0], horizon=1),
+])
 
-if result.status == "HALT":
-    raise ValueError(f"Critical leakage: {result.reason}")
-elif result.status == "WARN":
-    print(f"Warning: {result.reason}")
-else:
-    print("All gates passed!")
+if report.status == "HALT":
+    raise ValueError(report.summary())
+elif report.status == "WARN":
+    print(report.summary())
 ```
 
 ## Next Steps
