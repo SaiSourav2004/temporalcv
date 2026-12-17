@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+No unreleased changes.
+
+---
+
+## [2.4.0] - 2026-12-17
+
 Checks that passed when they had checked nothing now say so, and the documentation says what the
 signal gate means. No fold changes. The only statistics that change are those whose automatic bandwidth or
 block length is a cube root (#59, #61).

@@ -1,7 +1,7 @@
 """
 A splitter that delivers less than it was asked for says so.
 
-2.3.1 warns and leaves every fold as it was (issue #62; audit 2026-12-08, rows 22 and 26).
+2.4.0 warns and leaves every fold as it was (issue #62; audit 2026-12-08, rows 22 and 26).
 """
 
 from __future__ import annotations
