@@ -1,0 +1,24 @@
+V0 mirror equals AdaptiveConformalPredictor on a test path: True
+
+alpha=0.1 (target coverage 0.90), 300 paths, break at t=500 (sigma 1 -> 3)
+variant                                   scale  cov pre  cov first100 post  cov last200  steps to recover
+V0 current (gamma=0.1, y-units)            0.01    0.900              0.895        0.900              50.0
+V0 current (gamma=0.1, y-units)               1    0.901              0.678        0.892             147.1
+V0 current (gamma=0.1, y-units)             100    0.908              0.433        0.467             500.0
+V1 scaled quantile tracking (lr=0.1)       0.01    0.899              0.833        0.899              63.5
+V1 scaled quantile tracking (lr=0.1)          1    0.899              0.833        0.899              63.5
+V1 scaled quantile tracking (lr=0.1)        100    0.899              0.833        0.899              63.5
+V2 alpha-space ACI (gamma=0.005)           0.01    0.901              0.774        0.917              80.0
+V2 alpha-space ACI (gamma=0.005)              1    0.901              0.774        0.917              80.0
+V2 alpha-space ACI (gamma=0.005)            100    0.901              0.774        0.917              80.0
+V2 alpha-space ACI (gamma=0.05)            0.01    0.900              0.889        0.901              50.6
+V2 alpha-space ACI (gamma=0.05)               1    0.900              0.889        0.901              50.6
+V2 alpha-space ACI (gamma=0.05)             100    0.900              0.889        0.901              50.6
+
+max |q(scale)/scale - q(1)| over scales 0.01 and 100 (0 = exactly unit-invariant); scale 100 evaluated after scale 1 only:
+  V0 current (gamma=0.1, y-units)          3.943e+00
+  V1 scaled quantile tracking (lr=0.1)     1.776e-13
+  V2 alpha-space ACI (gamma=0.005)         8.882e-16
+  V2 alpha-space ACI (gamma=0.05)          1.776e-15
+steps with alpha_t <= 0 (widest-interval fallback), total over all paths at scale 1: {'V2 alpha-space ACI (gamma=0.005)': 0, 'V2 alpha-space ACI (gamma=0.05)': 12153}
+r2_aci_variants 21.70s

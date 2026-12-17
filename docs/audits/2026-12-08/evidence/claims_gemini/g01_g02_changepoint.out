@@ -1,0 +1,38 @@
+=== G1: PELT with penalty='bic' (pen = log(n) = 5.298) ===
+
+min_size=2  (200 reps; mean number of changepoints +/- MC SE)
+  scale |          WN, bic |       shift, bic |   WN, scaled pen | shift, scaled pen
+   0.01 |    0.00 +/- 0.00 |    0.00 +/- 0.00 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+      1 |    0.59 +/- 0.07 |    1.66 +/- 0.07 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+     10 |   31.92 +/- 0.17 |   32.02 +/- 0.17 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+    100 |   38.30 +/- 0.06 |   38.27 +/- 0.06 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+
+min_size=5  (200 reps; mean number of changepoints +/- MC SE)
+  scale |          WN, bic |       shift, bic |   WN, scaled pen | shift, scaled pen
+   0.01 |    0.00 +/- 0.00 |    0.00 +/- 0.00 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+      1 |    0.59 +/- 0.07 |    1.66 +/- 0.07 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+     10 |   31.92 +/- 0.17 |   32.02 +/- 0.17 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+    100 |   38.30 +/- 0.06 |   38.27 +/- 0.06 |    0.57 +/- 0.07 |     1.74 +/- 0.07
+
+Single path (seed 1), min_size=5, white noise:
+  scale 0.01: 0 changepoints; ceiling is 39 (ruptures' default jump=5 allows breaks only at multiples of 5, which is why min_size 2 and 5 give identical counts)
+  scale 1: 0 changepoints; ceiling is 39 (ruptures' default jump=5 allows breaks only at multiples of 5, which is why min_size 2 and 5 give identical counts)
+  scale 10: 29 changepoints; ceiling is 39 (ruptures' default jump=5 allows breaks only at multiples of 5, which is why min_size 2 and 5 give identical counts)
+  scale 100: 37 changepoints; ceiling is 39 (ruptures' default jump=5 allows breaks only at multiples of 5, which is why min_size 2 and 5 give identical counts)
+
+=== G2: classify_regimes_from_changepoints, < 3 segments, method='level' ===
+  one segment at +10     mean=  10.0 low=   5.0 high=  15.0 inverted=False labels=['MEDIUM']
+  one segment at -10     mean= -10.0 low=  -5.0 high= -15.0 inverted=True  labels=['LOW']
+  segments (+8, +12)     mean=  10.0 low=   5.0 high=  15.0 inverted=False labels=['MEDIUM', 'MEDIUM']
+  segments (-8, -12)     mean= -10.0 low=  -5.0 high= -15.0 inverted=True  labels=['LOW', 'LOW']
+  segments (+4, +16)     mean=  10.0 low=   5.0 high=  15.0 inverted=False labels=['LOW', 'HIGH']
+  segments (-4, -16)     mean= -10.0 low=  -5.0 high= -15.0 inverted=True  labels=['HIGH', 'LOW']
+
+  method='trend', one segment, slope +1 vs slope -1:
+    slope +1 -> ['MEDIUM']; slope -1 -> ['LOW']
+
+  Source lines (changepoint.py:500-503):
+    500:             # Not enough segments - use overall statistics
+    501:             overall_val = float(np.mean(segment_values))
+    502:             low_thresh = overall_val * 0.5
+    503:             high_thresh = overall_val * 1.5

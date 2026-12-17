@@ -1,0 +1,2 @@
+CW h=1 harvey_correction=True: temporalcv=-2.6251730972  forecastdom=2.6164078871  |diff|=5.24e+00  |ours|/|ref|=1.003350  sqrt(n/(n-1))=1.003350
+CW h=1 harvey_correction=False: temporalcv=-2.6251730972  forecastdom=2.6164078871  |diff|=5.24e+00  |ours|/|ref|=1.003350  sqrt(n/(n-1))=1.003350

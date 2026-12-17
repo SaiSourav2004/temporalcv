@@ -73,13 +73,14 @@ None/
 .claude/
 .mcp.json
 
-# Internal development files
-AI_CONTEXT.md
-AUDIT_*.md
-CURRENT_WORK.md
-codex-*.md
-gemini_*.md
-ROADMAP.md
+# Internal development files (anchored: they must not reach docs/audits/)
+/AI_CONTEXT.md
+/AUDIT_*.md
+/CURRENT_WORK.md
+/codex-*.md
+/gemini_*.md
+/ROADMAP.md
+/requirements.lock
 
 # Security - secrets and credentials
 *.key

@@ -1,0 +1,8 @@
+freq        sampled  official origin  min/max train len  prefix MAE  official MAE  id order
+Yearly         1000               14           13 / 616      704.53       1052.20  file-order prefix MAE 699.40, official-origin ids 10
+Quarterly      1000                1           21 / 866      455.62        645.93  file-order prefix MAE 438.51, official-origin ids 1
+Monthly        1000                4          60 / 1502      537.45        631.33  file-order prefix MAE 559.47, official-origin ids 1
+Weekly          359               65          80 / 2597      249.06        347.99  same result either order
+Daily          1000                1          93 / 4740      109.57        160.34  file-order prefix MAE 95.20, official-origin ids 2
+Hourly          414              169          700 / 960     1220.74       1218.06  same result either order
+total sampled 4773; scored at the official origin 254; scored earlier 4519 (94.7%)

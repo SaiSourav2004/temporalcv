@@ -1,0 +1,14 @@
+<repo>/docs/auto_examples/07_nested_cv_tuning.rst:22: WARNING: Title underline too short.
+
+Example 07: Nested Cross-Validation for Hyperparameter Tuning
+============================================================ [docutils]
+<repo>/docs/auto_examples/16_failure_rolling_stats.rst:31: ERROR: Unexpected indentation. [docutils]
+<repo>/docs/auto_examples/16_failure_rolling_stats.rst:32: WARNING: Block quote ends without a blank line; unexpected unindent. [docutils]
+<repo>/docs/ASSESSMENT_CHECKLIST.md: WARNING: document isn't included in any toctree [toc.not_included]
+<repo>/docs/HUB_RELATIONSHIP.md: WARNING: document isn't included in any toctree [toc.not_included]
+<repo>/docs/adr/0001-v2-seams-and-layout.md: WARNING: document isn't included in any toctree [toc.not_included]
+<repo>/docs/adr/0002-public-contract-and-layout.md: WARNING: document isn't included in any toctree [toc.not_included]
+<repo>/docs/knowledge/episodes/episode_01_lag_leakage.md: WARNING: document isn't included in any toctree [toc.not_included]
+<repo>/docs/knowledge/episodes/episode_02_boundary_violations.md: WARNING: document isn't included in any toctree [toc.not_included]
+<repo>/docs/knowledge/episodes/episode_03_suspicious_improvement.md: WARNING: document isn't included in any toctree [toc.not_included]
+<repo>/docs/knowledge/leakage_audit_trail.md: WARNING: document isn't included in any toctree [toc.not_included]

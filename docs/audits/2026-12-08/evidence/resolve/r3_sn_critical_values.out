@@ -1,0 +1,10 @@
+n=2000, reps=400000
+two-sided 10%: 5.316  (95% MC interval 5.298-5.335)   squared: 28.26
+two-sided  5%: 6.728  (95% MC interval 6.698-6.756)   squared: 45.27
+two-sided  1%: 9.997  (95% MC interval 9.940-10.072)   squared: 99.95
+one-sided 10%: 3.876  (95% MC interval 3.856-3.897)
+one-sided  5%: 5.331  (95% MC interval 5.303-5.358)
+one-sided  1%: 8.572  (95% MC interval 8.516-8.636)
+Lobato (2001) Table 1, squared statistic: 90% 28.31, 95% 45.40, 99% 99.76 -> sqrt: [5.321, 6.738, 9.988]
+exact split-conformal coverage at n=50, alpha=0.05: correct rank k=ceil(51*0.95)=49 -> 0.9608 ; code's np.quantile(q=49/50, 'higher') picks rank 50 -> 0.9804
+r3_sn_critical_values 17.99s

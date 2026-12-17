@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 Checks that passed when they had checked nothing now say so, and the documentation says what the
-signal gate means. No fold and no statistic changes, except the bandwidths and block lengths of #59.
+signal gate means. No fold changes. The only statistics that change are those whose automatic bandwidth or
+block length is a cube root (#59, #61).
 
 ### Changed
 
@@ -52,9 +53,19 @@ signal gate means. No fold and no statistic changes, except the bandwidths and b
   its gates had passed, and its "last week" baseline was the load eight days earlier. Both are corrected.
 - The documented rule of `gate_temporal_boundary` was one row short of the rule the code applies:
   `test_start_idx - train_end_idx - 1 >= horizon + extra_gap`.
+- AIC and BIC lag selection now compare only finite scores and raise `ValueError`
+  when no candidate has a finite score. Previously, an all-zero series could
+  silently select lag 1 and suggest a misleading cross-validation gap (#52).
 - Automatic Newey–West bandwidth and moving-block bootstrap length now use the
   exact floor of the sample size's cube root, so a perfect cube such as 64
   selects four lags or observations per block, not three (#59).
+- The same exact floor cube root now sets the automatic block size of
+  `reality_check_test` and `spa_test` and the automatic block length of the
+  `MovingBlockBootstrap` and `ResidualBootstrap` bagging strategies, which had
+  the same off-by-one at perfect cubes (follow-up to #59/#60). Seeded results
+  change only when the sample size is a perfect cube of at least 64.
+- `floor_cuberoot` (private helper) now raises `ValueError` on negative input
+  instead of returning 0; no caller passes a negative.
 
 ---
 

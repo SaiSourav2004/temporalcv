@@ -1,0 +1,16 @@
+=== G3: compute_hit_rate ===
+  all-zero predictor     compute_hit_rate=1.000  strict sign match=0.000
+  coin-flip signs        compute_hit_rate=0.468  strict sign match=0.468
+  coin-flip, 30% zeros   compute_hit_rate=0.632  strict sign match=0.325
+  tiny case: compute_hit_rate([0, 0, 0], [1, -1, 2]) = 1.0
+  Docstring lines mentioning sign(0):
+    | hit_rate = mean( sign(pred) == sign(actual) )
+    | where sign(0) = 0 is treated as matching any sign (conservative).
+  financial.py:441: hits = (pred_sign == actual_sign) | (pred_sign == 0) | (actual_sign == 0)
+
+=== G4: compute_max_drawdown(returns=...) ===
+  returns=[-0.20, 0, 0]   library=0.0000  reference (wealth starts at 1)=0.2000
+  returns=[0, -0.20, 0]   library=0.2000  reference (wealth starts at 1)=0.2000
+  returns=[-0.50, +0.10]  library=0.0000  reference (wealth starts at 1)=0.5000
+  returns=[-0.10, -0.10]  library=0.1000  reference (wealth starts at 1)=0.1900
+  cumulative_returns path [1.0, 0.8, 0.8] -> 0.2000

@@ -1,0 +1,15 @@
+tests/test_conformal.py:15: in <module>
+    from temporalcv.conformal import (
+src/temporalcv/__init__.py:189: in <module>
+    from temporalcv.lag_selection import (
+src/temporalcv/lag_selection.py:37: in <module>
+    from statsmodels.tsa.ar_model import AutoReg
+../../../../../790210955281/scratchpad/venvs/low310/lib/python3.10/site-packages/statsmodels/tsa/ar_model.py:4: in <module>
+    from statsmodels.compat.pandas import (
+../../../../../790210955281/scratchpad/venvs/low310/lib/python3.10/site-packages/statsmodels/compat/pandas.py:65: in <module>
+    from pandas import Int64Index as NumericIndex
+E   ImportError: cannot import name 'Int64Index' from 'pandas' ($S/venvs/low310/lib/python3.10/site-packages/pandas/__init__.py)
+=========================== short test summary info ============================
+ERROR tests/test_conformal.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.84s

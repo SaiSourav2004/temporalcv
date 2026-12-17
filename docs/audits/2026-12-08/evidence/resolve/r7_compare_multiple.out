@@ -1,0 +1,4 @@
+n=100, reps=2000, nominal FWER 0.05
+k=2 models (1 pairs): current FWER 0.113 +/- 0.007 | two-sided + Holm 0.050 +/- 0.005
+k=3 models (3 pairs): current FWER 0.075 +/- 0.006 | two-sided + Holm 0.036 +/- 0.004
+k=5 models (10 pairs): current FWER 0.072 +/- 0.006 | two-sided + Holm 0.036 +/- 0.004

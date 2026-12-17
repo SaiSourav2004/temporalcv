@@ -1,0 +1,16 @@
+<repo>/examples/20_failure_kfold.py:490: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown
+  plt.show()
+README.md:160: - [20: KFold Trap](examples/20_failure_kfold.py) — 47.8% fake improvement
+examples/20_failure_kfold.py:245: degradation = (-wfcv_scores.mean() - (-kfold_scores.mean())) / (-kfold_scores.mean()) * 100
+examples/20_failure_kfold.py:248: f"   KFold MAE is {abs(degradation):.1f}% {'better' if degradation > 0 else 'worse'} than WalkForwardCV"
+examples/20_failure_kfold.py:404: fake_improvement = (maes[1] - maes[0]) / maes[0] * 100
+example run: KFold MAE=0.5854 walk-forward MAE=0.8653
+  example's own degradation variable=47.82%
+  (WF - KF) / KF = 47.8%  (walk-forward MAE is this much higher)
+  (WF - KF) / WF = 32.3%  (KFold MAE is this much lower)
+independent loops: KFold MAE=0.5854 walk-forward MAE=0.8653
+  (WF - KF) / KF = 47.8%; (WF - KF) / WF = 32.3%
+docs/tutorials/failure_cases.md:220: - **KFold**: MAE = 0.52
+docs/tutorials/failure_cases.md:221: - **WalkForwardCV**: MAE = 0.77
+docs/tutorials/failure_cases.md:223: That's a **47.8% fake improvement** from the validation bug alone!
+  tutorial's MAEs: (WF - KF) / KF = 48.1%; (WF - KF) / WF = 32.5%

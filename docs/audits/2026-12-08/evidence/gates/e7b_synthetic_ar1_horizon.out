@@ -1,0 +1,44 @@
+[1] closed form sigma_h/sigma = sqrt((1-phi^2h)/(1-phi^2)), phi = 0.95
+  h=1: closed form 1.0000  library bound/h1 1.0000
+  h=2: closed form 1.3793  library bound/h1 1.3793  <- Gemini reports 1.38
+  h=3: closed form 1.6483  library bound/h1 1.6483
+  h=4: closed form 1.8580  library bound/h1 1.8580  <- Gemini reports 1.86
+  h=5: closed form 2.0287  library bound/h1 2.0287
+  h=6: closed form 2.1712  library bound/h1 2.1712
+  h=7: closed form 2.2923  library bound/h1 2.2923
+  h=8: closed form 2.3963  library bound/h1 2.3963  <- Gemini reports 2.40
+
+[2] simulation, n = 2,000,000, oracle phi^h y_{t-h}: MAE/(sigma sqrt(2/pi)) +- SE
+  h=1: 1.0006 +- 0.0005   (closed form 1.0000)
+  h=2: 1.3797 +- 0.0009   (closed form 1.3793)
+  h=3: 1.6492 +- 0.0012   (closed form 1.6483)
+  h=4: 1.8596 +- 0.0016   (closed form 1.8580)
+  h=5: 2.0311 +- 0.0019   (closed form 2.0287)
+  h=6: 2.1746 +- 0.0023   (closed form 2.1712)
+  h=7: 2.2967 +- 0.0026   (closed form 2.2923)
+  h=8: 2.4016 +- 0.0029   (closed form 2.3963)
+
+[3] gate_synthetic_ar1 parameters: ['model', 'phi', 'sigma', 'n_samples', 'n_lags', 'tolerance', 'n_cv_splits', 'random_state', 'bootstrap_ci', 'n_bootstrap', 'bootstrap_alpha', 'bootstrap_block_length']
+    has a horizon argument: False
+    library gate, Ridge        phi=0.00: HALT 0.000+-0.000, mean ratio 1.013 (500 reps)
+    library gate, Ridge        phi=0.50: HALT 0.000+-0.000, mean ratio 1.013 (500 reps)
+    library gate, Ridge        phi=0.95: HALT 0.000+-0.000, mean ratio 1.021 (500 reps)
+    library gate, PeekAhead(1) phi=0.00: HALT 1.000+-0.000, mean ratio 0.019 (500 reps)
+    library gate, PeekAhead(1) phi=0.50: HALT 1.000+-0.000, mean ratio 0.017 (500 reps)
+    library gate, PeekAhead(1) phi=0.95: HALT 1.000+-0.000, mean ratio 0.016 (500 reps)
+
+[4] prototype parity at h=1: library ratio 0.983181 == prototype 0.983181
+    horizon-aware prototype, phi = 0.95, tolerance 1.5 (HALT if ratio < 0.667),
+    300 reps; cell = HALT rate (mean ratio)
+  h=1: Ridge: 0.000 (1.022) | PeekAhead(1): 1.000 (0.016) | PeekAhead(h): 1.000 (0.016)
+  h=2: Ridge: 0.000 (1.037) | PeekAhead(1): 0.000 (0.746) | PeekAhead(h): 1.000 (0.024)
+  h=4: Ridge: 0.000 (1.064) | PeekAhead(1): 0.000 (0.937) | PeekAhead(h): 1.000 (0.051)
+  h=8: Ridge: 0.000 (1.101) | PeekAhead(1): 0.000 (1.051) | PeekAhead(h): 1.000 (0.110)
+  expected ratio for PeekAhead(1) at h>=2 if it recovers the (h-1)-step forecast:
+  h=2: 0.725, h=4: 0.887, h=8: 0.957
+
+[5] library (1-step) gate, phi = 0.95, PeekAhead(k) for longer peeks, 300 reps
+  k=2: HALT 1.000, mean ratio 0.034
+  k=4: HALT 1.000, mean ratio 0.081
+  k=8: HALT 0.000, mean ratio 0.912
+e7b_synthetic_ar1_horizon wall 24.01 s

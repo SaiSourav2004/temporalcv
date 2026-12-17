@@ -1,0 +1,334 @@
+## temporalcv.GateStatus  gates.py:90
+## temporalcv.GateResult  gates.py:99
+## temporalcv.ValidationReport  gates.py:141
+## temporalcv.StratifiedValidationReport  gates.py:1566
+## temporalcv.gate_signal_verification  gates.py:302
+    [T1] Kunsch, H.R. (1989). The Jackknife and the Bootstrap for General
+    Stationary Observations. Annals of Statistics, 17(3), 1217-1241.
+    [T1] Politis, D.N. & Romano, J.P. (1994). The Stationary Bootstrap.
+    JASA, 89(428), 1303-1313.
+    [T1] Phipson, B. & Smyth, G.K. (2010). Permutation P-values Should Never
+    Be Zero: Calculating Exact P-values When Permutations Are Randomly
+    Drawn. Statistical Applications in Genetics and Molecular Biology,
+    9(1), Article 39. https://doi.org/10.2202/1544-6115.1585
+## temporalcv.gate_synthetic_ar1  gates.py:718
+    Block length for bootstrap. "auto" uses n^(1/3) per Kunsch (1989).
+## temporalcv.gate_suspicious_improvement  gates.py:897
+## temporalcv.gate_temporal_boundary  gates.py:988
+## temporalcv.gate_residual_diagnostics  gates.py:1143
+    [T1] Ljung-Box: Ljung & Box (1978). Biometrika 65(2), 297-303.
+    [T1] Jarque-Bera: Jarque & Bera (1987). International Statistical Review 55(2).
+## temporalcv.gate_theoretical_bounds  gates.py:1358
+    [T1] For Z ~ N(0, σ²): E[|Z|] = σ * √(2/π) ≈ 0.7979 * σ
+    Example
+## temporalcv.run_gates  gates.py:1530
+## temporalcv.run_gates_stratified  gates.py:1670
+## temporalcv.DMTestResult  statistical_tests.py:90
+    Whether Harvey et al. (1997) small-sample adjustment was applied
+## temporalcv.PTTestResult  statistical_tests.py:158
+## temporalcv.GWTestResult  statistical_tests.py:216
+    [T1] Giacomini, R. & White, H. (2006). Tests of Conditional Predictive
+    Ability. Econometrica, 74(6), 1545-1578.
+## temporalcv.CWTestResult  statistical_tests.py:311
+    [T1] Clark, T.E. & West, K.D. (2007). Approximately normal tests for
+    equal predictive accuracy in nested models. Journal of Econometrics,
+    138(1), 291-311.
+## temporalcv.EncompassingTestResult  statistical_tests.py:2591
+    [T1] Harvey, D.I., Leybourne, S.J., & Newbold, P. (1998).
+## temporalcv.BidirectionalEncompassingResult  statistical_tests.py:2640
+## temporalcv.RealityCheckResult  statistical_tests.py:2907
+    [T1] White, H. (2000). A Reality Check for Data Snooping.
+## temporalcv.SPATestResult  statistical_tests.py:2961
+    [T1] Hansen, P.R. (2005). A Test for Superior Predictive Ability.
+## temporalcv.MultiHorizonResult  statistical_tests.py:2030
+    Knowledge Tier: [T1] - Extends Diebold-Mariano (1995) to horizon analysis.
+## temporalcv.MultiModelHorizonResult  statistical_tests.py:2248
+## temporalcv.MultiModelComparisonResult  statistical_tests.py:1768
+## temporalcv.dm_test  statistical_tests.py:657
+    Diebold, F.X. & Mariano, R.S. (1995). Comparing Predictive Accuracy.
+    Journal of Business & Economic Statistics, 13(3), 253-263.
+    Diebold, F.X. (2015). Comparing Predictive Accuracy, Twenty Years Later:
+    A Personal Perspective. Journal of Business & Economic Statistics, 33(1), 1-8.
+    Harvey, D., Leybourne, S. & Newbold, P. (1997). Testing the Equality of
+    Prediction Mean Squared Errors. International Journal of Forecasting, 13(2), 281-291.
+    Clark, T.E. & West, K.D. (2007). Approximately Normal Tests for Equal Predictive
+    Accuracy in Nested Models. Journal of Econometrics, 138(1), 291-311.
+    Coroneo, L. & Iacone, F. (2016). Comparing Predictive Accuracy in Small Samples.
+    Journal of Forecasting, 35(7), 608-625.
+    Shao, X. (2010). A self-normalized approach to confidence interval construction
+    in time series. Journal of the Royal Statistical Society: Series B, 72(3), 343-366.
+## temporalcv.pt_test  statistical_tests.py:1541
+    Pesaran-Timmermann (1992). Use 2-class mode for rigorous hypothesis
+## temporalcv.gw_test  statistical_tests.py:970
+    [T1] Giacomini, R. & White, H. (2006). Tests of Conditional Predictive
+    Ability. Econometrica, 74(6), 1545-1578.
+    DOI: 10.1111/j.1468-0262.2006.00718.x
+    Example
+## temporalcv.cw_test  statistical_tests.py:1258
+    [T1] Clark, T.E. & West, K.D. (2007). Approximately normal tests for
+    equal predictive accuracy in nested models. Journal of Econometrics,
+    138(1), 291-311.
+    Example
+## temporalcv.compare_multiple_models  statistical_tests.py:1882
+    Apply Harvey et al. (1997) small-sample adjustment.
+## temporalcv.compare_horizons  statistical_tests.py:2346
+    Knowledge Tier: [T1] - Applies Diebold-Mariano (1995) methodology
+    Apply Harvey et al. (1997) small-sample adjustment
+## temporalcv.compare_models_horizons  statistical_tests.py:2481
+    Knowledge Tier: [T1] - Applies Diebold-Mariano (1995) with
+    Apply Harvey et al. (1997) small-sample adjustment.
+## temporalcv.forecast_encompassing_test  statistical_tests.py:2671
+    [T1] Harvey, D.I., Leybourne, S.J., & Newbold, P. (1998).
+    Tests for Forecast Encompassing. Journal of Business &
+    Economic Statistics, 16(2), 254-259.
+## temporalcv.forecast_encompassing_bidirectional  statistical_tests.py:2808
+## temporalcv.reality_check_test  statistical_tests.py:3059
+    [T1] White, H. (2000). A Reality Check for Data Snooping.
+    Econometrica, 68(5), 1097-1126.
+    [T1] Politis, D.N. & Romano, J.P. (1994). The Stationary Bootstrap.
+    JASA, 89(428), 1303-1313.
+## temporalcv.spa_test  statistical_tests.py:3217
+    [T1] Hansen, P.R. (2005). A Test for Superior Predictive Ability.
+    Journal of Business & Economic Statistics, 23(4), 365-380.
+## temporalcv.compute_hac_variance  statistical_tests.py:445
+## temporalcv.SplitInfo  cv.py:73
+## temporalcv.SplitResult  cv.py:172
+## temporalcv.WalkForwardResults  cv.py:314
+## temporalcv.NestedCVResult  cv.py:506
+    Knowledge Tier: [T1] - Nested CV established by Varma & Simon (2006).
+## temporalcv.WalkForwardCV  cv.py:603
+    window modes per Tashman (2000) recommendations.
+    [T1] Per Bergmeir & Benitez (2012), gap must equal or exceed horizon.
+## temporalcv.TimeSeriesCrossValidator  cv.py:984
+## temporalcv.BlockedTimeSeriesCV  cv.py:1200
+## temporalcv.CrossFitCV  cv.py:1366
+    Chernozhukov, V., et al. (2018). Double/debiased machine learning for
+    treatment and structural parameters. The Econometrics Journal, 21(1), C1-C68.
+    See Also
+## temporalcv.NestedWalkForwardCV  cv.py:1999
+    Bergmeir, C. & Benítez, J.M. (2012). On the use of cross-validation for
+    time series predictor evaluation. Information Sciences, 191, 192-213.
+    Varma, S. & Simon, R. (2006). Bias in error estimation when using
+    cross-validation for model selection. BMC Bioinformatics, 7(1), 91.
+    See Also
+## temporalcv.walk_forward_evaluate  cv.py:1815
+## temporalcv.cross_fit_residualize  cv.py:1692
+    estimation (Robinson 1988; Chernozhukov et al. 2018).
+## temporalcv.Splitter  protocols.py:31
+## temporalcv.CrossFitter  protocols.py:63
+## temporalcv.SupportsFitPredict  protocols.py:83
+## temporalcv.SupportsBootstrap  protocols.py:106
+## temporalcv.SupportsForecast  protocols.py:148
+## temporalcv.TemporalTags  tags.py:29
+## temporalcv.check_temporal_splitter  conformance.py:41
+## temporalcv.check_temporal_estimator  conformance.py:199
+## temporalcv.check_bootstrap_strategy  conformance.py:260
+## temporalcv.check_forecast_adapter  conformance.py:355
+## temporalcv.classify_volatility_regime  regimes.py:66
+## temporalcv.classify_direction_regime  regimes.py:191
+## temporalcv.get_combined_regimes  regimes.py:255
+## temporalcv.get_regime_counts  regimes.py:306
+## temporalcv.mask_low_n_regimes  regimes.py:335
+## temporalcv.StratifiedMetricsResult  regimes.py:395
+## temporalcv.compute_stratified_metrics  regimes.py:471
+## temporalcv.MoveDirection  persistence.py:73
+## temporalcv.MoveConditionalResult  persistence.py:81
+## temporalcv.compute_move_threshold  persistence.py:167
+## temporalcv.classify_moves  persistence.py:244
+## temporalcv.compute_move_conditional_metrics  persistence.py:326
+## temporalcv.compute_direction_accuracy  persistence.py:543
+## temporalcv.compute_move_only_mae  persistence.py:642
+## temporalcv.compute_persistence_mae  persistence.py:704
+## temporalcv.compute_mae  metrics/core.py:106
+## temporalcv.compute_mse  metrics/core.py:130
+## temporalcv.compute_rmse  metrics/core.py:154
+## temporalcv.compute_mape  metrics/core.py:177
+## temporalcv.compute_smape  metrics/core.py:217
+    Knowledge Tier: [T1] Armstrong (1985) symmetric alternative to MAPE.
+## temporalcv.compute_bias  metrics/core.py:254
+## temporalcv.compute_naive_error  metrics/core.py:286
+    Knowledge Tier: [T1] Hyndman & Koehler (2006).
+## temporalcv.compute_mase  metrics/core.py:330
+    Knowledge Tier: [T1] Hyndman & Koehler (2006).
+## temporalcv.compute_mrae  metrics/core.py:376
+## temporalcv.compute_theils_u  metrics/core.py:424
+    This is Theil's U2 (1966), comparing to a naive forecast.
+    Knowledge Tier: [T1] Theil (1966).
+## temporalcv.compute_forecast_correlation  metrics/core.py:486
+## temporalcv.compute_r_squared  metrics/core.py:534
+## temporalcv.compute_pinball_loss  metrics/quantile.py:58
+## temporalcv.compute_crps  metrics/quantile.py:142
+## temporalcv.compute_interval_score  metrics/quantile.py:266
+    The interval score is defined as (Gneiting & Raftery 2007, equation 43):
+## temporalcv.compute_quantile_coverage  metrics/quantile.py:367
+## temporalcv.compute_winkler_score  metrics/quantile.py:439
+    (Winkler 1972) is the original formulation, while interval score
+    is the term used by Gneiting & Raftery (2007).
+## temporalcv.compute_sharpe_ratio  metrics/financial.py:60
+## temporalcv.compute_max_drawdown  metrics/financial.py:142
+## temporalcv.compute_cumulative_return  metrics/financial.py:227
+## temporalcv.compute_information_ratio  metrics/financial.py:286
+## temporalcv.compute_hit_rate  metrics/financial.py:373
+## temporalcv.compute_profit_factor  metrics/financial.py:446
+## temporalcv.compute_calmar_ratio  metrics/financial.py:535
+## temporalcv.compute_linex_loss  metrics/asymmetric.py:55
+## temporalcv.compute_asymmetric_mape  metrics/asymmetric.py:153
+## temporalcv.compute_directional_loss  metrics/asymmetric.py:243
+## temporalcv.compute_squared_log_error  metrics/asymmetric.py:366
+## temporalcv.compute_huber_loss  metrics/asymmetric.py:443
+## temporalcv.VolatilityEstimator  metrics/volatility_weighted.py:68
+## temporalcv.RollingVolatility  metrics/volatility_weighted.py:97
+## temporalcv.EWMAVolatility  metrics/volatility_weighted.py:140
+## temporalcv.compute_local_volatility  metrics/volatility_weighted.py:248
+## temporalcv.compute_volatility_normalized_mae  metrics/volatility_weighted.py:319
+## temporalcv.compute_volatility_weighted_mae  metrics/volatility_weighted.py:392
+## temporalcv.VolatilityStratifiedResult  metrics/volatility_weighted.py:487
+## temporalcv.compute_volatility_stratified_metrics  metrics/volatility_weighted.py:547
+## temporalcv.PredictionInterval  conformal.py:72
+## temporalcv.SplitConformalPredictor  conformal.py:154
+    Romano, Sesia, Candes (2019). "Conformalized Quantile Regression"
+    See Also
+## temporalcv.AdaptiveConformalPredictor  conformal.py:365
+    Gibbs, Candes (2021). "Adaptive Conformal Inference Under Distribution Shift"
+    See Also
+## temporalcv.BellmanConformalPredictor  conformal.py:567
+    Yang, R., Candès, E.J. & Lei, L. (2024). "Bellman Conformal Inference:
+    Calibrating Prediction Intervals For Time Series." arXiv:2402.05203.
+    See Also
+## temporalcv.BootstrapUncertainty  conformal.py:1057
+    [T1] Efron & Tibshirani (1993) bootstrap theory
+## temporalcv.evaluate_interval_quality  conformal.py:1204
+## temporalcv.walk_forward_conformal  conformal.py:1315
+    [T1] Romano, Sesia, Candes (2019). "Conformalized Quantile Regression"
+## temporalcv.CoverageDiagnostics  conformal.py:1421
+## temporalcv.compute_coverage_diagnostics  conformal.py:1463
+## temporalcv.BootstrapStrategy  bagging/base.py:44
+## temporalcv.TimeSeriesBagger  bagging/base.py:146
+    - Bergmeir, Hyndman & Benitez (2016). "Bagging exponential smoothing"
+    - Kunsch (1989). "The Jackknife and Bootstrap for General Stationary"
+    See Also
+## temporalcv.MovingBlockBootstrap  bagging/strategies/block_bootstrap.py:36
+    Kunsch (1989), Ann. Stat. 17(3): Block length O(n^{1/3}) optimal
+## temporalcv.StationaryBootstrap  bagging/strategies/stationary_bootstrap.py:73
+    Politis & Romano (1994), JASA 89(428): Geometric block lengths
+## temporalcv.FeatureBagging  bagging/strategies/feature_bagging.py:33
+    Ho (1998), IEEE TPAMI: Random Subspace Method
+## temporalcv.ResidualBootstrap  bagging/strategies/residual_bootstrap.py:43
+    [T1] Bergmeir et al. (2016), IJF 32(2): Bagging with STL decomposition.
+## temporalcv.create_block_bagger  bagging/__init__.py:63
+## temporalcv.create_stationary_bagger  bagging/__init__.py:119
+## temporalcv.create_feature_bagger  bagging/__init__.py:169
+## temporalcv.create_residual_bagger  bagging/strategies/residual_bootstrap.py:250
+## temporalcv.InfluenceDiagnostic  diagnostics/influence.py:30
+## temporalcv.compute_dm_influence  diagnostics/influence.py:83
+## temporalcv.GapSensitivityResult  diagnostics/sensitivity.py:24
+## temporalcv.gap_sensitivity_analysis  diagnostics/sensitivity.py:79
+## temporalcv.HACResult  hac.py:119
+## temporalcv.bartlett_kernel  hac.py:201
+    estimate (Newey & West 1987).
+## temporalcv.parzen_kernel  hac.py:218
+## temporalcv.quadratic_spectral_kernel  hac.py:232
+    Asymptotically MSE-optimal (Andrews 1991). The weight sequence as
+## temporalcv.optimal_bandwidth  hac.py:312
+    dml_ts (Newey & West 1994's own rule of thumb is
+    - ``"andrews"``: AR(1) plug-in (Andrews 1991) with kernel-specific
+## temporalcv.long_run_covariance  hac.py:390
+## temporalcv.newey_west_se  hac.py:537
+    selection runs on the WHITENED series (Andrews & Monahan 1992).
+## temporalcv.newey_west_covariance  hac.py:633
+## temporalcv.WildBootstrapResult  inference/wild_bootstrap.py:50
+## temporalcv.wild_cluster_bootstrap  inference/wild_bootstrap.py:149
+    Cameron, A.C., Gelbach, J.B. & Miller, D.L. (2008). Bootstrap-based
+    improvements for inference with clustered errors.
+    Webb, M.D. (2023). Reworking wild bootstrap based inference for
+    clustered errors.
+    Complexity: O(n_bootstrap × n_folds)
+    See Also
+## temporalcv.theoretical_ar1_mse_bound  validators/theoretical.py:61
+    Knowledge Tier: [T1] Standard time series theory (Hamilton 1994).
+## temporalcv.theoretical_ar1_mae_bound  validators/theoretical.py:126
+## temporalcv.theoretical_ar2_mse_bound  validators/theoretical.py:166
+    Knowledge Tier: [T1] AR(2) MSE computation (Hamilton 1994, Ch. 4).
+## temporalcv.check_against_ar1_bounds  validators/theoretical.py:235
+## temporalcv.generate_ar1_series  validators/theoretical.py:371
+## temporalcv.generate_ar2_series  validators/theoretical.py:429
+## temporalcv.finite_se  validators/numeric.py:72
+## temporalcv.psd  validators/numeric.py:116
+## temporalcv.ci_ordered  validators/numeric.py:195
+## temporalcv.coverage_in_unit  validators/numeric.py:244
+## temporalcv.simulate_ar  simulators.py:218
+## temporalcv.simulate_arma  simulators.py:109
+    Knowledge Tier: [T1] Standard ARMA generation (Hamilton 1994).
+## temporalcv.GuardrailResult  guardrails.py:58
+## temporalcv.check_suspicious_improvement  guardrails.py:124
+## temporalcv.check_minimum_sample_size  guardrails.py:213
+## temporalcv.check_stratified_sample_size  guardrails.py:273
+## temporalcv.check_forecast_horizon_consistency  guardrails.py:352
+## temporalcv.check_residual_autocorrelation  guardrails.py:433
+## temporalcv.run_all_guardrails  guardrails.py:509
+## temporalcv.StationarityTestResult  stationarity.py:53
+## temporalcv.StationarityConclusion  stationarity.py:44
+## temporalcv.JointStationarityResult  stationarity.py:92
+## temporalcv.adf_test  stationarity.py:120
+    [T1] Dickey & Fuller (1979) JASA 74(366), 427-431.
+## temporalcv.kpss_test  stationarity.py:198
+    [T1] Kwiatkowski et al. (1992) J. Econometrics 54, 159-178.
+## temporalcv.pp_test  stationarity.py:282
+    [T1] Phillips & Perron (1988) Biometrika 75(2), 335-346.
+## temporalcv.check_stationarity  stationarity.py:346
+## temporalcv.difference_until_stationary  stationarity.py:433
+## temporalcv.LagSelectionResult  lag_selection.py:43
+## temporalcv.select_lag_pacf  lag_selection.py:97
+    [T1] Box, Jenkins & Reinsel (2015), Chapter 3.
+## temporalcv.select_lag_aic  lag_selection.py:184
+    [T1] Akaike (1974). "A new look at the statistical model identification."
+## temporalcv.select_lag_bic  lag_selection.py:276
+    [T1] Schwarz (1978). "Estimating the Dimension of a Model."
+## temporalcv.auto_select_lag  lag_selection.py:364
+## temporalcv.suggest_cv_gap  lag_selection.py:413
+## temporalcv.Changepoint  changepoint.py:52
+## temporalcv.ChangepointResult  changepoint.py:80
+## temporalcv.detect_changepoints  changepoint.py:355
+## temporalcv.detect_changepoints_variance  changepoint.py:108
+## temporalcv.detect_changepoints_pelt  changepoint.py:227
+    [T1] Killick, Fearnhead & Eckley (2012). "Optimal Detection of Changepoints
+## temporalcv.classify_regimes_from_changepoints  changepoint.py:423
+## temporalcv.create_regime_indicators  changepoint.py:522
+## temporalcv.get_segment_boundaries  changepoint.py:601
+## temporalcv.PurgedSplit  cv_financial.py:55
+## temporalcv.PurgedKFold  cv_financial.py:260
+    [T1] De Prado (2018), Chapter 7.3.
+## temporalcv.CombinatorialPurgedCV  cv_financial.py:465
+    [T1] De Prado (2018), Chapter 7.4.
+## temporalcv.PurgedWalkForward  cv_financial.py:633
+    [T1] De Prado (2018), Chapter 7.
+## temporalcv.compute_label_overlap  cv_financial.py:83
+    [T1] De Prado (2018), Chapter 7.
+## temporalcv.estimate_purge_gap  cv_financial.py:138
+## temporalcv.inference.BlockBootstrapResult  inference/block_bootstrap_ci.py:56
+## temporalcv.inference.compute_block_length  inference/block_bootstrap_ci.py:103
+    Kunsch, H.R. (1989). The jackknife and the bootstrap for general
+    stationary observations. Annals of Statistics, 17(3), 1217-1241.
+    Politis, D.N. & Romano, J.P. (1994). The stationary bootstrap.
+    Journal of the American Statistical Association, 89(428), 1303-1313.
+## temporalcv.inference.moving_block_bootstrap  inference/block_bootstrap_ci.py:181
+    Kunsch, H.R. (1989). The jackknife and the bootstrap for general
+    stationary observations. Annals of Statistics, 17(3), 1217-1241.
+    Complexity: O(n_bootstrap * n * statistic_fn_complexity)
+    See Also
+## temporalcv.inference.bootstrap_ci_mean  inference/block_bootstrap_ci.py:391
+## temporalcv.inference.bootstrap_ci_mae  inference/block_bootstrap_ci.py:431
+## temporalcv.metrics.BrierScoreResult  metrics/event.py:64
+## temporalcv.metrics.PRAUCResult  metrics/event.py:123
+## temporalcv.metrics.compute_direction_brier  metrics/event.py:278
+## temporalcv.metrics.compute_pr_auc  metrics/event.py:434
+## temporalcv.metrics.compute_calibrated_direction_brier  metrics/event.py:574
+## temporalcv.metrics.convert_predictions_to_direction_probs  metrics/event.py:668
+## temporalcv.metrics.mc_skill_score  metrics/__init__.py:115
+## temporalcv.metrics.event.UndefinedMetricWarning  metrics/event.py:52
+## temporalcv.statistical_tests.compute_self_normalized_variance  statistical_tests.py:528
+    [T1] Shao, X. (2010). A self-normalized approach to confidence interval
+    construction in time series. JRSSB, 72(3), 343-366.
+    [T1] Lobato, I.N. (2001). Testing that a dependent process is uncorrelated.
+    JASA, 96(455), 1066-1076.
+    See Also

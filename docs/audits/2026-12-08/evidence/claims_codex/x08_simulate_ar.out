@@ -1,0 +1,5 @@
+Part A: Codex's call
+  phi=0.9999 paths=10000 seed=42: empirical var=98.696 +/- 1.396 (ddof=0: 98.686); finite-run formula=99.997; stationary=5000.25
+Part B: independent seed and control
+  phi=0.9999 paths=20000 seed=20261208: empirical var=101.028 +/- 1.010 (ddof=0: 101.023); finite-run formula=99.997; stationary=5000.25
+  phi=0.9 paths=20000 seed=20261208: empirical var=5.296 +/- 0.053 (ddof=0: 5.296); finite-run formula=5.263; stationary=5.26

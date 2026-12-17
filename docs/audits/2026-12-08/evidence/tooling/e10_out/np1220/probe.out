@@ -1,0 +1,6 @@
+evidence/tooling/venvs/np1220/lib/python3.10/site-packages/statsmodels/compat/pandas.py:65: FutureWarning: pandas.Int64Index is deprecated and will be removed from pandas in a future version. Use pandas.Index with the appropriate dtype instead.
+  from pandas import Int64Index as NumericIndex
+python 3.10.22  numpy 1.22.0  scipy 1.7.2
+np.quantile(method=) accepted
+temporalcv 2.3.0 from evidence/tooling/repo55/src/temporalcv/__init__.py
+SplitConformalPredictor.calibrate OK, quantile_=96.0

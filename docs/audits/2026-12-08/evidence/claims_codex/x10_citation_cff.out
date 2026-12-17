@@ -1,0 +1,12 @@
+CITATION.cff sha256=fbdd6637a52d2afbb03625a6ef78b0edbb86ca3cfb9d64448b79900900e708ce
+schema sha256=0b8d22140da702d766df318dcff3a91af2f39521298dcf36d76315fd99cc169b
+cffconvert's bundled 1.2.0 schema equals the downloaded one (parsed JSON): True
+1. cffconvert --validate exit code=1
+   |                                 'description': "The entity's website."}},
+   |      'required': ['name'],
+   |      'type': 'object'}
+   | 
+   | On instance['references'][1]['conference']:
+   |     'NeurIPS'
+2. jsonschema 3.2.0 Draft7: 1 top-level error(s)
+   path=references.1.conference message='NeurIPS' is not of type 'object'

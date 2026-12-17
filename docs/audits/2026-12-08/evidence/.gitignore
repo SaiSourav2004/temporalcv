@@ -1,0 +1,19 @@
+# Files that a rerun of these scripts writes and that are not evidence (see README.md).
+# Comments stay on their own lines: gitignore has no trailing comments.
+
+# Raw inputs and API responses fetched for a rerun (web/, claims_codex/).
+downloads/
+
+# No JSON file is kept as evidence; gates/e6_signal_gate_calibration.json is a rerun byproduct.
+*.json
+
+# The separate venv that G12 runs in, and a local R library for forecastdom.
+venv_*/
+rlib/
+
+# G12's empty download cache.
+xdg_cache/
+
+# R session files.
+.Rhistory
+.RData

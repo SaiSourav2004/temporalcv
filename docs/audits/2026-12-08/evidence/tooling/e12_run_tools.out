@@ -1,0 +1,7 @@
+load average before: 116.91 169.83 142.72
+markdown files per copy: 60
+sybil_bare: exit 1  wall 8528 ms  384 failed, 66 passed, 4 warnings in 7.27s
+pmd_bare: exit 1  wall 5869 ms  405 failed, 42 passed, 1 warning in 4.81s
+sybil_preamble: exit 1  wall 12326 ms  340 failed, 110 passed, 23 warnings in 11.14s
+pmd_preamble: exit 1  wall 9606 ms  371 failed, 76 passed, 21 warnings in 8.53s
+load average after: 69.88 152.09 137.78

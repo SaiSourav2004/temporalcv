@@ -1,0 +1,14 @@
+evidence/claims_gemini/venv_dsf/lib/python3.13/site-packages/utilsforecast/losses.py:1262: SyntaxWarning: invalid escape sequence '\h'
+  - If a > 0, under-forecasting ($y > \hat{y}$) is penalized more.
+=== G12: datasetsforecast 1.1.0 at evidence/claims_gemini/venv_dsf/lib/python3.13/site-packages/datasetsforecast ===
+  temporalcv imported from <repo>/src/temporalcv
+  upstream M3 accepted groups: ('Yearly', 'Quarterly', 'Monthly', 'Other')
+  upstream M4 accepted groups: ('Yearly', 'Quarterly', 'Monthly', 'Weekly', 'Daily', 'Hourly', 'Other')
+  load_m3('monthly'): raises Exception: Unknown group monthly
+      group passed upstream: ('M3.load', 'monthly')
+  load_m3('yearly'): raises Exception: Unknown group yearly
+      group passed upstream: ('M3.load', 'yearly')
+  load_m4('monthly'): group accepted; reached download -> download attempted (network blocked in this probe)
+      group passed upstream: ('M4.load', 'Monthly')
+  upstream M3Info.get_group('monthly') raises Exception: Unknown group monthly
+  upstream M3Info.get_group('Monthly') -> Monthly

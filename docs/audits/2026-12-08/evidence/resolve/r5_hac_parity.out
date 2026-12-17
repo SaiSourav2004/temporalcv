@@ -1,0 +1,18 @@
+compute_hac_variance: (d: 'ArrayLike', bandwidth: 'int | None' = None) -> 'float'
+hac.long_run_covariance: (scores: 'ArrayLike', *, bandwidth: 'int | str' = 'newey_west', kernel: 'KernelName' = 'bartlett') -> 'np.ndarray'
+hac.newey_west_se: (residuals: 'ArrayLike', X: 'ArrayLike | None' = None, *, bandwidth: 'int | str' = 'auto', kernel: 'KernelName' = 'bartlett', prewhiten: 'bool' = False) -> 'HACResult'
+hac.newey_west_covariance: (residuals: 'ArrayLike', X: 'ArrayLike', *, bandwidth: 'int | str' = 'auto', kernel: 'KernelName' = 'bartlett', prewhiten: 'bool' = False) -> 'HACResult'
+hac.optimal_bandwidth: (residuals: 'ArrayLike', *, method: 'BandwidthMethod' = 'newey_west', kernel: 'KernelName' = 'bartlett') -> 'int'
+n=  30 b=0: compute_hac_variance=0.033092 | Bartlett 1/n: lrv=0.992765 lrv/n=0.033092 | Bartlett 1/(n-j): lrv=0.992765 | hac.long_run_covariance=0.992765
+n=  30 b=1: compute_hac_variance=0.048330 | Bartlett 1/n: lrv=1.434675 lrv/n=0.047823 | Bartlett 1/(n-j): lrv=1.449914 | hac.long_run_covariance=1.434675
+n=  30 b=3: compute_hac_variance=0.052631 | Bartlett 1/n: lrv=1.563711 lrv/n=0.052124 | Bartlett 1/(n-j): lrv=1.578933 | hac.long_run_covariance=1.563711
+n=  30 b=8: compute_hac_variance=0.060599 | Bartlett 1/n: lrv=1.798764 lrv/n=0.059959 | Bartlett 1/(n-j): lrv=1.817960 | hac.long_run_covariance=1.798764
+n= 100 b=0: compute_hac_variance=0.012316 | Bartlett 1/n: lrv=1.231636 lrv/n=0.012316 | Bartlett 1/(n-j): lrv=1.231636 | hac.long_run_covariance=1.231636
+n= 100 b=1: compute_hac_variance=0.019388 | Bartlett 1/n: lrv=1.931704 lrv/n=0.019317 | Bartlett 1/(n-j): lrv=1.938775 | hac.long_run_covariance=1.931704
+n= 100 b=3: compute_hac_variance=0.028185 | Bartlett 1/n: lrv=2.796227 lrv/n=0.027962 | Bartlett 1/(n-j): lrv=2.818463 | hac.long_run_covariance=2.796227
+n= 100 b=8: compute_hac_variance=0.037119 | Bartlett 1/n: lrv=3.662315 lrv/n=0.036623 | Bartlett 1/(n-j): lrv=3.711949 | hac.long_run_covariance=3.662315
+n= 500 b=0: compute_hac_variance=0.003040 | Bartlett 1/n: lrv=1.519906 lrv/n=0.003040 | Bartlett 1/(n-j): lrv=1.519906 | hac.long_run_covariance=1.519906
+n= 500 b=1: compute_hac_variance=0.004734 | Bartlett 1/n: lrv=2.365195 lrv/n=0.004730 | Bartlett 1/(n-j): lrv=2.366889 | hac.long_run_covariance=2.365195
+n= 500 b=3: compute_hac_variance=0.006237 | Bartlett 1/n: lrv=3.114784 lrv/n=0.006230 | Bartlett 1/(n-j): lrv=3.118705 | hac.long_run_covariance=3.114784
+n= 500 b=8: compute_hac_variance=0.007079 | Bartlett 1/n: lrv=3.535148 lrv/n=0.007070 | Bartlett 1/(n-j): lrv=3.539478 | hac.long_run_covariance=3.535148
+r5_hac_parity 1.82s

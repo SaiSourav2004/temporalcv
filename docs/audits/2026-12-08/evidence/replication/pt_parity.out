@@ -1,0 +1,2 @@
+n=60: temporalcv PT=2.4835  statsmodels PT=3.6020  sqrt(Pearson chi2)=3.6020
+n=500: temporalcv PT=6.4055  statsmodels PT=9.0748  sqrt(Pearson chi2)=9.0748

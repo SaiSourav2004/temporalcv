@@ -1,0 +1,6 @@
+Part A: Codex's case
+  shared strategy: max |change| = 15.1852
+  separate strategy: max |change| = 0.0000
+Part B: independent case (n=200, p=6, n_estimators=5, seeds 11/12)
+  shared strategy: max |change| = 16.9837
+  separate strategy: max |change| = 0.0000

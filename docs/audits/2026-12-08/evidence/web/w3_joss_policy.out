@@ -1,0 +1,42 @@
+
+== docs/submitting.md (blob 3857cf6, 60 commits listed)
+  docs/submitting.md:35  [first added: a4090f5 2026-01-05T11:30:11Z]
+      - **Research impact:** Evidence of publications or analyses using the software, external adopters or integrations.
+  docs/submitting.md:56  [first added: 57b370c 2026-03-15T15:11:48Z]
+      **2. Demonstrated research impact**
+  docs/submitting.md:58  [first added: 8d9827c 2026-06-24T23:40:01Z]
+      There **must be evidence that the software is being used for research** — at minimum by the developers themselves, and ideally by others. Acceptable signals include: references in published papers or preprints, documented adoption by other research groups, or clear integration into research workflows. Adoption in currently private workflows (e.g., not shared publicly before an experiment's first p
+  docs/submitting.md:60  [first added: 57b370c 2026-03-15T15:11:48Z]
+      Aspirational statements about future use are not sufficient; JOSS will not publish papers that are meant to advertise software that is not yet being used in research.
+  docs/submitting.md:53  [first added: 57b370c 2026-03-15T15:11:48Z]
+      The repository must have been public for more than six months prior to submission, with active development spanning that period. A repository made public immediately before submission, or one showing development concentrated into a few days or weeks,
+  docs/submitting.md:76  [first added: 57b370c 2026-03-15T15:11:48Z]
+      A desk rejection on these grounds may be a "not yet," rather than a "never." If your submission is otherwise solid, we will attempt to write a rejection notice that tells you specifically what is missing. Fix the gaps, continue developing openly, and resubmit in six months or more.
+  docs/submitting.md:78  [first added: 3724001 2025-12-07T17:47:02Z]
+      #### AI Usage Policy
+  docs/submitting.md:80  [first added: 3724001 2025-12-07T17:47:02Z]
+      **Author use:** The use of generative AI is permitted for most aspects of a JOSS submission (e.g., software creation and review, generating documentation, assisting with paper authoring), however all such use must be disclosed in an "AI usage disclosure" statement which includes:
+  docs/submitting.md:82  [first added: 3724001 2025-12-07T17:47:02Z]
+      - **Tool use:** The tools/models used (and versions) and where they were used (code, paper text, docs).
+  docs/submitting.md:83  [first added: 3724001 2025-12-07T17:47:02Z]
+      - **The nature and scope of assistance:** e.g., code generation, refactoring, test scaffolding, copy-editing, drafting.
+  docs/submitting.md:84  [first added: 3724001 2025-12-07T17:47:02Z]
+      - **Confirmation of review:** Authors must assert that human authors reviewed, edited, validated all AI-assisted outputs and made the core design decisions.
+  docs/submitting.md:88  [first added: 3724001 2025-12-07T17:47:02Z]
+      Authors remain fully responsible for the accuracy, originality, licensing, and ethical/legal compliance of all submitted materials. Failure to provide a complete and accurate disclosure of AI usage may be considered an ethical breach. Consequences can include desk rejection, mandatory revisions, and post-publication correction or withdrawal. In cases of intentional misrepresentation or non-disclos
+  docs/submitting.md:36  [first added: a4090f5 2026-01-05T11:30:11Z]
+      - **Design thinking:** Meaningful architectural decisions and trade-offs considered. We particularly value work that builds upon or extends existing software ecosystems rather than reinventing solutions where quality alternatives already exist.
+  docs/submitting.md:114  [first added: not found in the last 60 commits]
+      While we are happy to review submissions in standalone repositories, we also review submissions that are significant contributions made to existing packages. It is often better to have an integrated library or package of methods than a large number of single-method packages.
+  docs/submitting.md:64  [first added: 57b370c 2026-03-15T15:11:48Z]
+      The repository must show active use of open-source workflows. For multi-author projects this means evidence of issues, pull requests, and public discussion. For single-author projects, this bar can be met more broadly — but *multiple* indicators must be present at submission time: a meaningful public commit history over time, tagged releases or a changelog, tests and CI, clear documentation, a CON
+
+== docs/paper.md (blob 64adc88, 21 commits listed)
+  docs/paper.md:19  [first added: 773a902 2025-12-14T13:58:33Z]
+      - **State of the field**: A description of how this software compares to other commonly-used packages in the research area. If related tools exist, provide a clear "build vs. contribute" justification explaining your unique scholarly contribution and why existing alternatives are insufficient.
+  docs/paper.md:21  [first added: 4d66eb3 2026-01-20T21:49:51Z]
+      - **Research impact statement**: Evidence of realized impact (publications, external use, integrations) or credible near-term significance (benchmarks, reproducible materials, community-readiness signals). The evidence should be compelling and specific, not aspirational.
+  docs/paper.md:22  [first added: 773a902 2025-12-14T13:58:33Z]
+      - **AI usage disclosure**: Transparent disclosure of any use of generative AI in the software creation, documentation, or paper authoring. If no AI tools were used, state this explicitly. If AI tools were used, describe how they were used and how the quality and correctness of AI-generated content was verified.
+  docs/paper.md:13  [first added: ac18345 2026-01-15T13:31:59Z]
+      JOSS welcomes submissions from broadly diverse research areas. For this reason, we require that authors include in the paper some sentences that explain the software functionality and domain of use to a non-specialist reader. We also require that authors explain the research applications of the software. The paper should be between 750-1750 words. Authors submitting papers significantly longer tha

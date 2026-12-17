@@ -1,0 +1,20 @@
+=== G16: docs/api code blocks executed one by one ===
+  lag_selection.md:16   first line '@dataclass(frozen=True)'                        -> NameError: name 'dataclass' is not defined
+  lag_selection.md:27   first line 'from temporalcv.lag_selection import select_l'  -> ImportError: cannot import name 'select_lag_order' from 'temporalcv.lag_selection' (<repo>/src/…
+  lag_selection.md:51   first line 'import numpy as np'                             -> ImportError: cannot import name 'select_lag_order' from 'temporalcv.lag_selection' (<repo>/src/…
+  lag_selection.md:83   first line 'from temporalcv import WalkForwardCV'           -> ImportError: cannot import name 'select_lag_order' from 'temporalcv.lag_selection' (<repo>/src/…
+  stationarity.md:30   first line 'from temporalcv.stationarity import ('          -> ImportError: cannot import name 'run_adf_test' from 'temporalcv.stationarity' (<repo>/src/…
+  stationarity.md:50   first line 'import numpy as np'                             -> ImportError: cannot import name 'run_adf_test' from 'temporalcv.stationarity' (<repo>/src/…
+  temporalcv.lag_selection defines: LagSelectionResult, auto_select_lag, select_lag_aic, select_lag_bic, select_lag_pacf, suggest_cv_gap
+  temporalcv.stationarity defines: JointStationarityResult, StationarityConclusion, StationarityTestResult, adf_test, check_stationarity, difference_until_stationary, kpss_test, pp_test
+
+=== G17: README Mermaid diagram ===
+  README.md:134 mermaid block, edges: Data + Model ---> Validation Gates; Validation Gates -HALT-> Stop & Investigate; Validation Gates -WARN-> Proceed with Caution; Validation Gates -PASS-> Walk-Forward CV; Walk-Forward CV ---> Statistical Tests; Statistical Tests ---> Deploy
+  PASS path: Walk-Forward CV -> Statistical Tests -> Deploy
+  WARN path: Proceed with Caution
+  HALT path: Stop & Investigate
+  README.md:46: | **HALT** | Signal detected — investigate (legitimate temporal pattern or leakage?) |
+  README.md:47: | **WARN** | Marginal signal — proceed with caution |
+  README.md:48: | **PASS** | No signal — model has no detectable predictive power |
+  gate_signal_verification on leak-free AR(1) lags   (5 seeds): ['HALT', 'HALT', 'HALT', 'HALT', 'HALT']
+  gate_signal_verification on pure-noise features    (5 seeds): ['PASS', 'PASS', 'PASS', 'PASS', 'PASS']

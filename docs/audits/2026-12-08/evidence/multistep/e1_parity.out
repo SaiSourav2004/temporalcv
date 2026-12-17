@@ -1,0 +1,36 @@
+# R 4.5.2, forecast 9.0.2, sandwich 3.1.3
+       n  h      loss        alt  tcv_stat  r_acf_stat  r_bart_stat   sm_stat  smdef_stat  smdef_lags
+id                                                                                                   
+ds1  100  1   squared  two-sided -1.814301   -1.814301    -1.814301 -1.814301   -1.795970           5
+ds2   80  2   squared  two-sided  1.495914    1.361261     1.497909  1.497909    1.383714           5
+ds3  120  4   squared  two-sided -1.600552   -1.506784    -1.603001 -1.603001   -1.624932           5
+ds4  200  8   squared       less  0.397471    0.373711     0.398554  0.398554    0.414083           7
+ds5   60  4  absolute    greater -1.058412   -0.938788    -1.064068 -1.064068   -1.116073           4
+        tcv_p   r_acf_p  r_bart_p    tcv_p2      sm_p   smdef_p      m2_p      m3_p
+id                                                                                 
+ds1 0.0726601 0.0726601 0.0726601 0.0726601 0.0726601 0.0724993 0.0726601 0.0726601
+ds2   0.13866  0.177301  0.138142   0.13866  0.138142  0.166446  0.177301  0.138142
+ds3  0.112128  0.134516  0.111585  0.112128  0.111585  0.104177  0.134516  0.111585
+ds4  0.654277  0.645492  0.654675  0.691446  0.690649  0.678813  0.645492  0.654675
+ds5  0.852909  0.824166  0.854183  0.294182  0.291633  0.264391  0.824166  0.854183
+
+Differences (all five datasets)
+stat: tcv dm_test vs R acf (default)         max|diff|=1.347e-01 (row ds2)  max rel=1.274e-01
+p   : tcv dm_test vs R acf (default)         max|diff|=3.864e-02 (row ds2)  max rel=2.179e-01
+stat: tcv dm_test vs R bartlett              max|diff|=5.656e-03 (row ds5)  max rel=5.316e-03
+p   : tcv dm_test vs R bartlett              max|diff|=1.274e-03 (row ds5)  max rel=4.859e-03
+stat: tcv dm_test vs statsmodels lags=h-1,HLN max|diff|=5.656e-03 (row ds5)  max rel=5.316e-03
+p   : tcv two-sided vs statsmodels lags=h-1,HLN max|diff|=2.549e-03 (row ds5)  max rel=8.739e-03
+stat: R bartlett vs statsmodels lags=h-1,HLN max|diff|=1.110e-15 (row ds3)  max rel=6.926e-16
+stat: prototype M2 rect vs R acf             max|diff|=2.220e-16 (row ds3)  max rel=5.942e-16
+p   : prototype M2 rect vs R acf             max|diff|=1.665e-16 (row ds3)  max rel=1.238e-15
+stat: prototype M3 Bartlett vs R bartlett    max|diff|=4.441e-16 (row ds2)  max rel=6.964e-16
+p   : prototype M3 Bartlett vs R bartlett    max|diff|=1.110e-16 (row ds4)  max rel=7.462e-16
+NW94 bandwidth: Python vs sandwich           max|diff|=3.109e-15 (row ds3)  max rel=1.223e-15
+
+h > 1 rows only (ds2-ds5)
+stat: tcv dm_test vs R acf (default)         max|diff|=1.347e-01 (row ds2)  max rel=1.274e-01
+p   : tcv dm_test vs R acf (default)         max|diff|=3.864e-02 (row ds2)  max rel=2.179e-01
+
+h = 1 row only (ds1)
+stat: tcv dm_test vs R acf (default)         max|diff|=0.000e+00 (row ds1)  max rel=0.000e+00

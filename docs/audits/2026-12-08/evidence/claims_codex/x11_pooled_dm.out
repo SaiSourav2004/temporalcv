@@ -1,0 +1,7 @@
+Part A: Codex's case (16 series x 4 leads, h=4, absolute loss, two-sided)
+  p (row order)=0.85184  p (sorted rows)=0.85471
+  1,000 random row orders (seed 0): p min=0.77530 max=0.86694
+Part B: independent, public run_comparison (30 series x 60, test 12, h=12)
+  original order: pooled direction_accuracy={'last': 0.0807799442896936, 'noisy': 0.7186629526462396}; DM (stat, p)={'last': (-6.47, 0.0)}
+  permuted order: pooled direction_accuracy={'last': 0.07242339832869081, 'noisy': 0.7186629526462396}; DM (stat, p)={'last': (-6.7005, 0.0)}
+  per-series direction accuracy (order-free): last=0.0000 noisy=0.6939
