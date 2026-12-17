@@ -1,0 +1,8 @@
+Part A: Codex's case (n=11, h=3)
+  observation_high_mask rows flagged: [10]
+  block_indices=[(0, 3), (3, 6), (6, 9)]
+  block_influence=[-1130.6675 -1130.6675 -1130.6675]
+  n_high_influence_blocks=0
+Part B: independent (n=50, h=4, seed 20261208, spike +30 in errors1)
+  spike at row 10: obs flagged=[10] n_blocks=12 rows never in a block=[48, 49] flagged blocks=[(8, 12)]
+  spike at row 49: obs flagged=[49] n_blocks=12 rows never in a block=[48, 49] flagged blocks=[(0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 24), (24, 28), (28, 32), (32, 36), (36, 40), (40, 44), (44, 48)]

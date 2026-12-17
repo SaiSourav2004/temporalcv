@@ -1,0 +1,10 @@
+=== G15: demo.ipynb cell 16, executed after cells 0-15 ===
+  report.status = HALT
+  gate signal_verification    status=HALT  message='Permutation test: p=0.0099 < α=0.05 (model has signal)'
+  gate temporal_boundary      status=HALT  message='Gap 11 < required 12 for h=12'
+  same call with test_start_idx=363: PASS (Gap 12 >= required 12)
+  WalkForwardCV(horizon=12) split 0: train_end=446 test_start=459 gap=12 -> gate PASS
+  WalkForwardCV(horizon=12) split 1: train_end=458 test_start=471 gap=12 -> gate PASS
+  WalkForwardCV(horizon=12) split 2: train_end=470 test_start=483 gap=12 -> gate PASS
+  gate docstring rule: Required: test_start_idx >= train_end_idx + horizon + extra_gap
+  gate code rule: actual_gap = test_start_idx - train_end_idx - 1 >= horizon + extra_gap

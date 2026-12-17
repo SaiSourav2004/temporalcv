@@ -1,0 +1,6 @@
+=== G6: coverage for target 0.95, n_cal=100, n_test=100 ===
+  boot B=100       mean coverage 0.9245 +/- 0.0008  (2000 reps)
+  boot B=1000      mean coverage 0.9393 +/- 0.0015  (500 reps)
+  B->inf limit     mean coverage 0.9414 +/- 0.0007  (2000 reps)
+  split conformal  mean coverage 0.9608 +/- 0.0006  (2000 reps)
+  B=100: mean coefficient of variation of interval width across 100 identical test points: 0.0952

@@ -1,0 +1,8 @@
+phi=0.0 n=300: P(HALT | legit Ridge on lag-1)=0.017±0.017 ; P(HALT | leaky feature)=1.000
+phi=0.2 n=300: P(HALT | legit Ridge on lag-1)=0.167±0.048 ; P(HALT | leaky feature)=1.000
+phi=0.5 n=300: P(HALT | legit Ridge on lag-1)=1.000±0.000 ; P(HALT | leaky feature)=1.000
+phi=0.7 n=300: P(HALT | legit Ridge on lag-1)=1.000±0.000 ; P(HALT | leaky feature)=1.000
+phi=0.9 n=300: P(HALT | legit Ridge on lag-1)=1.000±0.000 ; P(HALT | leaky feature)=1.000
+elapsed 106s
+
+[exited with code 0]

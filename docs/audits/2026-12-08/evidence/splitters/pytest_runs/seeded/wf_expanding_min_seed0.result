@@ -1,0 +1,7 @@
+== correction wf_expanding_min: pytest exit code 1; passed 23; failed 6
+FAILED tests/property/test_cv_invariants.py::TestCVCoreInvariants::test_gap_always_respected
+FAILED tests/property/test_cv_invariants.py::TestCVCoreInvariants::test_indices_within_bounds
+FAILED tests/property/test_cv_invariants.py::TestCVCoreInvariants::test_train_precedes_test
+FAILED tests/property/test_cv_invariants.py::TestCVCoreInvariants::test_train_test_never_overlap
+FAILED tests/property/test_cv_invariants.py::TestTestSizeInvariants::test_test_size_respected
+FAILED tests/property/test_cv_invariants.py::TestWindowTypeInvariants::test_expanding_window_grows

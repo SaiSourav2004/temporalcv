@@ -1,0 +1,4 @@
+=== G14: BellmanConformalPredictor, alpha=0.05, 200 paths ===
+  3x break  : pre-break coverage 0.941 +/- 0.002 | late-100 coverage 0.518 +/- 0.004 | late half-width / oracle 0.356 | paths recovering within 250 steps: 0/200
+  stationary: pre-break coverage 0.937 +/- 0.002 | late-100 coverage 0.941 +/- 0.002 | late half-width / oracle 0.973 | paths recovering within 250 steps: 183/200
+  reference: P(|N(0,1)| < 1.960/3) = 0.486

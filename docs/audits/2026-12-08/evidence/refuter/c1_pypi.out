@@ -1,0 +1,7 @@
+temporalcv 2.3.0 statsmodels 0.15.0
+AutoReg(old_names=False) raises: TypeError AutoReg.__init__() got an unexpected keyword argument 'old_names'
+AR(1)                  aic=1 bic=1 auto(bic)=1 auto(aic)=1 auto(pacf)=2 gap(h=1)=1 gap(h=3)=3 gap(pacf)=2  crit_finite=False
+AR(2) .5,.3            aic=1 bic=1 auto(bic)=1 auto(aic)=1 auto(pacf)=2 gap(h=1)=1 gap(h=3)=3 gap(pacf)=2  crit_finite=False
+AR(5) .3,0,0,0,.4      aic=1 bic=1 auto(bic)=1 auto(aic)=1 auto(pacf)=1 gap(h=1)=1 gap(h=3)=3 gap(pacf)=1  crit_finite=False
+AR(8)                  aic=1 bic=1 auto(bic)=1 auto(aic)=1 auto(pacf)=8 gap(h=1)=1 gap(h=3)=3 gap(pacf)=8  crit_finite=False
+warnings raised: 0 set()

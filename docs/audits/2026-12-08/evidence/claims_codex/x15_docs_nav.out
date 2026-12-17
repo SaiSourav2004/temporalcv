@@ -1,0 +1,12 @@
+docs/api/ has 21 files; index sources: []
+docs/index.rst toctree api entries: 21 (first api/gates, last api/viz)
+  docs/index.rst:130: * :ref:`genindex`
+  docs/index.rst:131: * :ref:`modindex`
+module-declaring directives in docs/api/*.md: 0; in docs/**/*.rst: 0
+files using currentmodule (does not declare a module): ['viz.md']
+README.md:185: | [API Reference](https://temporalcv.readthedocs.io/en/latest/api/) | Full API docs |
+local build: $S/main/html
+  api/*.html pages: 21; api/index.html exists: False
+  py-modindex.html exists: False
+  genindex.html exists: True
+  index.html links to py-modindex.html: 1 time(s)

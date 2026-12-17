@@ -1,0 +1,13 @@
+Part A: Codex's inline probe
+  up: direction_accuracy=1.0
+  down: direction_accuracy=0.0
+  best_model=down
+Part B: independent random-walk check (n=120, test=60, seed 20261208)
+  good: direction_accuracy=0.9661 mae=0.0428
+  bad: direction_accuracy=0.0000 mae=1.9821
+  best_model=bad
+  get_ranking()=[('bad', 0.0), ('good', 0.9661016949152542)]
+  DM tests anchored on best model, compared against: ['good']
+  compare_to_baseline(model=good, baseline=bad): model_da=0.9661 baseline_da=0.0000 improvement_pct=inf model_is_better=False
+  compare_to_baseline(model=good, baseline=noisy): model_da=0.9661 baseline_da=0.6610 improvement_pct=-46.15 model_is_better=False
+  control, primary_metric='mae': best_model=good

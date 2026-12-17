@@ -1,0 +1,7 @@
+temporalcv 2.3.0 from evidence/tooling/repo55/src/temporalcv/__init__.py
+files: 60; python fences: 447; parsed by ast: 356; syntax errors: 91
+temporalcv symbol imports: 300; failed: 15 (in 9 fences)
+block scope: calls bound 253; bind failures 29 (in 27 fences)
+page scope:  calls bound 293; bind failures 30 (in 28 fences)
+fences flagged (import failure or page-scope bind failure): 37
+runtime: 9.94 s total, of which import temporalcv 7.22 s

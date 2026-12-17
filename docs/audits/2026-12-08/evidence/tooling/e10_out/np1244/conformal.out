@@ -1,0 +1,84 @@
+........................................................................ [ 92%]
+......                                                                   [100%]
+=============================== warnings summary ===============================
+../venvs/np1244/lib/python3.10/site-packages/statsmodels/compat/pandas.py:65
+  evidence/tooling/venvs/np1244/lib/python3.10/site-packages/statsmodels/compat/pandas.py:65: FutureWarning: pandas.Int64Index is deprecated and will be removed from pandas in a future version. Use pandas.Index with the appropriate dtype instead.
+    from pandas import Int64Index as NumericIndex
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_calibration_stores_quantile
+  evidence/tooling/repo55/tests/test_conformal.py:178: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(true_values[:100], y[:100])
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_calibration_requires_min_samples
+  evidence/tooling/repo55/tests/test_conformal.py:188: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(np.array([1, 2, 3]), np.array([1, 2, 3]))
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_calibration_validates_lengths
+  evidence/tooling/repo55/tests/test_conformal.py:195: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(np.zeros(20), np.zeros(15))
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_intervals_have_correct_width
+  evidence/tooling/repo55/tests/test_conformal.py:209: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(true_values[:100], y[:100])
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_coverage_approximately_correct
+  evidence/tooling/repo55/tests/test_conformal.py:224: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(preds_cal, y_cal)
+
+tests/test_conformal.py::TestCoverageGuarantees::test_split_conformal_finite_sample_validity
+  evidence/tooling/repo55/tests/test_conformal.py:570: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:n_cal], y[:n_cal])
+
+tests/test_conformal.py::TestCoverageGuarantees::test_coverage_not_grossly_overconservative
+  evidence/tooling/repo55/tests/test_conformal.py:591: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:100], y[:100])
+
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_on_holdout_only
+tests/test_conformal.py::TestWalkForwardConformal::test_metadata_returned
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_within_reasonable_bounds
+  evidence/tooling/repo55/src/temporalcv/conformal.py:1398: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_on_holdout_only
+tests/test_conformal.py::TestWalkForwardConformal::test_metadata_returned
+  evidence/tooling/repo55/src/temporalcv/conformal.py:1398: UserWarning: Calibration set size n=30 is adequate but below optimal. n>=50 recommended for stable quantile estimation.
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_within_reasonable_bounds
+  evidence/tooling/repo55/src/temporalcv/conformal.py:1398: UserWarning: Calibration set size n=45 is adequate but below optimal. n>=50 recommended for stable quantile estimation.
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+
+tests/test_conformal.py::TestConformalIntegration::test_conformal_with_model_predictions
+  evidence/tooling/repo55/tests/test_conformal.py:742: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:n_cal], actuals[:n_cal])
+
+tests/test_conformal.py::TestConformalIntegration::test_bootstrap_vs_conformal_comparison
+  evidence/tooling/repo55/tests/test_conformal.py:761: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:n_cal], actuals[:n_cal])
+
+tests/test_conformal.py::TestCoverageDiagnostics::test_basic_diagnostics
+  evidence/tooling/repo55/tests/test_conformal.py:809: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(preds_cal, y_cal)
+
+tests/monte_carlo/test_conformal_coverage.py::TestSplitConformalCoverage::test_coverage_95_homoscedastic
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:91: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestSplitConformalCoverage::test_coverage_90_homoscedastic
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:133: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_small_calibration_set
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:186: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_small_calibration_set
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:186: UserWarning: Calibration set size n=30 is adequate but below optimal. n>=50 recommended for stable quantile estimation.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_large_calibration_set
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:226: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+78 passed, 22 warnings in 2.23s

@@ -1,0 +1,34 @@
+temporalcv 2.3.0 | scikit-learn 1.9.1
+configurations: 13230; raised ValueError: 7840; yielded folds: 5390
+configurations that emitted any warning during split(): 0
+[fold count == n_splits] tested=5390 violations=828
+    example: n=2 {'n_splits': 2, 'horizon': None, 'window_type': 'expanding', 'window_size': None, 'extra_gap': 0, 'test_size': 1}: yielded 1 folds
+[get_n_splits() == folds yielded] tested=5390 violations=828
+    example: n=2 {'n_splits': 2, 'horizon': None, 'window_type': 'expanding', 'window_size': None, 'extra_gap': 0, 'test_size': 1}: get_n_splits()=2, yielded 1
+[get_n_splits(X) == folds yielded] tested=5390 violations=0
+[test size == test_size] tested=5390 violations=0
+[separation == horizon + extra_gap] tested=5390 violations=0
+[no empty/out-of-range/overlap/order fault] tested=5390 violations=0
+[test folds disjoint] tested=5390 violations=0
+[expanding: train length >= window_size (stated minimum)] tested=2080 violations=293
+    example: n=13 {'n_splits': 2, 'horizon': None, 'window_type': 'expanding', 'window_size': 10, 'extra_gap': 2, 'test_size': 1}: train lengths [9, 10]
+[sliding: train length == window_size] tested=2080 violations=0
+[sliding: start strictly increases] tested=2080 violations=0
+    fold count by mode [expanding, window_size=auto]: tested=1230 short=276
+    fold count by mode [expanding, window_size=set]: tested=2080 short=191
+    fold count by mode [sliding, window_size=set]: tested=2080 short=361
+fold-dropping configs (n_splits>=2) where sklearn TimeSeriesSplit(n_splits, test_size, gap) raises ValueError instead: 658
+n=100 {'n_splits': 10, 'window_type': 'sliding', 'window_size': 50, 'test_size': 10}: yielded 5, get_n_splits()=10, get_n_splits(X)=5, warnings=0
+    (train_start, train_end, train_len, test_start, test_end): [(0, 49, 50, 50, 59), (10, 59, 50, 60, 69), (20, 69, 50, 70, 79), (30, 79, 50, 80, 89), (40, 89, 50, 90, 99)]
+n=100 {'n_splits': 5, 'window_type': 'expanding', 'window_size': 80, 'test_size': 10}: yielded 5, get_n_splits()=5, get_n_splits(X)=5, warnings=0
+    (train_start, train_end, train_len, test_start, test_end): [(0, 49, 50, 50, 59), (0, 59, 60, 60, 69), (0, 69, 70, 70, 79), (0, 79, 80, 80, 89), (0, 89, 90, 90, 99)]
+n=100 {'n_splits': 5, 'test_size': 1}: yielded 5, get_n_splits()=5, get_n_splits(X)=5, warnings=0
+    (train_start, train_end, train_len, test_start, test_end): [(0, 94, 95, 95, 95), (0, 95, 96, 96, 96), (0, 96, 97, 97, 97), (0, 97, 98, 98, 98), (0, 98, 99, 99, 99)]
+n=20 {'n_splits': 5, 'test_size': 4}: yielded 4; get_n_splits()=5
+    train lengths [4, 8, 12, 16]
+n=20, n_splits=5, folds yielded over the other arguments: {'raise': 278, 1: 27, 2: 26, 3: 16, 4: 10, 5: 21}
+    first configuration yielding 2: {'n_splits': 5, 'horizon': None, 'window_type': 'sliding', 'window_size': 10, 'extra_gap': 0, 'test_size': 5}
+n=0 WalkForwardCV(n_splits=3): ValueError: Not enough samples (0) for 3 splits. Need at least 2 samples (min_train=1, total_gap=0 [horizon=0+extra_gap=0], test_size=1).
+n=1 WalkForwardCV(n_splits=3): ValueError: Not enough samples (1) for 3 splits. Need at least 2 samples (min_train=1, total_gap=0 [horizon=0+extra_gap=0], test_size=1).
+n=2 WalkForwardCV(n_splits=3): yielded 1 folds [(array([0]), array([1]))]
+n=3 WalkForwardCV(n_splits=3): yielded 2 folds [(array([0]), array([1])), (array([0, 1]), array([2]))]

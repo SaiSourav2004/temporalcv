@@ -1,0 +1,6 @@
+temporalcv 2.3.0
+n=300 n_splits=5 test_size=20 min_train_size=10 expanding=True: (start, end, length) = [(0, 199, 200), (0, 219, 220), (0, 239, 240), (0, 259, 260), (0, 279, 280)]
+n=300 n_splits=5 test_size=20 min_train_size=10 expanding=False: (start, end, length) = [(190, 199, 10), (190, 219, 30), (190, 239, 50), (190, 259, 70), (190, 279, 90)]
+valid configurations tried: 1858; configurations whose training start moves: 0
+n=120 n_splits=5 min_train_size=30: training lengths = [20, 40, 60, 80, 100]
+r6b_sliding_grid 1.80s

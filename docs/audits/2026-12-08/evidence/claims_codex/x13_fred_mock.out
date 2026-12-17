@@ -1,0 +1,6 @@
+Part A: two aligned daily series, n=20 -> ValueError: train_end_idx (16) leaves only -14 test observations, but need at least 1 for horizon-step forecasting
+Part B: one series, n=20 -> ok: values.shape=(20,) train=(16,) test=(4,)
+Part B: two aligned daily series, n=200 -> ValueError: train_end_idx (160) leaves only -158 test observations, but need at least 1 for horizon-step forecasting
+Part C: matrix passed to TimeSeriesDataset: shape=(20, 2)
+  first row=[100.0, 200.0] (A on 2024-01-01 paired with B on 2024-01-03)
+  base.py reads n_obs = values.shape[-1] = 2

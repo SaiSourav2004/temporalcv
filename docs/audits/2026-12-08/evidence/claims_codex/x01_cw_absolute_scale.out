@@ -1,0 +1,22 @@
+evidence/claims_codex/x01_cw_absolute_scale.py:27: UserWarning: CW test has zero or negative variance estimate. Loss differentials may be constant. Returning pvalue=1.0.
+  res = cw_test(y - p_u, y - p_r, p_u, p_r, h=1, loss=loss)  # type: ignore[arg-type]
+Part A: Codex's exact case (n=50, y=0, p_r=0, p_u=linspace(0.4, 0.8, 50))
+  scale=     1 loss=absolute mean_adj=+0.2261 stat=+60.05 p=0
+  scale=     1 loss=squared  mean_adj=+0.0000 stat=+nan p=1
+  scale=   100 loss=absolute mean_adj=-3678.7755 stat=-18.48 p=0
+  scale=   100 loss=squared  mean_adj=+0.0000 stat=+nan p=1
+Part B: independent nested DGP (n=200, seed 20261208)
+  b_hat=0.2970
+  scale=   0.01  absolute: mean_adj=-0.00025161 stat=-1.348 p=0.178  | squared: stat=-3.379 p=0.000728
+  scale=    0.1  absolute: mean_adj=-0.0032028 stat=-1.699 p=0.0894  | squared: stat=-3.379 p=0.000728
+  scale=      1  absolute: mean_adj=-0.1007 stat=-4.572 p=4.83e-06  | squared: stat=-3.379 p=0.000728
+  scale=     10  absolute: mean_adj=-7.8744 stat=-9.202 p=0  | squared: stat=-3.379 p=0.000728
+  scale=    100  absolute: mean_adj=-765.48 stat=-9.644 p=0  | squared: stat=-3.379 p=0.000728
+  scale=   1000  absolute: mean_adj=-76329 stat=-9.672 p=0  | squared: stat=-3.379 p=0.000728
+Part C: size under H0 (true b=0, recursive OLS, R=100, P=200), 5% one-sided 'less'
+  loss=squared  scale=  0.01: rejection rate 0.0315 +/- 0.0039 (2000 reps)
+  loss=squared  scale=     1: rejection rate 0.0315 +/- 0.0039 (2000 reps)
+  loss=squared  scale=   100: rejection rate 0.0315 +/- 0.0039 (2000 reps)
+  loss=absolute scale=  0.01: rejection rate 0.0075 +/- 0.0019 (2000 reps)
+  loss=absolute scale=     1: rejection rate 0.1240 +/- 0.0074 (2000 reps)
+  loss=absolute scale=   100: rejection rate 1.0000 +/- 0.0000 (2000 reps)

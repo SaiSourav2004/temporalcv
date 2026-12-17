@@ -1,0 +1,10 @@
+N=1000 steps, 2,000,000 draws (100 batches of 20,000)
+  0.90: U1 quantile  28.418 +/- 0.049  Lobato  28.31  (diff/se +2.21)  sqrt:  5.331 (Lobato sqrt  5.321)
+  0.95: U1 quantile  45.641 +/- 0.094  Lobato  45.40  (diff/se +2.58)  sqrt:  6.756 (Lobato sqrt  6.738)
+  0.99: U1 quantile 100.564 +/- 0.282  Lobato  99.76  (diff/se +2.85)  sqrt: 10.028 (Lobato sqrt  9.988)
+  P(U1 > 45.40) = 0.0504, P(U1 > 99.76) = 0.0102, P(U1 > 28.31) = 0.1005
+N=5000 steps, 1,000,000 draws (100 batches of 10,000)
+  0.90: U1 quantile  28.298 +/- 0.064  Lobato  28.31  (diff/se -0.18)  sqrt:  5.320 (Lobato sqrt  5.321)
+  0.95: U1 quantile  45.435 +/- 0.114  Lobato  45.40  (diff/se +0.31)  sqrt:  6.741 (Lobato sqrt  6.738)
+  0.99: U1 quantile 100.050 +/- 0.402  Lobato  99.76  (diff/se +0.72)  sqrt: 10.002 (Lobato sqrt  9.988)
+  P(U1 > 45.40) = 0.0501, P(U1 > 99.76) = 0.0101, P(U1 > 28.31) = 0.0999

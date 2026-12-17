@@ -1,0 +1,51 @@
+load average at start: ['39.85', '158.73', '194.89']
+load average at end:   ['34.03', '153.56', '192.82']
+
+`import temporalcv`, cumulative ms over 3 runs: 1090, 1095, 1069; median 1090
+Child CPU time (user+sys, whole interpreter incl. startup), s:
+        tcv: 13.07, 13.06, 13.03; median 13.06
+       slim: 12.80, 12.79, 12.78; median 12.79
+   nopandas: 12.45, 12.49, 12.45; median 12.45
+  CPU-time ratio temporalcv/proxy: dev313 1.02, no-pandas venv 1.05
+
+15 largest cumulative imports (mean of 3 runs, ms; share of the mean total):
+    1078.9   99.4%  temporalcv
+     808.0   74.5%  temporalcv.bagging
+     746.3   68.8%  temporalcv.bagging.strategies
+     745.7   68.7%  temporalcv.bagging.strategies.residual_bootstrap
+     745.5   68.7%  statsmodels.tsa.seasonal
+     427.9   39.4%  statsmodels.tsa.seasonal._seasonal
+     427.0   39.4%  statsmodels.tsa.filters.filtertools
+     424.3   39.1%  scipy.signal._support_alternative_backends
+     377.7   34.8%  scipy.signal._signal_api
+     316.6   29.2%  statsmodels.tsa
+     316.2   29.1%  statsmodels.tools._test_runner
+     316.2   29.1%  statsmodels.tools
+     313.7   28.9%  statsmodels.tools.tools
+     207.3   19.1%  pandas
+     202.9   18.7%  scipy.signal._peak_finding
+
+Self time summed over every module of a top-level package (mean of 3 runs, ms):
+     482.4   44.5%  scipy
+     117.1   10.8%  pandas
+      88.3    8.1%  statsmodels
+      69.5    6.4%  numpy
+      50.0    4.6%  pyarrow
+      49.9    4.6%  sklearn
+      25.6    2.4%  temporalcv
+      21.8    2.0%  narwhals
+      20.8    1.9%  formulaic
+      19.6    1.8%  rich
+       8.3    0.8%  charset_normalizer
+       7.9    0.7%  joblib
+
+Proxy `import numpy, scipy.stats, sklearn.base, sklearn.model_selection` in dev313 (pandas installed): cumulative ms 845, 850, 845; median 845; pandas in sys.modules: True; modules loaded: 1561; ratio temporalcv/proxy (medians) = 1.3
+
+Proxy `import numpy, scipy.stats, sklearn.base, sklearn.model_selection` in e11nopandas: cumulative ms 618, 655, 632; median 632; pandas in sys.modules: False; modules loaded: 1137; ratio temporalcv/proxy (medians) = 1.7
+
+After a bare `import temporalcv`:
+{'statsmodels': True, 'pandas': True, 'matplotlib': False, 'sklearn': True, 'scipy': True, 'arch': False, 'patsy': True, 'numpy': True}
+modules loaded: 1879
+temporalcv from <repo>/src/temporalcv/__init__.py
+
+driver python 3.13.17; child interpreter: $PY

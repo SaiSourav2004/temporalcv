@@ -1,0 +1,1192 @@
+......F...FF..F.FFF..F.............FFFF..F.FFFF..............F..FFFFFFFF [ 92%]
+FFFFFF                                                                   [100%]
+=================================== FAILURES ===================================
+_________ TestSplitConformalPredictor.test_calibration_stores_quantile _________
+
+self = <tests.test_conformal.TestSplitConformalPredictor object at 0x7b55933e8df0>
+linear_data = (array([ 0.        ,  0.05025126,  0.10050251,  0.15075377,  0.20100503,
+        0.25125628,  0.30150754,  0.35175879,...75961, -0.19159366,  0.73072215, -0.55352284,
+       -0.44736351,  0.3216634 , -0.19730256, -0.00256093, -0.08172145]))
+
+    def test_calibration_stores_quantile(self, linear_data) -> None:
+        """Calibration should compute and store quantile."""
+        true_values, y, _ = linear_data
+    
+        scp = SplitConformalPredictor(alpha=0.05)
+>       scp.calibrate(true_values[:100], y[:100])
+
+tests/test_conformal.py:178: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...4924274, 0.21164916, 0.03985911, 0.84366722,
+       0.72355624, 0.66134981, 0.49862341, 0.19988711, 0.45273953]), 0.96)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+________ TestSplitConformalPredictor.test_intervals_have_correct_width _________
+
+self = <tests.test_conformal.TestSplitConformalPredictor object at 0x7b55933ebe20>
+linear_data = (array([ 0.        ,  0.05025126,  0.10050251,  0.15075377,  0.20100503,
+        0.25125628,  0.30150754,  0.35175879,...75961, -0.19159366,  0.73072215, -0.55352284,
+       -0.44736351,  0.3216634 , -0.19730256, -0.00256093, -0.08172145]))
+
+    def test_intervals_have_correct_width(self, linear_data) -> None:
+        """Intervals should have width = 2 * quantile."""
+        true_values, y, _ = linear_data
+    
+        scp = SplitConformalPredictor(alpha=0.05)
+>       scp.calibrate(true_values[:100], y[:100])
+
+tests/test_conformal.py:209: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...4924274, 0.21164916, 0.03985911, 0.84366722,
+       0.72355624, 0.66134981, 0.49862341, 0.19988711, 0.45273953]), 0.96)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_______ TestSplitConformalPredictor.test_coverage_approximately_correct ________
+
+self = <tests.test_conformal.TestSplitConformalPredictor object at 0x7b55933ea4a0>
+calibration_test_split = (array([0.        , 0.05025126, 0.10050251, 0.15075377, 0.20100503,
+       0.25125628, 0.30150754, 0.35175879, 0.40201...23034,  9.45664755, 10.42921461,  9.19522088,
+        9.35163147, 10.17090963,  9.70219493,  9.94718781,  9.91827855]))
+
+    def test_coverage_approximately_correct(self, calibration_test_split) -> None:
+        """Coverage on test set should be ≈ 1 - α."""
+        preds_cal, y_cal, preds_test, y_test = calibration_test_split
+    
+        scp = SplitConformalPredictor(alpha=0.10)  # 90% intervals
+>       scp.calibrate(preds_cal, y_cal)
+
+tests/test_conformal.py:224: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...4924274, 0.21164916, 0.03985911, 0.84366722,
+       0.72355624, 0.66134981, 0.49862341, 0.19988711, 0.45273953]), 0.91)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+______ TestAdaptiveConformalPredictor.test_initialization_stores_quantile ______
+
+self = <tests.test_conformal.TestAdaptiveConformalPredictor object at 0x7b55933ea7d0>
+linear_data = (array([ 0.        ,  0.05025126,  0.10050251,  0.15075377,  0.20100503,
+        0.25125628,  0.30150754,  0.35175879,...75961, -0.19159366,  0.73072215, -0.55352284,
+       -0.44736351,  0.3216634 , -0.19730256, -0.00256093, -0.08172145]))
+
+    def test_initialization_stores_quantile(self, linear_data) -> None:
+        """Initialization should set current quantile."""
+        true_values, y, _ = linear_data
+    
+        acp = AdaptiveConformalPredictor(alpha=0.05, gamma=0.1)
+>       acp.initialize(true_values[:50], y[:50])
+
+tests/test_conformal.py:263: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:481: in initialize
+    self._current_quantile = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...7157713, 0.33275485, 0.11608066, 0.0583429 ,
+       0.1093443 , 0.43571439, 0.11179777, 0.33945678, 0.03378953]), 0.98)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_________ TestAdaptiveConformalPredictor.test_update_adjusts_quantile __________
+
+self = <tests.test_conformal.TestAdaptiveConformalPredictor object at 0x7b55933eb1f0>
+linear_data = (array([ 0.        ,  0.05025126,  0.10050251,  0.15075377,  0.20100503,
+        0.25125628,  0.30150754,  0.35175879,...75961, -0.19159366,  0.73072215, -0.55352284,
+       -0.44736351,  0.3216634 , -0.19730256, -0.00256093, -0.08172145]))
+
+    def test_update_adjusts_quantile(self, linear_data) -> None:
+        """Update should adjust quantile based on coverage."""
+        true_values, y, _ = linear_data
+    
+        acp = AdaptiveConformalPredictor(alpha=0.05, gamma=0.1)
+>       acp.initialize(true_values[:50], y[:50])
+
+tests/test_conformal.py:281: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:481: in initialize
+    self._current_quantile = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...7157713, 0.33275485, 0.11608066, 0.0583429 ,
+       0.1093443 , 0.43571439, 0.11179777, 0.33945678, 0.03378953]), 0.98)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+___ TestAdaptiveConformalPredictor.test_quantile_increases_when_not_covered ____
+
+self = <tests.test_conformal.TestAdaptiveConformalPredictor object at 0x7b55933ea950>
+
+    def test_quantile_increases_when_not_covered(self) -> None:
+        """Quantile should increase when prediction is not covered."""
+        acp = AdaptiveConformalPredictor(alpha=0.05, gamma=0.1)
+>       acp.initialize(np.zeros(50), np.zeros(50))  # Start with quantile ~ 0
+
+tests/test_conformal.py:294: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:481: in initialize
+    self._current_quantile = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+       0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+       0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]), 0.98)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_____ TestAdaptiveConformalPredictor.test_predict_interval_creates_bounds ______
+
+self = <tests.test_conformal.TestAdaptiveConformalPredictor object at 0x7b55933ea7a0>
+linear_data = (array([ 0.        ,  0.05025126,  0.10050251,  0.15075377,  0.20100503,
+        0.25125628,  0.30150754,  0.35175879,...75961, -0.19159366,  0.73072215, -0.55352284,
+       -0.44736351,  0.3216634 , -0.19730256, -0.00256093, -0.08172145]))
+
+    def test_predict_interval_creates_bounds(self, linear_data) -> None:
+        """predict_interval should return lower/upper bounds."""
+        true_values, y, _ = linear_data
+    
+        acp = AdaptiveConformalPredictor(alpha=0.05, gamma=0.1)
+>       acp.initialize(true_values[:50], y[:50])
+
+tests/test_conformal.py:308: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:481: in initialize
+    self._current_quantile = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...7157713, 0.33275485, 0.11608066, 0.0583429 ,
+       0.1093443 , 0.43571439, 0.11179777, 0.33945678, 0.03378953]), 0.98)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestAdaptiveConformalPredictor.test_quantile_history_grows __________
+
+self = <tests.test_conformal.TestAdaptiveConformalPredictor object at 0x7b55933ea9e0>
+linear_data = (array([ 0.        ,  0.05025126,  0.10050251,  0.15075377,  0.20100503,
+        0.25125628,  0.30150754,  0.35175879,...75961, -0.19159366,  0.73072215, -0.55352284,
+       -0.44736351,  0.3216634 , -0.19730256, -0.00256093, -0.08172145]))
+
+    def test_quantile_history_grows(self, linear_data) -> None:
+        """Quantile history should grow with updates."""
+        true_values, y, _ = linear_data
+    
+        acp = AdaptiveConformalPredictor(alpha=0.05, gamma=0.1)
+>       acp.initialize(true_values[:50], y[:50])
+
+tests/test_conformal.py:334: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:481: in initialize
+    self._current_quantile = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...7157713, 0.33275485, 0.11608066, 0.0583429 ,
+       0.1093443 , 0.43571439, 0.11179777, 0.33945678, 0.03378953]), 0.98)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+______ TestCoverageGuarantees.test_split_conformal_finite_sample_validity ______
+
+self = <tests.test_conformal.TestCoverageGuarantees object at 0x7b559092c160>
+
+    def test_split_conformal_finite_sample_validity(self) -> None:
+        """
+        Split conformal should have coverage ≥ 1 - α in finite samples.
+    
+        [T1] Romano et al. 2019 finite-sample guarantee.
+        """
+        rng = np.random.default_rng(42)
+    
+        coverages = []
+        for _ in range(20):  # Multiple trials
+            # Generate data
+            n = 100
+            y = rng.normal(0, 1, n)
+            predictions = np.zeros(n)  # Simple mean prediction
+    
+            # Split into calibration/test
+            n_cal = 50
+    
+            scp = SplitConformalPredictor(alpha=0.10)
+>           scp.calibrate(predictions[:n_cal], y[:n_cal])
+
+tests/test_conformal.py:570: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.30471708, 1.03998411, 0.7504512 , 0.94056472, 1.95103519,
+       1.30217951, 0.1278404 , 0.31624259, 0.01680...4315427, 0.66550971, 0.23216132, 0.11668581,
+       0.2186886 , 0.87142878, 0.22359555, 0.67891356, 0.06757907]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+______ TestCoverageGuarantees.test_coverage_not_grossly_overconservative _______
+
+self = <tests.test_conformal.TestCoverageGuarantees object at 0x7b559092c130>
+
+    def test_coverage_not_grossly_overconservative(self) -> None:
+        """Coverage should not be grossly overconservative (e.g., 100%)."""
+        rng = np.random.default_rng(42)
+    
+        n = 200
+        y = rng.normal(0, 1, n)
+        predictions = np.zeros(n)
+    
+        scp = SplitConformalPredictor(alpha=0.10)
+>       scp.calibrate(predictions[:100], y[:100])
+
+tests/test_conformal.py:591: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.30471708, 1.03998411, 0.7504512 , 0.94056472, 1.95103519,
+       1.30217951, 0.1278404 , 0.31624259, 0.01680...9848548, 0.42329831, 0.07971821, 1.68733443,
+       1.44711247, 1.32269961, 0.99724683, 0.39977423, 0.90547906]), 0.91)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+____________ TestWalkForwardConformal.test_coverage_on_holdout_only ____________
+
+self = <tests.test_conformal.TestWalkForwardConformal object at 0x7b55933eb940>
+
+    def test_coverage_on_holdout_only(self) -> None:
+        """
+        Coverage should be computed on holdout, not calibration.
+    
+        [T1] This is the core fix - coverage was previously
+        inflated by including calibration points.
+        """
+        rng = np.random.default_rng(42)
+    
+        # Generate predictions and actuals
+        n = 100
+        predictions = rng.normal(0, 0.1, n)
+        actuals = predictions + rng.normal(0, 0.05, n)
+    
+>       intervals, quality = walk_forward_conformal(
+            predictions, actuals, calibration_fraction=0.3, alpha=0.05
+        )
+
+tests/test_conformal.py:629: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:1398: in walk_forward_conformal
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.01890813, 0.06496141, 0.0178132 , 0.03687578, 0.04668088,
+       0.01027188, 0.0475011 , 0.01695165, 0.04201...00896378, 0.01099983, 0.06795938, 0.04175556,
+       0.01784355, 0.07316514, 0.05943815, 0.03198758, 0.0463288 ]), 1.0)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_______________ TestWalkForwardConformal.test_metadata_returned ________________
+
+self = <tests.test_conformal.TestWalkForwardConformal object at 0x7b55933e8b80>
+
+    def test_metadata_returned(self) -> None:
+        """Quality dict should include calibration metadata."""
+        rng = np.random.default_rng(42)
+        n = 100
+        predictions = rng.normal(0, 0.1, n)
+        actuals = predictions + rng.normal(0, 0.05, n)
+    
+>       _, quality = walk_forward_conformal(predictions, actuals)
+
+tests/test_conformal.py:653: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:1398: in walk_forward_conformal
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.01890813, 0.06496141, 0.0178132 , 0.03687578, 0.04668088,
+       0.01027188, 0.0475011 , 0.01695165, 0.04201...00896378, 0.01099983, 0.06795938, 0.04175556,
+       0.01784355, 0.07316514, 0.05943815, 0.03198758, 0.0463288 ]), 1.0)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_______ TestWalkForwardConformal.test_coverage_within_reasonable_bounds ________
+
+self = <tests.test_conformal.TestWalkForwardConformal object at 0x7b55933e8820>
+
+    def test_coverage_within_reasonable_bounds(self) -> None:
+        """
+        Coverage should be reasonable for well-calibrated intervals.
+    
+        [T1] Coverage guarantee: should be >= 1 - alpha (with finite sample)
+        """
+        coverages = []
+        for seed in [42, 123, 456, 789]:
+            rng = np.random.default_rng(seed)
+            n = 150
+            predictions = rng.normal(0, 0.1, n)
+            actuals = predictions + rng.normal(0, 0.05, n)
+    
+>           _, quality = walk_forward_conformal(
+                predictions, actuals, calibration_fraction=0.3, alpha=0.10
+            )
+
+tests/test_conformal.py:695: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:1398: in walk_forward_conformal
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.00793174, 0.05178269, 0.08373415, 0.0243154 , 0.00268913,
+       0.0883965 , 0.00651373, 0.04913698, 0.02496...22345, 0.06840796, 0.0825464 ,
+       0.08618329, 0.00897596, 0.01915937, 0.07307221, 0.05535228]), 0.9333333333333333)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+________ TestConformalIntegration.test_conformal_with_model_predictions ________
+
+self = <tests.test_conformal.TestConformalIntegration object at 0x7b559092c1f0>
+
+    def test_conformal_with_model_predictions(self) -> None:
+        """Test conformal with actual model-like predictions."""
+        rng = np.random.default_rng(42)
+    
+        # Simulate model predictions (with some noise)
+        n = 200
+        true_values = np.sin(np.linspace(0, 4 * np.pi, n))
+        noise = rng.normal(0, 0.2, n)
+        actuals = true_values + noise
+    
+        # Model predicts true values (good model)
+        predictions = true_values
+    
+        # Split
+        n_cal = 60
+    
+        # Calibrate and predict
+        scp = SplitConformalPredictor(alpha=0.05)
+>       scp.calibrate(predictions[:n_cal], actuals[:n_cal])
+
+tests/test_conformal.py:742: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.06094342, 0.20799682, 0.15009024, 0.18811294, 0.39020704,
+       0.2604359 , 0.02556808, 0.06324852, 0.00336...43116, 0.06393424, 0.09407453,
+       0.12777557, 0.05502845, 0.29898826, 0.17316622, 0.19365567]), 0.9666666666666667)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_______ TestConformalIntegration.test_bootstrap_vs_conformal_comparison ________
+
+self = <tests.test_conformal.TestConformalIntegration object at 0x7b559092c2b0>
+
+    def test_bootstrap_vs_conformal_comparison(self) -> None:
+        """Compare bootstrap and conformal intervals."""
+        rng = np.random.default_rng(42)
+    
+        n = 150
+        predictions = rng.normal(0, 0.5, n)
+        actuals = predictions + rng.normal(0, 0.3, n)
+    
+        n_cal = 50
+    
+        # Conformal
+        scp = SplitConformalPredictor(alpha=0.10)
+>       scp.calibrate(predictions[:n_cal], actuals[:n_cal])
+
+tests/test_conformal.py:761: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.04759045, 0.31069613, 0.50240488, 0.14589237, 0.01613477,
+       0.53037897, 0.03908236, 0.29482185, 0.14978...5385576, 0.1149562 , 0.43843329, 0.3321137 ,
+       0.26841811, 0.19299804, 0.11838154, 0.00153656, 0.04903287]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_______ TestConformalIntegration.test_adaptive_tracks_distribution_shift _______
+
+self = <tests.test_conformal.TestConformalIntegration object at 0x7b559092c490>
+
+    def test_adaptive_tracks_distribution_shift(self) -> None:
+        """Adaptive conformal should adjust to distribution shift."""
+        rng = np.random.default_rng(42)
+    
+        # Initialize with low-noise data
+        low_noise = rng.normal(0, 0.1, 50)
+        acp = AdaptiveConformalPredictor(alpha=0.10, gamma=0.1)
+>       acp.initialize(np.zeros(50), low_noise)
+
+tests/test_conformal.py:783: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:481: in initialize
+    self._current_quantile = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.03047171, 0.10399841, 0.07504512, 0.09405647, 0.19510352,
+       0.13021795, 0.01278404, 0.03162426, 0.00168...5431543, 0.06655097, 0.02321613, 0.01166858,
+       0.02186886, 0.08714288, 0.02235955, 0.06789136, 0.00675791]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+________________ TestCoverageDiagnostics.test_basic_diagnostics ________________
+
+self = <tests.test_conformal.TestCoverageDiagnostics object at 0x7b559092c7f0>
+calibration_test_split = (array([0.        , 0.05025126, 0.10050251, 0.15075377, 0.20100503,
+       0.25125628, 0.30150754, 0.35175879, 0.40201...23034,  9.45664755, 10.42921461,  9.19522088,
+        9.35163147, 10.17090963,  9.70219493,  9.94718781,  9.91827855]))
+
+    def test_basic_diagnostics(self, calibration_test_split) -> None:
+        """compute_coverage_diagnostics should return correct type and fields."""
+        preds_cal, y_cal, preds_test, y_test = calibration_test_split
+    
+        conformal = SplitConformalPredictor(alpha=0.10)
+>       conformal.calibrate(preds_cal, y_cal)
+
+tests/test_conformal.py:809: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.15235854, 0.51999205, 0.3752256 , 0.47028236, 0.97551759,
+       0.65108975, 0.0639202 , 0.1581213 , 0.00840...4924274, 0.21164916, 0.03985911, 0.84366722,
+       0.72355624, 0.66134981, 0.49862341, 0.19988711, 0.45273953]), 0.91)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+________________ TestBellmanConformalPredictor.test_calibration ________________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092cf10>
+
+    def test_calibration(self) -> None:
+        """Should calibrate with valid data."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp = BellmanConformalPredictor(alpha=0.10)
+>       bcp.initialize(predictions, actuals)
+
+tests/test_conformal.py:1061: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestBellmanConformalPredictor.test_predict_interval_single __________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092c460>
+
+    def test_predict_interval_single(self) -> None:
+        """Should produce valid single prediction interval."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp = BellmanConformalPredictor(alpha=0.10)
+>       bcp.initialize(predictions, actuals)
+
+tests/test_conformal.py:1098: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestBellmanConformalPredictor.test_update_changes_quantile __________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092d600>
+
+    def test_update_changes_quantile(self) -> None:
+        """Update should modify current quantile."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp = BellmanConformalPredictor(alpha=0.10, gamma=0.2)
+>       bcp.initialize(predictions, actuals)
+
+tests/test_conformal.py:1114: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestBellmanConformalPredictor.test_solve_optimal_sequence ___________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092d720>
+
+    def test_solve_optimal_sequence(self) -> None:
+        """solve_optimal_sequence should return valid quantile sequence."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp = BellmanConformalPredictor(alpha=0.10, horizon=5)
+>       bcp.initialize(predictions, actuals)
+
+tests/test_conformal.py:1136: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestBellmanConformalPredictor.test_predict_intervals_batch __________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092d840>
+
+    def test_predict_intervals_batch(self) -> None:
+        """predict_intervals_batch should return PredictionInterval."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp = BellmanConformalPredictor(alpha=0.10)
+>       bcp.initialize(predictions, actuals)
+
+tests/test_conformal.py:1153: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+____________ TestBellmanConformalPredictor.test_coverage_maintained ____________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092d960>
+
+    def test_coverage_maintained(self) -> None:
+        """Coverage should be approximately maintained."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        n = 100
+        alpha = 0.10
+    
+        # Generate data with known noise level
+        predictions = rng.normal(0, 1, n)
+        actuals = predictions + rng.normal(0, 0.3, n)
+    
+        # Calibrate on first half
+        bcp = BellmanConformalPredictor(alpha=alpha, horizon=5)
+>       bcp.initialize(predictions[:50], actuals[:50])
+
+tests/test_conformal.py:1179: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.11344877, 0.38976849, 0.10687919, 0.22125467, 0.2800853 ,
+       0.06163127, 0.28500662, 0.10170992, 0.25209...9686144, 0.63961388, 0.08031344, 0.24388233,
+       0.12460718, 0.18362904, 0.04223727, 0.31979407, 0.04711457]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestBellmanConformalPredictor.test_bellman_equation_solved __________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092da80>
+
+    def test_bellman_equation_solved(self) -> None:
+        """Value function should be computed via backward induction."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp = BellmanConformalPredictor(alpha=0.10, horizon=5, n_grid=20)
+>       bcp.initialize(predictions, actuals)
+
+tests/test_conformal.py:1197: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+____________ TestBellmanConformalPredictor.test_quantile_grid_built ____________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092dba0>
+
+    def test_quantile_grid_built(self) -> None:
+        """Quantile grid should be built from calibration data."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp = BellmanConformalPredictor(n_grid=30)
+>       bcp.initialize(predictions, actuals)
+
+tests/test_conformal.py:1213: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.98)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+______________ TestBellmanConformalPredictor.test_reproducibility ______________
+
+self = <tests.test_conformal.TestBellmanConformalPredictor object at 0x7b559092dcc0>
+
+    def test_reproducibility(self) -> None:
+        """Same data should give same results."""
+        from temporalcv.conformal import BellmanConformalPredictor
+    
+        rng = np.random.default_rng(42)
+        predictions = rng.normal(0, 1, 50)
+        actuals = predictions + rng.normal(0, 0.3, 50)
+    
+        bcp1 = BellmanConformalPredictor(alpha=0.10, horizon=5)
+>       bcp1.initialize(predictions, actuals)
+
+tests/test_conformal.py:1228: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.08673582, 0.18938647, 0.43714675, 0.09590136, 0.1411118 ,
+       0.19166335, 0.08254268, 0.44848239, 0.25974...2954565, 0.12698949, 0.02391546, 0.50620033,
+       0.43413374, 0.39680988, 0.29917405, 0.11993227, 0.27164372]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+_________ TestBellmanVsAdaptiveComparison.test_both_maintain_coverage __________
+
+self = <tests.test_conformal.TestBellmanVsAdaptiveComparison object at 0x7b559092ded0>
+
+    def test_both_maintain_coverage(self) -> None:
+        """Both methods should maintain reasonable coverage."""
+        from temporalcv.conformal import (
+            AdaptiveConformalPredictor,
+            BellmanConformalPredictor,
+        )
+    
+        rng = np.random.default_rng(42)
+        n = 150
+        alpha = 0.10
+    
+        predictions = rng.normal(0, 1, n)
+        actuals = predictions + rng.normal(0, 0.3, n)
+    
+        # Bellman
+        bcp = BellmanConformalPredictor(alpha=alpha)
+>       bcp.initialize(predictions[:50], actuals[:50])
+
+tests/test_conformal.py:1256: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.04759045, 0.31069613, 0.50240488, 0.14589237, 0.01613477,
+       0.53037897, 0.03908236, 0.29482185, 0.14978...5385576, 0.1149562 , 0.43843329, 0.3321137 ,
+       0.26841811, 0.19299804, 0.11838154, 0.00153656, 0.04903287]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+___ TestBellmanVsAdaptiveComparison.test_bellman_tighter_intervals_possible ____
+
+self = <tests.test_conformal.TestBellmanVsAdaptiveComparison object at 0x7b559092dea0>
+
+    def test_bellman_tighter_intervals_possible(self) -> None:
+        """Bellman may produce tighter intervals in some cases."""
+        from temporalcv.conformal import (
+            AdaptiveConformalPredictor,
+            BellmanConformalPredictor,
+        )
+    
+        rng = np.random.default_rng(42)
+        n = 100
+    
+        predictions = rng.normal(0, 1, n)
+        actuals = predictions + rng.normal(0, 0.3, n)
+    
+        # Bellman
+        bcp = BellmanConformalPredictor(alpha=0.10, horizon=10)
+>       bcp.initialize(predictions[:50], actuals[:50])
+
+tests/test_conformal.py:1304: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:755: in initialize
+    self._current_quantile = float(np.quantile(residuals, q_level, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.11344877, 0.38976849, 0.10687919, 0.22125467, 0.2800853 ,
+       0.06163127, 0.28500662, 0.10170992, 0.25209...9686144, 0.63961388, 0.08031344, 0.24388233,
+       0.12460718, 0.18362904, 0.04223727, 0.31979407, 0.04711457]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestSplitConformalCoverage.test_coverage_95_homoscedastic ___________
+
+self = <tests.monte_carlo.test_conformal_coverage.TestSplitConformalCoverage object at 0x7b5590953a00>
+
+    def test_coverage_95_homoscedastic(self):
+        """
+        With homoscedastic errors, 95% conformal intervals should cover ~95%.
+    
+        N=500 simulations, linear DGP with constant variance.
+        """
+        N_SIMS = 500
+        covers_true = []
+    
+        for seed in range(N_SIMS):
+            rng = np.random.RandomState(seed)
+    
+            # Generate linear data: y = 2x + 1 + noise
+            n = 200
+            X = rng.randn(n, 1)
+            y = 2 * X.ravel() + 1 + rng.randn(n)
+    
+            # Split into train/calibration/test
+            X_train, y_train = X[:100], y[:100]
+            X_calib, y_calib = X[100:150], y[100:150]
+            X_test, y_test = X[150:], y[150:]
+    
+            # Fit model
+            model = SimpleLinearRegressor()
+            model.fit(X_train, y_train)
+    
+            # Get predictions for calibration and test sets
+            calib_preds = model.predict(X_calib)
+            test_preds = model.predict(X_test)
+    
+            # Calibrate conformal predictor (alpha=0.05 for 95% intervals)
+            conformal = SplitConformalPredictor(alpha=0.05)
+>           conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py:91: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([1.37838543, 1.81856122, 0.03671081, 0.68634163, 0.81425804,
+       0.53692594, 1.24098876, 1.22944637, 0.61905...2144405, 0.63628854, 1.19620134, 0.54872872,
+       0.28472747, 0.23553317, 0.13992719, 0.73666204, 0.4463727 ]), 0.98)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+__________ TestSplitConformalCoverage.test_coverage_90_homoscedastic ___________
+
+self = <tests.monte_carlo.test_conformal_coverage.TestSplitConformalCoverage object at 0x7b5590953a30>
+
+    def test_coverage_90_homoscedastic(self):
+        """
+        With 90% nominal level, coverage should be ~90%.
+        """
+        N_SIMS = 400
+        covers_true = []
+    
+        for seed in range(N_SIMS):
+            rng = np.random.RandomState(seed)
+    
+            n = 200
+            X = rng.randn(n, 1)
+            y = 2 * X.ravel() + 1 + rng.randn(n)
+    
+            X_train, y_train = X[:100], y[:100]
+            X_calib, y_calib = X[100:150], y[100:150]
+            X_test, y_test = X[150:], y[150:]
+    
+            model = SimpleLinearRegressor()
+            model.fit(X_train, y_train)
+    
+            calib_preds = model.predict(X_calib)
+            test_preds = model.predict(X_test)
+    
+            conformal = SplitConformalPredictor(alpha=0.10)
+>           conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py:133: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([1.37838543, 1.81856122, 0.03671081, 0.68634163, 0.81425804,
+       0.53692594, 1.24098876, 1.22944637, 0.61905...2144405, 0.63628854, 1.19620134, 0.54872872,
+       0.28472747, 0.23553317, 0.13992719, 0.73666204, 0.4463727 ]), 0.92)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+____________ TestCalibrationSizeEffects.test_small_calibration_set _____________
+
+self = <tests.monte_carlo.test_conformal_coverage.TestCalibrationSizeEffects object at 0x7b5590953790>
+
+    def test_small_calibration_set(self):
+        """
+        With small calibration set (n=30), coverage should still be valid.
+    
+        Intervals may be wider, but coverage maintained.
+        """
+        N_SIMS = 400
+        covers_true = []
+    
+        for seed in range(N_SIMS):
+            rng = np.random.RandomState(seed)
+    
+            n = 150
+            X = rng.randn(n, 1)
+            y = 2 * X.ravel() + 1 + rng.randn(n)
+    
+            X_train, y_train = X[:80], y[:80]
+            X_calib, y_calib = X[80:110], y[80:110]  # Only 30 calibration points
+            X_test, y_test = X[110:], y[110:]
+    
+            model = SimpleLinearRegressor()
+            model.fit(X_train, y_train)
+    
+            calib_preds = model.predict(X_calib)
+            test_preds = model.predict(X_test)
+    
+            conformal = SplitConformalPredictor(alpha=0.05)
+>           conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py:186: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([1.54534246, 0.26920122, 0.39149571, 0.23272718, 0.83385502,
+       1.1716763 , 1.76507278, 2.02655175, 0.32075...72759904, 0.00306116, 0.08374585, 0.56892414,
+       1.09320741, 0.72123426, 1.43481317, 1.18793737, 0.93141322]), 1.0)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+____________ TestCalibrationSizeEffects.test_large_calibration_set _____________
+
+self = <tests.monte_carlo.test_conformal_coverage.TestCalibrationSizeEffects object at 0x7b5590953760>
+
+    def test_large_calibration_set(self):
+        """
+        With large calibration set, coverage should be closer to nominal.
+        """
+        N_SIMS = 300
+        covers_true = []
+    
+        for seed in range(N_SIMS):
+            rng = np.random.RandomState(seed)
+    
+            n = 400
+            X = rng.randn(n, 1)
+            y = 2 * X.ravel() + 1 + rng.randn(n)
+    
+            X_train, y_train = X[:150], y[:150]
+            X_calib, y_calib = X[150:300], y[150:300]  # 150 calibration points
+            X_test, y_test = X[300:], y[300:]
+    
+            model = SimpleLinearRegressor()
+            model.fit(X_train, y_train)
+    
+            calib_preds = model.predict(X_calib)
+            test_preds = model.predict(X_test)
+    
+            conformal = SplitConformalPredictor(alpha=0.05)
+>           conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py:226: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/temporalcv/conformal.py:322: in calibrate
+    self.quantile_ = float(np.quantile(scores, q, method="higher"))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (array([0.22649701, 0.20591283, 0.98718071, 0.22503811, 0.61625472,
+       1.34470359, 2.27006785, 0.05620014, 1.31384...0091988, 1.37721752, 1.74127534, 0.47192143,
+       1.18512638, 0.27930049, 0.71488027, 0.25179386, 1.15607206]), 0.96)
+kwargs = {'method': 'higher'}
+
+>   ???
+E   TypeError: _quantile_dispatcher() got an unexpected keyword argument 'method'
+
+<__array_function__ internals>:4: TypeError
+=============================== warnings summary ===============================
+../venvs/np1216/lib/python3.10/site-packages/statsmodels/compat/pandas.py:65
+  evidence/tooling/venvs/np1216/lib/python3.10/site-packages/statsmodels/compat/pandas.py:65: FutureWarning: pandas.Int64Index is deprecated and will be removed from pandas in a future version. Use pandas.Index with the appropriate dtype instead.
+    from pandas import Int64Index as NumericIndex
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_calibration_stores_quantile
+  evidence/tooling/repo55/tests/test_conformal.py:178: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(true_values[:100], y[:100])
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_calibration_requires_min_samples
+  evidence/tooling/repo55/tests/test_conformal.py:188: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(np.array([1, 2, 3]), np.array([1, 2, 3]))
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_calibration_validates_lengths
+  evidence/tooling/repo55/tests/test_conformal.py:195: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(np.zeros(20), np.zeros(15))
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_intervals_have_correct_width
+  evidence/tooling/repo55/tests/test_conformal.py:209: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(true_values[:100], y[:100])
+
+tests/test_conformal.py::TestSplitConformalPredictor::test_coverage_approximately_correct
+  evidence/tooling/repo55/tests/test_conformal.py:224: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(preds_cal, y_cal)
+
+tests/test_conformal.py::TestCoverageGuarantees::test_split_conformal_finite_sample_validity
+  evidence/tooling/repo55/tests/test_conformal.py:570: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:n_cal], y[:n_cal])
+
+tests/test_conformal.py::TestCoverageGuarantees::test_coverage_not_grossly_overconservative
+  evidence/tooling/repo55/tests/test_conformal.py:591: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:100], y[:100])
+
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_on_holdout_only
+tests/test_conformal.py::TestWalkForwardConformal::test_metadata_returned
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_within_reasonable_bounds
+  evidence/tooling/repo55/src/temporalcv/conformal.py:1398: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_on_holdout_only
+tests/test_conformal.py::TestWalkForwardConformal::test_metadata_returned
+  evidence/tooling/repo55/src/temporalcv/conformal.py:1398: UserWarning: Calibration set size n=30 is adequate but below optimal. n>=50 recommended for stable quantile estimation.
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+
+tests/test_conformal.py::TestWalkForwardConformal::test_coverage_within_reasonable_bounds
+  evidence/tooling/repo55/src/temporalcv/conformal.py:1398: UserWarning: Calibration set size n=45 is adequate but below optimal. n>=50 recommended for stable quantile estimation.
+    conformal.calibrate(predictions[:cal_size], actuals[:cal_size])
+
+tests/test_conformal.py::TestConformalIntegration::test_conformal_with_model_predictions
+  evidence/tooling/repo55/tests/test_conformal.py:742: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:n_cal], actuals[:n_cal])
+
+tests/test_conformal.py::TestConformalIntegration::test_bootstrap_vs_conformal_comparison
+  evidence/tooling/repo55/tests/test_conformal.py:761: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    scp.calibrate(predictions[:n_cal], actuals[:n_cal])
+
+tests/test_conformal.py::TestCoverageDiagnostics::test_basic_diagnostics
+  evidence/tooling/repo55/tests/test_conformal.py:809: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(preds_cal, y_cal)
+
+tests/monte_carlo/test_conformal_coverage.py::TestSplitConformalCoverage::test_coverage_95_homoscedastic
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:91: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestSplitConformalCoverage::test_coverage_90_homoscedastic
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:133: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_small_calibration_set
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:186: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_small_calibration_set
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:186: UserWarning: Calibration set size n=30 is adequate but below optimal. n>=50 recommended for stable quantile estimation.
+    conformal.calibrate(calib_preds, y_calib)
+
+tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_large_calibration_set
+  evidence/tooling/repo55/tests/monte_carlo/test_conformal_coverage.py:226: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+    conformal.calibrate(calib_preds, y_calib)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_conformal.py::TestSplitConformalPredictor::test_calibration_stores_quantile
+FAILED tests/test_conformal.py::TestSplitConformalPredictor::test_intervals_have_correct_width
+FAILED tests/test_conformal.py::TestSplitConformalPredictor::test_coverage_approximately_correct
+FAILED tests/test_conformal.py::TestAdaptiveConformalPredictor::test_initialization_stores_quantile
+FAILED tests/test_conformal.py::TestAdaptiveConformalPredictor::test_update_adjusts_quantile
+FAILED tests/test_conformal.py::TestAdaptiveConformalPredictor::test_quantile_increases_when_not_covered
+FAILED tests/test_conformal.py::TestAdaptiveConformalPredictor::test_predict_interval_creates_bounds
+FAILED tests/test_conformal.py::TestAdaptiveConformalPredictor::test_quantile_history_grows
+FAILED tests/test_conformal.py::TestCoverageGuarantees::test_split_conformal_finite_sample_validity
+FAILED tests/test_conformal.py::TestCoverageGuarantees::test_coverage_not_grossly_overconservative
+FAILED tests/test_conformal.py::TestWalkForwardConformal::test_coverage_on_holdout_only
+FAILED tests/test_conformal.py::TestWalkForwardConformal::test_metadata_returned
+FAILED tests/test_conformal.py::TestWalkForwardConformal::test_coverage_within_reasonable_bounds
+FAILED tests/test_conformal.py::TestConformalIntegration::test_conformal_with_model_predictions
+FAILED tests/test_conformal.py::TestConformalIntegration::test_bootstrap_vs_conformal_comparison
+FAILED tests/test_conformal.py::TestConformalIntegration::test_adaptive_tracks_distribution_shift
+FAILED tests/test_conformal.py::TestCoverageDiagnostics::test_basic_diagnostics
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_calibration
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_predict_interval_single
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_update_changes_quantile
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_solve_optimal_sequence
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_predict_intervals_batch
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_coverage_maintained
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_bellman_equation_solved
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_quantile_grid_built
+FAILED tests/test_conformal.py::TestBellmanConformalPredictor::test_reproducibility
+FAILED tests/test_conformal.py::TestBellmanVsAdaptiveComparison::test_both_maintain_coverage
+FAILED tests/test_conformal.py::TestBellmanVsAdaptiveComparison::test_bellman_tighter_intervals_possible
+FAILED tests/monte_carlo/test_conformal_coverage.py::TestSplitConformalCoverage::test_coverage_95_homoscedastic
+FAILED tests/monte_carlo/test_conformal_coverage.py::TestSplitConformalCoverage::test_coverage_90_homoscedastic
+FAILED tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_small_calibration_set
+FAILED tests/monte_carlo/test_conformal_coverage.py::TestCalibrationSizeEffects::test_large_calibration_set
+32 failed, 46 passed, 22 warnings in 2.95s

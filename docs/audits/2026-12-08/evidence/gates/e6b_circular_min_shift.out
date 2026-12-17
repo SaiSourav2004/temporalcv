@@ -1,0 +1,8 @@
+circular shift of y, B = 100, exact level 5/101 = 0.0495, reps = 1000
+  null_wn phi=0.00 min_shift=15: HALT 0.082+-0.009 | mean p 0.510 | P(p<=0.10) 0.137 | P(p>=0.90) 0.135
+  null_wn phi=0.00 min_shift= 1: HALT 0.060+-0.008 | mean p 0.510 | P(p<=0.10) 0.114 | P(p>=0.90) 0.118
+  null_wn phi=0.95 min_shift=15: HALT 0.079+-0.009 | mean p 0.537 | P(p<=0.10) 0.112 | P(p>=0.90) 0.189
+  null_wn phi=0.95 min_shift= 1: HALT 0.045+-0.007 | mean p 0.540 | P(p<=0.10) 0.086 | P(p>=0.90) 0.146
+  null_ar phi=0.95 min_shift=15: HALT 0.075+-0.008 | mean p 0.516 | P(p<=0.10) 0.123 | P(p>=0.90) 0.144
+  null_ar phi=0.95 min_shift= 1: HALT 0.047+-0.007 | mean p 0.516 | P(p<=0.10) 0.098 | P(p>=0.90) 0.117
+done

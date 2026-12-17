@@ -1,0 +1,16 @@
+np1235 conformal: 78 passed, 22 warnings in 2.14s
+np1235 full:      1 failed, 2621 passed, 25 skipped, 145 warnings, 46 errors in 51.12s
+np1244 conformal: 78 passed, 22 warnings in 2.23s
+np1244 full:      1 failed, 2621 passed, 25 skipped, 145 warnings, 46 errors in 51.52s
+np1240 conformal: 78 passed, 22 warnings in 2.23s
+np1240 full:      9 failed, 2613 passed, 25 skipped, 145 warnings, 46 errors in 52.71s
+np1230 conformal: 78 passed, 22 warnings in 2.20s
+np1230 full:      1 failed, 2621 passed, 25 skipped, 145 warnings, 46 errors in 52.82s
+np1224 conformal: 78 passed, 22 warnings in 2.32s
+np1224 full:      1 failed, 2621 passed, 25 skipped, 145 warnings, 46 errors in 53.82s
+np1216 conformal: 32 failed, 46 passed, 22 warnings in 2.95s
+np1216 full:      57 failed, 2565 passed, 25 skipped, 134 warnings, 46 errors in 53.10s
+np1220 conformal: 78 passed, 22 warnings in 2.34s
+np1220 full:      1 failed, 2621 passed, 25 skipped, 145 warnings, 46 errors in 54.09s
+np1212 conformal: 32 failed, 46 passed, 22 warnings in 2.95s
+np1212 full:      57 failed, 2565 passed, 25 skipped, 134 warnings, 46 errors in 53.90s

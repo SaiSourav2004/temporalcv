@@ -1,0 +1,10 @@
+statsforecast in this interpreter: 2.1.1
+=== (1) CI command, statsforecast installed: exit code 0 ===
+  summary: 200 passed, 1 skipped, 23 warnings in 4.77s
+=== (2) CI command, statsforecast made unimportable: exit code 1 ===
+  summary: 5 failed, 195 passed, 1 skipped, 22 warnings in 3.26s
+  FAILED src/temporalcv/compare/adapters/__init__.py::temporalcv.compare.adapters
+  FAILED src/temporalcv/compare/adapters/multi_series.py::temporalcv.compare.adapters.multi_series.MultiSeriesAdapter
+  FAILED src/temporalcv/compare/adapters/statsforecast_adapter.py::temporalcv.compare.adapters.statsforecast_adapter
+  FAILED src/temporalcv/compare/adapters/statsforecast_adapter.py::temporalcv.compare.adapters.statsforecast_adapter.StatsforecastAdapter
+  FAILED src/temporalcv/compare/runner.py::temporalcv.compare.runner

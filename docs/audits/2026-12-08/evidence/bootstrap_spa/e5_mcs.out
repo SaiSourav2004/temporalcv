@@ -1,0 +1,35 @@
+summary of the 42 mean losses:
+count    42.000
+mean      1.500
+std       0.150
+min       0.921
+25%       1.439
+50%       1.514
+75%       1.568
+max       1.769
+benchmark    1.1081
+better       0.9207
+
+MCS method=R, size=0.10: included ['better']
+  41 excluded; MCS p-values of the 6 last-eliminated/retained:
+            Pvalue
+Model name        
+poor35      0.0004
+poor01      0.0004
+poor09      0.0004
+poor15      0.0004
+benchmark   0.0081
+better      1.0000
+
+MCS method=max, size=0.10: included ['benchmark', 'better', 'poor01', 'poor02', 'poor03', 'poor04', 'poor05', 'poor06', 'poor07', 'poor08', 'poor09', 'poor10', 'poor11', 'poor12', 'poor13', 'poor14', 'poor15', 'poor16', 'poor17', 'poor18', 'poor19', 'poor20', 'poor21', 'poor22', 'poor23', 'poor24', 'poor25', 'poor26', 'poor27', 'poor28', 'poor29', 'poor30', 'poor31', 'poor32', 'poor33', 'poor34', 'poor35', 'poor36', 'poor37', 'poor38', 'poor39', 'poor40']
+  0 excluded; MCS p-values of the 6 last-eliminated/retained:
+            Pvalue
+Model name        
+poor01      0.9931
+poor23      0.9931
+poor13      0.9931
+poor15      0.9931
+benchmark   0.9931
+better      1.0000
+
+StepM size=0.05: superior models ['better']

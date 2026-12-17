@@ -1,3 +1,6 @@
+# Audit folders are frozen records: their scripts and outputs must stay byte-identical.
+exclude: ^docs/audits/
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.5.0

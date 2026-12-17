@@ -1,0 +1,6 @@
+=== G11: load_fred_rates with a mocked fredapi ===
+  1 series, weekly     values.shape=(301,)  metadata.n_series=1  total_observations=301  train_end_idx=240
+                       train.shape=(240,)  test.shape=(61,)  ds.n_obs=301
+  2 series, weekly     raises ValueError: train_end_idx (240) leaves only -238 test observations, but need at least 2 for horizon-step forecasting
+  60 series, monthly   values.shape=(40, 60)  metadata.n_series=60  total_observations=40  train_end_idx=32
+                       train.shape=(40, 32)  test.shape=(40, 28)  ds.n_obs=60

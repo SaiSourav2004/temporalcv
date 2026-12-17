@@ -1,0 +1,8 @@
+Part A: Codex's case
+  is_regime_change=[0, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+  periods_since_change=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+Part B: independent (N(0,1), n=60, seed 20261208, detector output, recent_window=4)
+  changepoints detected=[]
+  rows flagged is_regime_change=1: [1, 2, 3, 4]
+Part C: classify_direction_regime([nan, 0.1, -0.1, 0.0], threshold=0.05)
+  ['DOWN', 'UP', 'DOWN', 'FLAT']

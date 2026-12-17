@@ -1,0 +1,4 @@
+Ljung-Box lag 10: temporalcv details={'n_samples': 200, 'significance': 0.05, 'tests': {'ljung_box': {'statistic': 21.762921801048233, 'p_value': 0.01635898498554056, 'max_lag': 10, 'significant': True}, 'jarque_bera': {'statistic': 2.1494728069069153, 'p_value': 0.3413877320688953, 'skewness': -0.20992284091739763, 'kurtosis': 0.2857732322550621, 'significant': np.False_}, 'mean_zero': {'statistic': -0.5637049115222547, 'p_value': 0.573589653878344, 'mean': -0.03897399161308916, 'std': 0.9777730580740197, 'significant': np.False_}}, 'failing_tests': ['ljung_box']}
+                  statsmodels stat=21.7629218010 p=0.0163589850
+AIC max_lag=10: temporalcv lag=2  statsmodels ar_select_order lags=[1, 2]
+BIC max_lag=10: temporalcv lag=2  statsmodels ar_select_order lags=[1, 2]

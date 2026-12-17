@@ -1,0 +1,37 @@
+=== G8: non-finite inputs (array inputs: one element replaced, index 10) ===
+  gate_theoretical_bounds: finite baseline -> HALT
+      model_mae            nan: PASS | +inf: PASS | -inf: HALT
+      y_train              nan: PASS | +inf: PASS | -inf: PASS
+  gate_suspicious_improvement: finite baseline -> HALT
+      model_metric         nan: PASS | +inf: PASS | -inf: HALT
+      baseline_metric      nan: PASS | +inf: HALT | -inf: SKIP
+  gate_residual_diagnostics (residual mean 0.5): finite baseline -> HALT
+      residuals            nan: raises ValueError: residuals contains NaN values. Clean data before processing. | +inf: PASS | -inf: PASS
+  gate_temporal_boundary: finite baseline -> HALT
+      train_end_idx        nan: PASS | +inf: HALT | -inf: PASS
+      test_start_idx       nan: PASS | +inf: PASS | -inf: HALT
+      horizon              nan: PASS | +inf: HALT | -inf: PASS
+  gate_signal_verification (Ridge): finite baseline -> HALT
+      X                    nan: raises ValueError: X contains NaN values. Clean data before processing. Use np. | +inf: raises ValueError: Input X contains infinity or a value too large for dtype('fl | -inf: raises ValueError: Input X contains infinity or a value too large for dtype('fl
+      y                    nan: raises ValueError: y contains NaN values. Clean data before processing. Use np. | +inf: raises ValueError: Input y contains infinity or a value too large for dtype('fl | -inf: raises ValueError: Input y contains infinity or a value too large for dtype('fl
+  gate_signal_verification (HistGradientBoosting): finite baseline -> HALT
+      X                    nan: raises ValueError: X contains NaN values. Clean data before processing. Use np. | +inf: HALT | -inf: HALT
+      y                    nan: raises ValueError: y contains NaN values. Clean data before processing. Use np. | +inf: raises ValueError: Input y contains infinity or a value too large for dtype('fl | -inf: raises ValueError: Input y contains infinity or a value too large for dtype('fl
+  gate_synthetic_ar1 (Ridge; cannot be made to HALT from outside): finite baseline -> PASS
+      phi                  nan: raises ValueError: phi must be in (-1, 1) for stationarity. Got phi=nan. Values | +inf: raises ValueError: phi must be in (-1, 1) for stationarity. Got phi=inf. Values | -inf: raises ValueError: phi must be in (-1, 1) for stationarity. Got phi=-inf. Value
+      sigma                nan: raises ValueError: Input X contains NaN. | +inf: raises ValueError: Input X contains NaN. | -inf: raises ValueError: scale < 0
+      tolerance            nan: PASS | +inf: PASS | -inf: PASS
+  guardrails.check_suspicious_improvement: finite baseline -> passed=False
+      model_metric         nan: passed=True | +inf: passed=True | -inf: passed=False
+      baseline_metric      nan: passed=True | +inf: passed=True | -inf: passed=True
+  validators.check_against_ar1_bounds: finite baseline -> HALT
+      model_mse            nan: PASS | +inf: PASS | -inf: HALT
+      phi                  nan: PASS | +inf: SKIP | -inf: SKIP
+      sigma_sq             nan: PASS | +inf: HALT | -inf: SKIP
+
+=== G9: check_against_ar1_bounds on an oracle ===
+  exact oracle: model_mse = bound = 1.0, phi=0.0: status=WARN, ratio=1.000
+  exact oracle: model_mse = bound = 1.0, phi=0.5: status=WARN, ratio=1.000
+  exact oracle: model_mse = bound = 1.0, phi=0.9: status=WARN, ratio=1.000
+  MC oracle (phi=0.9, n_test=200, 2000 reps), bound from true phi, sigma^2: PASS 0.029 +/- 0.004, WARN 0.970 +/- 0.004, HALT 0.001 +/- 0.000
+  MC oracle (phi=0.9, n_test=200, 2000 reps), bound from estimated phi, sigma^2: PASS 0.058 +/- 0.005, WARN 0.943 +/- 0.005, HALT 0.000 +/- 0.000

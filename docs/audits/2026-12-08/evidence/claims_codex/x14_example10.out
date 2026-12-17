@@ -1,0 +1,18 @@
+example stdout | Temporal Boundary: HALT - Gap 0 < required 24 for h=24
+example stdout | Overall Gate Status: HALT
+example stdout | Note: Model shows predictive signal (expected for valid features)
+(a) scaler.n_samples_seen_=16608.0, len(X_train)=16608
+    fold 1: train rows 0..15743, validation rows 15768..15935
+    fold 2: train rows 0..15911, validation rows 15936..16103
+    fold 3: train rows 0..16079, validation rows 16104..16271
+    fold 4: train rows 0..16247, validation rows 16272..16439
+    fold 5: train rows 0..16415, validation rows 16440..16607
+    Ridge CV MAE, global scaler (as in example)=7.0013
+    Ridge CV MAE, scaler fitted per fold      =7.0012
+(b) verified for every row: target = load(issue + 24 h); baseline = load(issue - 168 h)
+    so baseline time = target time - 192 h (same hour, 8 days earlier)
+    test MAE, shift(168) baseline (example)=9.3923
+    test MAE, target - 168 h (shift(144))  =8.6742
+(c) example: 'MASE' = test MAE / test MAE of baseline; baseline test MAE=9.3923
+    Ridge: test MAE=6.6973 example ratio=0.713 MASE(m=24)=0.738 MASE(m=168)=0.747
+    GradientBoosting: test MAE=6.3854 example ratio=0.680 MASE(m=24)=0.704 MASE(m=168)=0.712

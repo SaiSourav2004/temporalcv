@@ -1,0 +1,6 @@
+statsmodels 0.15.0 | arch 9.0.0
+statsmodels.tsa.stattools.diebold_mariano_test: present at statsmodels/tsa/stattools/_stattools.py:2756
+statsmodels.stats.diagnostic.pesaran_timmermann: present at statsmodels/stats/diagnostic.py:368
+'../../etc/x'            -> '.._.._etc_x'            POSIX parent '.' | Windows parent '.'
+'..\\..\\Windows\\x'     -> '..\\..\\windows\\x'     POSIX parent '.' | Windows parent '..\\..\\windows'
+'a b/c'                  -> 'a_b_c'                  POSIX parent '.' | Windows parent '.'

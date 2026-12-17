@@ -1,0 +1,6 @@
+id,h,loss,alternative
+ds1,1,squared,two-sided
+ds2,2,squared,two-sided
+ds3,4,squared,two-sided
+ds4,8,squared,less
+ds5,4,absolute,greater

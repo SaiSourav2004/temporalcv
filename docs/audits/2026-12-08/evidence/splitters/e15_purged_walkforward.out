@@ -1,0 +1,24 @@
+temporalcv 2.3.0
+configurations: 30240; raised ValueError: 20610; yielded folds: 9630
+configurations that emitted any warning during split(): 0
+[fold count == n_splits] tested=9630 violations=0
+[get_n_splits() == folds yielded] tested=9630 violations=0
+[auto test size equal across folds] tested=1923 violations=0
+[separation == purge_gap + extra_gap] tested=9630 violations=0
+[train is one contiguous run (embargo/purge remove nothing)] tested=9630 violations=0
+[no empty/out-of-range/overlap/order fault] tested=9630 violations=0
+[test folds disjoint] tested=9630 violations=0
+[expanding: start == 0 in every fold] tested=3774 violations=0
+[test size == test_size] tested=7707 violations=0
+[fixed: train length == train_size] tested=5856 violations=0
+[fixed: start strictly increases] tested=5856 violations=0
+test_size=None configs (embargo_pct=0) that raised: 1879; of these, an explicit test_size >= 1 would have fitted: 467
+    example: n=500 {'n_splits': 10, 'train_size': 80, 'test_size': None, 'purge_gap': 10, 'embargo_pct': 0.0, 'extra_gap': 10}: auto raises; test_size=1 fits
+n=100 PurgedWalkForward(5, train_size=40, test_size=10, purge_gap=3, extra_gap=2):
+    (train_start, train_end, train_len, test_start, test_end): [(5, 44, 40, 50, 59), (15, 54, 40, 60, 69), (25, 64, 40, 70, 79), (35, 74, 40, 80, 89), (45, 84, 40, 90, 99)]
+n=100 {'n_splits': 10, 'train_size': 50, 'test_size': 10}: ValueError: PurgedWalkForward fold 0: fixed train_size=50 does not fit — only 0 samples of history precede the train/test gap for n_samples=100 (n_splits=10, test_size=10, purge_gap=0, extra_gap=0). Use train_size=None for an expanding window, reduce train_size/n_splits/test_size/gaps, or provide more samples.
+n=100 {'n_splits': 5, 'train_size': 50, 'purge_gap': 5, 'embargo_pct': 0.0}: ValueError: PurgedWalkForward fold 0: fixed train_size=50 does not fit — only 45 samples of history precede the train/test gap for n_samples=100 (n_splits=5, test_size=10, purge_gap=5, extra_gap=0). Use train_size=None for an expanding window, reduce train_size/n_splits/test_size/gaps, or provide more samples.
+n=100 {'n_splits': 5, 'train_size': 50, 'test_size': 9, 'purge_gap': 5, 'embargo_pct': 0.0}: yielded 5
+n=0 PurgedWalkForward(n_splits=3): ValueError: PurgedWalkForward cannot auto-size test windows: n_samples=0 leaves available=0 samples after reserving the train window and extra_gap (n_splits=3, train_size=None, min_train=0, extra_gap=0). Reduce train_size (if set) or extra_gap, increase n_splits (expanding window reserves n_samples / (n_splits + 1) for training), or provide more samples.
+n=1 PurgedWalkForward(n_splits=3): ValueError: PurgedWalkForward fold 0 has an empty train window [0, -2) for n_samples=1 (n_splits=3, train_size=None, test_size=1, purge_gap=0, extra_gap=0). Reduce n_splits/test_size/gaps or provide more samples.
+n=2 PurgedWalkForward(n_splits=3): ValueError: PurgedWalkForward fold 0 has an empty train window [0, -1) for n_samples=2 (n_splits=3, train_size=None, test_size=1, purge_gap=0, extra_gap=0). Reduce n_splits/test_size/gaps or provide more samples.
