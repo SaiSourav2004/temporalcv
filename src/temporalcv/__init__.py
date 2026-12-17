@@ -4,7 +4,7 @@ temporalcv: Temporal cross-validation with leakage protection for time-series ML
 This package provides rigorous validation tools for time-series forecasting,
 including:
 
-- Validation gates for detecting data leakage
+- Validation gates for implausible results, short gaps and models without signal
 - Walk-forward cross-validation with gap enforcement
 - Statistical tests (Diebold-Mariano, Pesaran-Timmermann)
 - High-persistence series handling (MC-SS, move thresholds)
@@ -17,7 +17,7 @@ Example
 >>> import numpy as np
 >>> from sklearn.linear_model import Ridge
 >>> from temporalcv import run_gates
->>> from temporalcv.gates import gate_signal_verification
+>>> from temporalcv.gates import gate_signal_verification, gate_suspicious_improvement
 >>>
 >>> # A model with genuine predictive power (synthetic, fixed seed)
 >>> rng = np.random.default_rng(0)
@@ -26,13 +26,13 @@ Example
 >>>
 >>> # Signal verification: does the model have predictive power?
 >>> result = gate_signal_verification(model=Ridge(), X=X, y=y, random_state=42)
->>> result.status.name  # HALT means signal found (legitimate OR leakage)
+>>> result.status.name  # HALT: the model has signal, honest or leaked
 'HALT'
 >>>
->>> # Aggregate multiple gates into a single report
->>> report = run_gates([result])
+>>> # The report to stop on: is the gain over the baseline plausible?
+>>> report = run_gates([gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0)])
 >>> report.status
-'HALT'
+'PASS'
 
 >>> # Move-conditional metrics for high-persistence series
 >>> from temporalcv import compute_move_threshold, compute_move_conditional_metrics

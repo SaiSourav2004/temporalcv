@@ -26,9 +26,10 @@ WARN if: 0.10 < improvement <= 0.20
 PASS if: improvement <= 0.10
 ```
 
-### 1.2 Shuffled Target Gate [T1/T3]
+### 1.2 Signal Verification Gate (Shuffled Target) [T1/T3]
 
-The shuffled target gate supports two statistical methods:
+The gate asks whether the model has signal. It returns HALT (signal, expected of a model that works)
+or PASS (no detectable signal), never WARN or SKIP, and supports two statistical methods:
 
 #### Method: `"permutation"` (default, recommended) [T1]
 
@@ -46,6 +47,8 @@ The shuffled target gate supports two statistical methods:
 p-value = (1 + count(shuffled_mae <= model_mae)) / (1 + n_shuffles)
 HALT if: p-value < alpha
 ```
+
+The smallest p-value is 1 / (1 + n_shuffles), so a HALT at α=0.05 needs n_shuffles ≥ 20. With fewer, the gate warns.
 
 #### Method: `"effect_size"` (fast, heuristic) [T3]
 

@@ -1,29 +1,23 @@
 #!/usr/bin/env python3
 """
-Example 01: Detecting Data Leakage with the Shuffled Target Test
-================================================================
+Example 01: What the Shuffled Target Test Can and Cannot Tell You
+=================================================================
 
-This example demonstrates temporalcv's most powerful validation gate:
-the shuffled target test. We show how it catches subtle leakage bugs
-that would otherwise inflate apparent model performance.
+This example plants one leak and runs two checks on it. The shuffled target
+test HALTs on the honest features and on the leaky ones alike, because both
+carry signal. The comparison with persistence separates them.
 
-Real-World Case Study: Interest Rate Forecasting
--------------------------------------------------
-We forecast 10-Year Treasury rates using lagged features. A common bug
-is computing rolling statistics (like 13-week volatility) on the FULL
-series before train/test split, leaking future information into features.
-
-The shuffled target test catches this: if your model beats a baseline
-trained on randomized targets, the features carry predictive structure the
-labels should not have supplied — a signal to investigate. A HALT means
-"legitimate temporal pattern or leakage?" (see the README); it is not, by
-itself, a leakage diagnosis.
+Case Study: Interest Rate Forecasting
+-------------------------------------
+We forecast 10-Year Treasury rates using lagged features. A common bug is a
+centred rolling mean, which averages values from after the forecast is made.
 
 Key Insight
 -----------
-A properly constructed model should NOT significantly outperform a model
-trained on shuffled (randomized) targets. If it does, your features are
-encoding temporal position or future information.
+A model that works beats a shuffled target, so a HALT from
+``gate_signal_verification`` is expected: it asks where the signal comes from.
+On a persistent series, an improvement over persistence that is too large is
+the symptom of a leak, and ``gate_suspicious_improvement`` checks for it.
 
 Usage
 -----
@@ -48,6 +42,7 @@ import warnings
 import numpy as np
 from sklearn.linear_model import Ridge
 
+from temporalcv import WalkForwardCV
 from temporalcv.gates import (
     gate_signal_verification,
     gate_suspicious_improvement,
@@ -186,193 +181,82 @@ def create_leaky_features(rates: np.ndarray, n_lags: int = 5) -> tuple[np.ndarra
 
 
 # =============================================================================
-# Demonstration: Shuffled Target Test Catches Leakage
+# Demonstration: Two Feature Sets, Two Checks
 # =============================================================================
 
 
+def walk_forward_mae(X: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """Out-of-sample MAE of the model and of persistence, on the same rows."""
+    model_errors: list[float] = []
+    persistence_errors: list[float] = []
+    for train, test in WalkForwardCV(n_splits=5, horizon=1, test_size=40).split(X):
+        predicted = Ridge(alpha=1.0).fit(X[train], y[train]).predict(X[test])
+        model_errors.extend(np.abs(y[test] - predicted))
+        persistence_errors.extend(np.abs(y[test] - X[test, 0]))  # first lag: y[t-1]
+    return float(np.mean(model_errors)), float(np.mean(persistence_errors))
+
+
 def demonstrate_leakage_detection():
-    """
-    Demonstrate how the shuffled target test catches data leakage.
-
-    We compare two scenarios:
-    1. Clean features (no leakage) — shuffled test should PASS
-    2. Leaky features (future info) — shuffled test should HALT
-    """
+    """Run the signal gate and the improvement gate on honest and leaky features."""
     print("=" * 70)
-    print("TEMPORALCV: Detecting Data Leakage with Shuffled Target Test")
+    print("TEMPORALCV: What the Shuffled Target Test Can and Cannot Tell You")
     print("=" * 70)
 
-    # Load data
     rates, source = load_treasury_data()
     print(f"\nData source: {source}")
     print(f"Observations: {len(rates)}")
-    print(f"Mean rate: {np.mean(rates):.2f}%")
-    print(f"Std dev: {np.std(rates):.2f}%")
     print(f"ACF(1): {np.corrcoef(rates[1:], rates[:-1])[0, 1]:.3f} (high persistence)")
 
-    # =========================================================================
-    # Scenario 1: Clean Features (Baseline Comparison)
-    # =========================================================================
+    feature_sets = {
+        "honest": create_clean_features(rates),  # y[t-1] ... y[t-5]
+        "leaky": create_leaky_features(rates),  # the same, plus a centred mean
+    }
+
     print("\n" + "=" * 70)
-    print("SCENARIO 1: Clean Features (only lagged values)")
+    print("CHECK 1: Does the model have signal? (shuffled target)")
     print("=" * 70)
+    for name, (X, y) in feature_sets.items():
+        result = gate_signal_verification(Ridge(alpha=1.0), X, y, random_state=42)
+        print(f"{name:>7}: {result}")
+    print("\nBoth HALT: both models have signal. This check cannot tell them apart.")
 
-    X_clean, y_clean = create_clean_features(rates)
-    print(f"Feature shape: {X_clean.shape}")
-    print("Features: y_{t-1}, y_{t-2}, ..., y_{t-5}")
-
-    # Use Ridge regression (less prone to overfitting)
-    model_clean = Ridge(alpha=1.0)
-
-    # Run shuffled target test (permutation mode - default)
-    # For high-persistence data, models WILL beat shuffled significantly
-    # because lag features genuinely predict the target
-    # Note: With permutation mode, metric_value is the p-value
-    result_clean = gate_signal_verification(
-        model=model_clean,
-        X=X_clean,
-        y=y_clean,
-        n_shuffles=100,  # Need >=100 for statistical power in permutation mode
-        random_state=42,
-    )
-
-    pvalue_clean = result_clean.metric_value  # p-value in permutation mode
-    improvement_clean = result_clean.details.get("improvement_ratio", 0.0)
-    print(f"\nShuffled Target Test Result: {result_clean}")
-    print(f"  - MAE (real target): {result_clean.details['mae_real']:.4f}")
-    print(f"  - MAE (shuffled avg): {result_clean.details['mae_shuffled_avg']:.4f}")
-    print(f"  - P-value: {pvalue_clean:.4f}")
-    print(f"  - Improvement ratio: {improvement_clean:.1%}")
-
-    # =========================================================================
-    # Scenario 2: Leaky Features (Should show MUCH higher improvement)
-    # =========================================================================
     print("\n" + "=" * 70)
-    print("SCENARIO 2: Leaky Features (includes future info)")
+    print("CHECK 2: Is the result too good to be true? (against persistence)")
     print("=" * 70)
+    reports = {}
+    for name, (X, y) in feature_sets.items():
+        model_mae, persistence_mae = walk_forward_mae(X, y)
+        result = gate_suspicious_improvement(model_mae, persistence_mae)
+        reports[name] = run_gates([result])
+        print(f"{name:>7}: {result}")
+        print(f"         model MAE {model_mae:.4f}, persistence MAE {persistence_mae:.4f}")
+    print("\nOnly the leaky features HALT: no honest model gains this much here.")
 
-    X_leaky, y_leaky = create_leaky_features(rates)
-    print(f"Feature shape: {X_leaky.shape}")
-    print("BUG: 'Smoothed' feature uses centered window (includes y_t, y_{t+1}, y_{t+2})")
-
-    # Use same model for fair comparison
-    model_leaky = Ridge(alpha=1.0)
-
-    result_leaky = gate_signal_verification(
-        model=model_leaky,
-        X=X_leaky,
-        y=y_leaky,
-        n_shuffles=100,  # Need >=100 for statistical power in permutation mode
-        random_state=42,
-    )
-
-    pvalue_leaky = result_leaky.metric_value  # p-value in permutation mode
-    improvement_leaky = result_leaky.details.get("improvement_ratio", 0.0)
-    print(f"\nShuffled Target Test Result: {result_leaky}")
-    print(f"  - MAE (real target): {result_leaky.details['mae_real']:.4f}")
-    print(f"  - MAE (shuffled avg): {result_leaky.details['mae_shuffled_avg']:.4f}")
-    print(f"  - P-value: {pvalue_leaky:.4f}")
-    print(f"  - Improvement ratio: {improvement_leaky:.1%}")
-
-    # =========================================================================
-    # Compare the two scenarios
-    # =========================================================================
-    print("\n" + "=" * 70)
-    print("COMPARISON: Clean vs Leaky Features")
-    print("=" * 70)
-    print(f"\n  Clean features improvement:  {improvement_clean:.1%}")
-    print(f"  Leaky features improvement:  {improvement_leaky:.1%}")
-    print(f"  Difference (leaky - clean):  {(improvement_leaky - improvement_clean):.1%}")
-
-    if improvement_leaky > improvement_clean + 0.05:
-        print("\n  LEAKAGE DETECTED!")
-        print("  The leaky features show significantly higher improvement,")
-        print("  indicating they contain information about the target's position.")
-    else:
-        print("\n  Note: Both scenarios show similar improvement patterns.")
-
-    # =========================================================================
-    # Practical Gate Usage
-    # =========================================================================
-    print("\n" + "=" * 70)
-    print("PRACTICAL GATE USAGE")
-    print("=" * 70)
-
-    # For production use, set a threshold based on domain knowledge
-    # Typical guideline: if improvement over shuffled > 95%, suspect leakage
-    print("\nRunning gates with production thresholds...")
-
-    # Compute baseline for suspicious improvement gate
-    # Use train-test split for OUT-OF-SAMPLE evaluation
-    split_idx = int(len(y_clean) * 0.8)
-    X_train, X_test = X_clean[:split_idx], X_clean[split_idx:]
-    y_train, y_test = y_clean[:split_idx], y_clean[split_idx:]
-
-    # Persistence baseline on TEST data
-    persistence_preds = X_test[:, 0]  # First lag is y[t-1]
-    persistence_mae = np.mean(np.abs(y_test - persistence_preds))
-
-    # Model predictions on TEST data (out-of-sample)
-    model_clean.fit(X_train, y_train)
-    model_preds = model_clean.predict(X_test)
-    model_mae = np.mean(np.abs(y_test - model_preds))
-
-    # Run multiple gates with production thresholds
-    # In permutation mode (default), gate HALTs if p-value < alpha (0.05)
-    result_shuffled = gate_signal_verification(
-        model=Ridge(alpha=1.0),
-        X=X_leaky,  # Test the LEAKY features
-        y=y_leaky,
-        n_shuffles=100,  # Need >=100 for statistical power in permutation mode
-        random_state=42,
-    )
-
-    gates = [
-        result_shuffled,
-        gate_suspicious_improvement(
-            model_metric=model_mae,
-            baseline_metric=persistence_mae,
-            threshold=0.20,
-            warn_threshold=0.10,
-        ),
-    ]
-
-    report = run_gates(gates)
-    print(report.summary())
-
-    # =========================================================================
-    # Key Takeaways
-    # =========================================================================
     print("\n" + "=" * 70)
     print("KEY TAKEAWAYS")
     print("=" * 70)
     print(
         """
-1. The SHUFFLED TARGET TEST is a leakage DETECTOR, not a diagnosis.
-   - If your model beats randomized targets, investigate: legitimate
-     temporal pattern or leakage? (README: HALT = signal detected).
-   - This catches rolling stats computed on full series, lookahead bias, etc.
+1. A HALT from the shuffled target test means that the model has signal.
+   - It is expected of a model that works, and is not a verdict of leakage.
+   - A PASS is the result to worry about: the model learned nothing.
 
-2. Common leakage sources in time-series:
-   - Rolling statistics computed before train/test split
-   - Normalization (mean/std) computed on full dataset
-   - Feature selection using future data
-   - Information from the test period in feature engineering
+2. Compare with persistence, y[t-1], on the same walk-forward test rows.
+   - More than 20% better on a persistent series needs an explanation.
+   - A small leak can stay under the limit, so a PASS does not show that the
+     features are clean.
 
-3. Run the shuffled test BEFORE trusting impressive results.
-   - 40%+ improvement over persistence? Probably leakage.
-   - Run shuffled test, then investigate if it HALTs.
-
-4. temporalcv gates follow HALT > WARN > PASS priority:
-   - HALT: Stop and investigate (critical failure)
-   - WARN: Proceed with caution (verify externally)
-   - PASS: Validation passed
+3. Common sources of leakage in time series:
+   - Centred rolling windows, and rolling windows that include the target
+   - Normalization or thresholds computed on the full dataset
+   - Feature selection that used the test period
 """
     )
 
-    return report
+    return reports
 
 
 if __name__ == "__main__":
-    report = demonstrate_leakage_detection()
-    print(f"\nFinal status: {report.status}")
+    reports = demonstrate_leakage_detection()
+    for name, report in reports.items():
+        print(f"Report on the {name} features: {report.status}")

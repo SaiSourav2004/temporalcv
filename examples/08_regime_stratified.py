@@ -271,7 +271,9 @@ A subtle bug: if regimes are computed on the FULL dataset (train + test),
 the test set knows about future volatility patterns. This is a form of
 data leakage that inflates performance.
 
-temporalcv's run_gates_stratified() checks for this and other issues.
+No gate detects this. Pass regimes whose thresholds come from the training data.
+regimes="auto", used below, classifies the test period itself: use it to look at a
+result, not to select a model.
 """
 )
 
@@ -314,8 +316,10 @@ if stratified_report.status == "HALT":
             print(f"      - {gate.name}: {gate.status} — {gate.message}")
 elif stratified_report.status == "WARN":
     print("\n⚠️  WARN detected. Review per-regime results for potential issues.")
+elif stratified_report.status == "PASS":
+    print("\n✅ PASS: No gate found a problem in any regime it judged.")
 else:
-    print("\n✅ PASS: Model passes validation across all regimes.")
+    print("\nSKIP: No gate judged anything.")
 
 # =============================================================================
 # PART 6: Compare Models Across Regimes

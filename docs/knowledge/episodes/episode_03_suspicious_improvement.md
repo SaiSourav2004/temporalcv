@@ -95,10 +95,10 @@ The threshold can trigger false positives in legitimate cases:
    - Solution: Use seasonal persistence as baseline
 
 2. **Regime changes**: Model captures regime shifts
-   - Solution: Verify with `gate_signal_verification()` first
+   - Solution: Check the improvement in each regime (`run_gates_stratified()`)
 
 3. **External features**: Genuinely informative external data
-   - Solution: If shuffled target passes, improvement may be real
+   - Solution: Confirm that each value was published before the forecast was made
 
 ---
 
@@ -111,11 +111,11 @@ Model shows 25% improvement over persistence
 [gate_suspicious_improvement] → HALT
     |
     v
-Run gate_signal_verification()
+Leave each feature out in turn
     |
-    ├── HALT → Feature encodes target position → BUG
+    ├── One feature carries the gain → Was it known at forecast time? No → BUG
     |
-    └── PASS → Continue investigation
+    └── No single culprit → Continue investigation
               |
               v
          Run gate_synthetic_ar1()

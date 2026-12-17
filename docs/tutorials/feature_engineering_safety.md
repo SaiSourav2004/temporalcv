@@ -209,28 +209,13 @@ df['RSI'] = talib.RSI(df['close'].shift(1), timeperiod=14)  # shift for safety
 
 ## Validation: How to Detect Leakage
 
-### Method 1: Shuffled Target Test
+### Method 1: Leave One Feature Out
 
-The gold standard. If your model beats a shuffled target, you have leakage.
+If one feature carries an implausible improvement over persistence, ask whether you could have
+computed it when the forecast was made. The
+[leakage detection tutorial](leakage_detection.md#finding-the-leaky-feature) shows the code.
 
-```python
-from temporalcv import gate_signal_verification
-
-result = gate_signal_verification(
-    model=your_model,
-    X=X_train,
-    y=y_train,
-    n_shuffles=5,
-    random_state=42
-)
-
-if result.status == "HALT":
-    print("LEAKAGE DETECTED!")
-    print(f"Real MAE: {result.real_mae:.4f}")
-    print(f"Shuffled MAE: {result.shuffled_mae:.4f}")
-    # Model performs nearly as well on shuffled target
-    # → Features encode target position, not predictive signal
-```
+`gate_signal_verification` does not find leaks: it HALTs on honest lags and on leaked values alike.
 
 ### Method 2: Too-Good-to-Be-True Check
 
@@ -248,7 +233,7 @@ if acf1 > 0.9:
 mase = compute_mase(predictions, actuals, y_train)
 if mase < 0.8 and acf1 > 0.9:
     print("WARNING: Suspiciously good performance")
-    print("Run gate_signal_verification() before proceeding")
+    print("Leave each feature out in turn before proceeding")
 ```
 
 ### Method 3: Horizon Consistency Check
@@ -298,8 +283,7 @@ Before using any feature, verify:
 1. **The One Rule**: Features at `t` use only data from `≤ t-gap`
 2. **Shift before rolling**: The most common pandas mistake
 3. **Training-only statistics**: Percentiles, normalization, encoding
-4. **Validate with shuffled target**: The definitive leakage test
-5. **Suspicious improvement = investigate**: >20% over persistence = verify
+4. **Suspicious improvement = investigate**: >20% over persistence = verify
 
 **When in doubt, ask**: "Could I compute this feature in real-time production, knowing only the past?"
 

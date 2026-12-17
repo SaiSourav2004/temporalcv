@@ -34,12 +34,11 @@ The minimal example to get started with temporalcv. Demonstrates:
 ### 01: Leakage Detection
 **File**: [`examples/01_leakage_detection.py`](../../examples/01_leakage_detection.py)
 
-The shuffled target test: the definitive leakage detector. Demonstrates:
-- How lookahead bias corrupts model evaluation
-- The shuffled target test catches what manual inspection misses
-- Before/after comparison showing the fix
+What the shuffled target test can and cannot tell you. Demonstrates:
+- The test HALTs on honest lags and on a leaked feature alike
+- The comparison with persistence separates the two
 
-**Key insight**: If your model beats a permuted target, your features encode target position.
+**Key insight**: A HALT from the signal gate means that the model has signal, not that it leaks.
 
 ---
 
@@ -236,7 +235,7 @@ df['ma_20'] = df['price'].rolling(20).mean()
 df['ma_20'] = df['price'].shift(1).rolling(20).mean()
 ```
 
-**Gate that catches it**: `gate_signal_verification()` returns HALT.
+**How to catch it**: compare with persistence (`gate_suspicious_improvement()`), and leave the rolling feature out. `gate_signal_verification()` HALTs on honest features too.
 
 ---
 
@@ -253,7 +252,7 @@ high_vol = df['volatility'] > df['volatility'].quantile(0.8)
 high_vol = df['volatility'] > df['volatility'].expanding().quantile(0.8).shift(1)
 ```
 
-**Gate that catches it**: Regime validation gates.
+**Gate that catches it**: None. Compute thresholds on the training data only.
 
 ---
 
@@ -284,7 +283,7 @@ cw_result = cw_test(errors_ar1, errors_ar1_x, nested=True)
 cv = WalkForwardCV(n_splits=5)  # test[0] is train[-1]+1
 
 # CORRECT - gap enforces separation
-cv = WalkForwardCV(n_splits=5, horizon=5)  # test[0] is train[-1]+5
+cv = WalkForwardCV(n_splits=5, horizon=5)  # test[0] is train[-1]+6: five rows are left out
 ```
 
 **Gate that catches it**: `gate_temporal_boundary()` validates gap.
@@ -298,7 +297,7 @@ cv = WalkForwardCV(n_splits=5, horizon=5)  # test[0] is train[-1]+5
 
 ```python
 # WRONG - random splits on time series
-cv = KFold(n_splits=5, shuffle=True)  # 47.8% fake improvement!
+cv = KFold(n_splits=5, shuffle=True)  # walk-forward MAE is 47.8% higher
 
 # CORRECT - temporal order preserved
 cv = WalkForwardCV(n_splits=5)

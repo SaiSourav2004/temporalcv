@@ -1,8 +1,8 @@
 """
 Validation tests for shuffled target gate.
 
-The shuffled target test is the definitive external validation method for
-detecting data leakage. It works by comparing model performance on:
+The shuffled target test asks whether a model has signal. It works by comparing
+model performance on:
 1. Real (ordered) data
 2. Shuffled (randomized) target
 

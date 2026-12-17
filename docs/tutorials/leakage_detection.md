@@ -1,272 +1,237 @@
 # Tutorial: Leakage Detection with Validation Gates
 
-Data leakage is the #1 cause of inflated ML results. This tutorial shows how to catch it before it corrupts your work.
+Data leakage makes a model look better than it will ever be in use. This tutorial plants one leak,
+and shows which checks find it and which cannot.
 
 ---
 
 ## The Problem
 
-Time-series leakage is insidious:
+Three common leaks in time-series work:
+
+- **Features that see the future.** A centred rolling mean at time `t` averages values after `t`.
+- **Thresholds and scalers fitted on the full series.** The training folds then know the test period.
+- **No gap for a forecast several steps ahead.** The last training targets are not yet known when
+  the first test forecast is made.
+
+The blocks on this page share one dataset. Run them in order.
 
 ```python
-# WRONG: Lag features from full series
-X = np.column_stack([np.roll(y, i) for i in range(1, 6)])  # Leaks future!
+import numpy as np
+from sklearn.linear_model import Ridge
 
-# WRONG: Thresholds from full data
-threshold = np.percentile(np.abs(y), 70)  # Future info in classification!
+# A persistent series. The task: forecast y[t] at the end of period t-1
+rng = np.random.default_rng(0)
+series = np.zeros(400)
+for t in range(1, 400):
+    series[t] = 0.95 * series[t - 1] + rng.standard_normal()
+y = series[2:]
+persistence = series[1:-1]  # y[t-1], the naive forecast
 
-# WRONG: No gap between train and test
-train, test = y[:100], y[100:]  # y[99] leaks into test via features!
+# Honest features: two lags, known when the forecast is made
+X_lags = np.column_stack([series[1:-1], series[:-2]])
+
+# The same, plus a centred moving average: it averages y[t-2] ... y[t+2]
+centred = np.convolve(series, np.ones(5) / 5, mode="same")[2:]
+X_leaky = np.column_stack([X_lags, centred])
 ```
-
-**If your model shows >20% improvement over persistence baseline, be suspicious.**
 
 ---
 
-## Gate 1: Shuffled Target Test (Definitive)
-
-The shuffled target test is the **definitive** leakage detector:
+## Gate 1: Signal Verification (Shuffled Target)
 
 ```python
 from temporalcv.gates import gate_signal_verification
-from sklearn.linear_model import Ridge
 
-model = Ridge()
+signal_lags = gate_signal_verification(Ridge(), X_lags, y, random_state=0)
+signal_leaky = gate_signal_verification(Ridge(), X_leaky, y, random_state=0)
+print("lags: ", signal_lags)
+print("leaky:", signal_leaky)
+```
 
-result = gate_signal_verification(
-    model=model,
-    X=X,
-    y=y,
-    n_shuffles=5,      # Average over 5 shuffles
-    threshold=0.05,    # Max 5% improvement allowed
-    random_state=42
-)
-
-print(result)
+```text
+lags:  [HALT] signal_verification: Permutation test: p=0.0099 < α=0.05 (model has signal)
+leaky: [HALT] signal_verification: Permutation test: p=0.0099 < α=0.05 (model has signal)
 ```
 
 ### How It Works
 
-1. Fit model on real `(X, y)`, compute MAE
-2. Shuffle `y` randomly (destroys temporal relationship)
-3. Fit model on `(X, y_shuffled)`, compute MAE
-4. If real MAE < shuffled MAE * (1 - threshold), something is wrong
+1. Compute the model's walk-forward MAE on the real target.
+2. Shuffle the target in blocks, which breaks its link to the features, and compute the MAE again.
+   Repeat 100 times.
+3. The p-value is the share of shuffled runs that do as well as the real one. HALT if it is below
+   `alpha`.
 
-**If your model beats a shuffled target, features contain temporal information that shouldn't exist.**
+### What It Tells You
 
-### Interpreting Results
+| Status | Meaning | Next |
+|--------|---------|------|
+| `HALT` | The model has signal. Expected of a model that works | Find out where the signal comes from: Gates 2 to 4 |
+| `PASS` | No detectable signal | Check the features and the horizon |
 
-| Status | Meaning | Action |
-|--------|---------|--------|
-| `PASS` | Model doesn't beat shuffled baseline | Safe to proceed |
-| `HALT` | Model significantly beats shuffled | **Investigate immediately** |
+The gate HALTs on the honest lags and on the leak alike, so **a HALT is not evidence of leakage**,
+and a pipeline that stops on it stops every model that works.
 
-```python
-if result.status.name == "HALT":
-    print(f"LEAKAGE DETECTED!")
-    print(f"Real MAE: {result.details['mae_real']:.4f}")
-    print(f"Shuffled MAE: {result.details['mae_shuffled_avg']:.4f}")
-    print(f"Improvement: {result.details['improvement_ratio']:.1%}")
-```
+Keep at least 20 shuffles at `alpha=0.05` (the default is 100). The smallest p-value is
+`1 / (n_shuffles + 1)`, so with fewer the gate can never HALT; it warns when that is so.
 
 ---
 
-## Gate 2: Synthetic AR(1) Bounds
+## Gate 2: Suspicious Improvement
 
-Verify your model on data with known theoretical properties:
-
-```python
-from temporalcv.gates import gate_synthetic_ar1
-
-result = gate_synthetic_ar1(
-    model=model,
-    phi=0.95,          # AR(1) coefficient
-    sigma=1.0,         # Innovation std
-    n_samples=500,
-    n_lags=5,          # Number of lag features
-    tolerance=1.5,     # Allow 50% above theoretical MAE
-    random_state=42
-)
-
-print(result)
-```
-
-### How It Works
-
-For AR(1) with coefficient φ, the theoretical optimal 1-step MAE is:
-
-```
-MAE_optimal = σ * sqrt(2/π) ≈ 0.798 * σ
-```
-
-If your model achieves MAE significantly below this, something is wrong.
-
-### When to Use
-
-- Model development sanity check
-- Validating new feature engineering
-- Regression testing after code changes
-
----
-
-## Gate 3: Suspicious Improvement
-
-Automatically flag too-good results:
+This is the check that separates the two feature sets. On a persistent series the naive forecast is
+hard to beat, so a large improvement over it needs an explanation.
 
 ```python
+from temporalcv import WalkForwardCV
 from temporalcv.gates import gate_suspicious_improvement
 
-# After computing metrics
-model_mae = 0.05
-baseline_mae = 0.10  # 50% improvement - suspicious!
 
-result = gate_suspicious_improvement(
-    model_metric=model_mae,
-    baseline_metric=baseline_mae,
-    threshold=0.20,      # >20% improvement = HALT
-    warn_threshold=0.10, # >10% improvement = WARN
-    metric_name="MAE"
-)
+def walk_forward_mae(X):
+    """Out-of-sample MAE of the model and of persistence, on the same rows."""
+    model_errors, naive_errors = [], []
+    for train, test in WalkForwardCV(n_splits=5, horizon=1, test_size=40).split(X):
+        predicted = Ridge().fit(X[train], y[train]).predict(X[test])
+        model_errors.extend(np.abs(y[test] - predicted))
+        naive_errors.extend(np.abs(y[test] - persistence[test]))
+    return np.mean(model_errors), np.mean(naive_errors)
 
-print(result)
+
+improvement_lags = gate_suspicious_improvement(*walk_forward_mae(X_lags))
+improvement_leaky = gate_suspicious_improvement(*walk_forward_mae(X_leaky))
+print("lags: ", improvement_lags)
+print("leaky:", improvement_leaky)
 ```
+
+```text
+lags:  [PASS] suspicious_improvement: Improvement 1.5% is reasonable
+leaky: [HALT] suspicious_improvement: Model 38.1% better than baseline (max: 20%)
+```
+
+The baseline must be the real persistence forecast, `y[t-1]`. A baseline of zeros makes almost any
+model look suspicious on a series of levels.
 
 ### Why 20%?
 
-From empirical studies on financial time series:
-- 5-10% improvement: Plausible with good features
-- 10-20%: Unusual, warrants investigation
-- >20%: Almost certainly a bug or leakage
+The limits (`threshold=0.20` for HALT, `warn_threshold=0.10` for WARN) are rules of thumb, not
+statistics. A leak that improves the model by less passes, so a PASS does not show that the features
+are clean. Set the limits for your domain.
 
 ---
 
-## Gate 4: Temporal Boundary
+## Gate 3: Temporal Boundary
 
-Verify proper separation between train and test:
+Verify the separation between train and test:
 
 ```python
 from temporalcv.gates import gate_temporal_boundary
 
-result = gate_temporal_boundary(
-    train_end_idx=99,
-    test_start_idx=100,
-    horizon=2,
-    gap=0  # Current gap between train and test
-)
-
-if result.status.name == "HALT":
-    print(f"Gap too small! Need {result.details['required_gap']}, have {gap}")
+boundary = gate_temporal_boundary(train_end_idx=99, test_start_idx=100, horizon=2)
+print(boundary)
 ```
 
-### Gap Calculation
+```text
+[HALT] temporal_boundary: Gap 0 < required 2 for h=2
+```
 
-For h-step forecasting, the last training observation must be at least `h` steps before the first test observation:
+### The Rule
+
+The gap is the number of rows left out between the two sets. It must be at least the horizon, plus
+any `extra_gap` you ask for:
 
 ```
-train_end_idx + gap >= test_start_idx - horizon + 1
+test_start_idx - train_end_idx - 1 >= horizon + extra_gap
 ```
+
+`WalkForwardCV(horizon=h)` applies this rule for you.
+
+---
+
+## Gate 4: Synthetic AR(1) Bounds
+
+Run the model on generated data whose best possible error is known:
+
+```python
+from temporalcv.gates import gate_synthetic_ar1
+
+synthetic = gate_synthetic_ar1(Ridge(), phi=0.95, random_state=42)
+print(synthetic)
+```
+
+```text
+[PASS] synthetic_ar1: Model MAE ratio 1.02 is within bounds
+```
+
+For an AR(1) series with Gaussian innovations no 1-step forecast has an expected MAE below `σ * sqrt(2/π) ≈ 0.798 * σ`. A
+model far below that bound sees the future. The gate builds its own features, so it tests the model
+and its fitting code, **not your features**.
 
 ---
 
 ## Combining Gates
 
-Run multiple gates and aggregate results:
+Put in the report the gates whose HALT means that something is wrong. Read the signal gate by itself.
 
 ```python
 from temporalcv import run_gates
-from temporalcv.gates import (
-    gate_signal_verification,
-    gate_suspicious_improvement,
-    gate_temporal_boundary,
-)
 
-# Collect gate results
-gates = [
-    gate_signal_verification(model, X, y, random_state=42),
-    gate_suspicious_improvement(model_mae, baseline_mae),
-    gate_temporal_boundary(train_end, test_start, horizon=2),
-]
-
-# Aggregate
-report = run_gates(gates)
-
-print(report.summary())
-
-# Check overall status
-if report.status == "HALT":
-    print("\n❌ VALIDATION FAILED")
-    for failure in report.failures:
-        print(f"  - {failure.name}: {failure.message}")
-elif report.status == "WARN":
-    print("\n⚠️ WARNINGS PRESENT")
-    for warning in report.warnings:
-        print(f"  - {warning.name}: {warning.message}")
-else:
-    print("\n✓ All gates passed")
+report = run_gates([improvement_leaky, boundary, synthetic])
+print(report.status)
+for failure in report.failures:
+    print(f"- {failure.name}: {failure.message}")
 ```
+
+```text
+HALT
+- suspicious_improvement: Model 38.1% better than baseline (max: 20%)
+- temporal_boundary: Gap 0 < required 2 for h=2
+```
+
+| Report status | When |
+|---------------|------|
+| `HALT` | Any gate HALTed |
+| `WARN` | None HALTed, and at least one WARNed |
+| `PASS` | None of those, and at least one PASSed |
+| `SKIP` | Every gate was skipped, or the report is empty: nothing was checked |
 
 ---
 
-## Real-World Example: Detecting Lag Leakage
+## Finding the Leaky Feature
+
+When the improvement is suspicious, take the features out one at a time, and ask of each one:
+**could I have computed this value when the forecast was made?**
 
 ```python
-import numpy as np
-from sklearn.linear_model import Ridge
-from temporalcv.gates import gate_signal_verification
-
-# Generate high-persistence series
-np.random.seed(42)
-n = 300
-y = np.zeros(n)
-for t in range(1, n):
-    y[t] = 0.98 * y[t-1] + np.random.randn() * 0.05
-
-# WRONG: Create lag features from full series (LEAKAGE!)
-X_leaky = np.column_stack([np.roll(y, i) for i in range(1, 4)])[3:]
-y_leaky = y[3:]
-
-# Test for leakage
-model = Ridge(alpha=1.0)
-result = gate_signal_verification(model, X_leaky, y_leaky, random_state=42)
-
-print(f"Status: {result.status.name}")
-print(f"Real MAE: {result.details['mae_real']:.4f}")
-print(f"Shuffled MAE: {result.details['mae_shuffled_avg']:.4f}")
-# Status: HALT (leakage detected!)
+names = ["y[t-1]", "y[t-2]", "centred mean"]
+for i, name in enumerate(names):
+    model_mae, naive_mae = walk_forward_mae(np.delete(X_leaky, i, axis=1))
+    print(f"without {name}: {1 - model_mae / naive_mae:+.0%} against persistence")
 ```
 
-### The Fix
-
-Compute lag features within each CV split:
-
-```python
-from temporalcv import WalkForwardCV
-
-cv = WalkForwardCV(n_splits=5, window_type="sliding", window_size=100, horizon=2, extra_gap=0)
-
-for train_idx, test_idx in cv.split(y):
-    # Create features ONLY from training portion
-    y_train = y[train_idx]
-
-    # Now use these features...
+```text
+without y[t-1]: +37% against persistence
+without y[t-2]: +34% against persistence
+without centred mean: +2% against persistence
 ```
+
+The improvement disappears only when the centred mean goes.
 
 ---
 
 ## Best Practices
 
-1. **Always run shuffled target test** before trusting results
-2. **Set threshold to 20%** for suspicious improvement (lower for financial data)
-3. **Use AR(1) synthetic test** during development
-4. **Enforce gap >= horizon** in all CV splits
-5. **Compute thresholds from training data only**
+1. **Compare with persistence** on the same test rows before trusting any result.
+2. **Let the horizon set the gap**: `WalkForwardCV(horizon=h)`.
+3. **Shift before rolling**, and never centre a window.
+4. **Fit thresholds and scalers on the training data only.**
+5. **Read a PASS as "this check found nothing"**, not as proof that there is no leak.
 
 ---
 
 ## API Reference
 
 - [`gate_signal_verification`](../api/gates.md#gate_signal_verification)
-- [`gate_synthetic_ar1`](../api/gates.md#gate_synthetic_ar1)
 - [`gate_suspicious_improvement`](../api/gates.md#gate_suspicious_improvement)
 - [`gate_temporal_boundary`](../api/gates.md#gate_temporal_boundary)
+- [`gate_synthetic_ar1`](../api/gates.md#gate_synthetic_ar1)
 - [`run_gates`](../api/gates.md#run_gates)

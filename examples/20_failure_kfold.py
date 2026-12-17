@@ -22,13 +22,13 @@ the single most common validation mistake. It causes massive data leakage:
 This example demonstrates:
 1. How KFold leaks future information
 2. How WalkForwardCV prevents this
-3. How gate_signal_verification() detects the leakage
+3. What gate_signal_verification() can and cannot say about it
 
 Key Concepts
 ------------
 - KFold leakage: Training on future, testing on past
 - WalkForwardCV: Always train on past, test on future
-- gate_signal_verification: Detects if model exploits temporal position
+- gate_signal_verification: Tests whether the model has signal
 """
 
 from __future__ import annotations
@@ -245,31 +245,27 @@ print("-" * 50)
 degradation = (-wfcv_scores.mean() - (-kfold_scores.mean())) / (-kfold_scores.mean()) * 100
 print("\n⚠️  Reality check:")
 print(
-    f"   KFold MAE is {abs(degradation):.1f}% {'better' if degradation > 0 else 'worse'} than WalkForwardCV"
+    f"   WalkForwardCV MAE is {abs(degradation):.1f}% "
+    f"{'higher' if degradation > 0 else 'lower'} than KFold MAE"
 )
 print("   This 'improvement' is FAKE — it's due to leakage, not model quality.")
 
 # =============================================================================
-# PART 6: Detecting the Bug with gate_signal_verification
+# PART 6: What gate_signal_verification Says
 # =============================================================================
 
 print("\n" + "=" * 70)
-print("PART 6: DETECTING THE BUG WITH gate_signal_verification")
+print("PART 6: WHAT gate_signal_verification SAYS")
 print("=" * 70)
 
 print(
     """
-gate_signal_verification() can detect if a model exploits temporal position.
-It works by shuffling the target and checking if the model still performs well:
-
-- If model depends on temporal structure → performance degrades on shuffled data
-- If model exploits leaky features → performance stays good (HALT!)
+gate_signal_verification() asks whether the model has signal: does it predict better
+than it does on shuffled targets? It runs its own walk-forward splits, so it never
+sees that you used KFold. A HALT here is expected, and does not show the bug.
+The comparison in Part 5 does.
 """
 )
-
-# Train model on full data (simulating what KFold does)
-model_full = RandomForestRegressor(n_estimators=50, max_depth=5, random_state=42)
-model_full.fit(X, y)
 
 print("\n🔍 Running gate_signal_verification()...")
 
@@ -285,12 +281,10 @@ print(f"   Status: {gate_result.status}")
 print(f"   Message: {gate_result.message}")
 
 if str(gate_result.status) == "GateStatus.HALT":
-    print("\n🛑 HALT DETECTED!")
-    print("   The model has statistically significant signal on the data.")
-    print("   With proper temporal features, this is expected.")
-    print("   The concern is when KFold inflates this signal artificially.")
+    print("\nHALT: the model has statistically significant signal.")
+    print("   With honest lag features this is expected.")
 elif str(gate_result.status) == "GateStatus.PASS":
-    print("\n✅ PASS: Model's signal is within expected bounds.")
+    print("\nPASS: no detectable signal. Check the features.")
 
 # =============================================================================
 # PART 7: Why This Matters in Practice
@@ -349,12 +343,12 @@ print(
 3. CHECK YOUR CV SPLITS
    - Print the date ranges for each fold
    - Verify train dates < test dates
-   - If they overlap or reverse, you have leakage
+   - If they overlap or reverse, the split leaks
 
 4. VALIDATE WITH GATES
-   - gate_signal_verification() detects temporal dependence
-   - run_gates() provides comprehensive validation
-   - Don't deploy until gates PASS
+   - gate_suspicious_improvement() compares with a naive forecast
+   - gate_temporal_boundary() checks the gap
+   - No gate sees which splitter you used; a PASS is not clearance to deploy
 
 5. BE SUSPICIOUS OF "GREAT" RESULTS
    - If your time series model looks too good, it probably is

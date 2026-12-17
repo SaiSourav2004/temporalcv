@@ -18,7 +18,7 @@ ML practitioners who understand standard ML (KFold, train_test_split, MAE/RMSE) 
 | 1 | `00_time_series_fundamentals.ipynb` | 30 min | Why time-series differs from regular ML, ACF intuition |
 | 2 | `01_why_temporal_cv.ipynb` | 45 min | Why KFold fails, WalkForwardCV, three types of leakage |
 | 3 | `02_gap_enforcement.ipynb` | 30 min | Multi-step forecasting, gap >= horizon rule |
-| 4 | `05_shuffled_target_gate.ipynb` | 45 min | Definitive leakage detection |
+| 4 | `05_shuffled_target_gate.ipynb` | 45 min | What a shuffled-target test can and cannot tell you |
 | 5 | `08_validation_workflow.ipynb` | 45 min | Complete HALT/WARN/PASS pipeline |
 | 6 | `10_high_persistence_metrics.ipynb` | 45 min | MASE, MC-SS, move-conditional metrics |
 
@@ -30,7 +30,7 @@ ML practitioners who understand standard ML (KFold, train_test_split, MAE/RMSE) 
 | Step | Notebook | Time | What You'll Learn |
 |------|----------|------|-------------------|
 | 1 | `01_why_temporal_cv.ipynb` | 45 min | WalkForwardCV, three leakage types |
-| 2 | `05_shuffled_target_gate.ipynb` | 45 min | Definitive leakage detection |
+| 2 | `05_shuffled_target_gate.ipynb` | 45 min | What a shuffled-target test can and cannot tell you |
 | 3 | `08_validation_workflow.ipynb` | 45 min | Complete HALT/WARN/PASS pipeline |
 | 4 | `10_high_persistence_metrics.ipynb` | 45 min | Move-conditional metrics |
 
@@ -72,7 +72,7 @@ ML practitioners who understand standard ML (KFold, train_test_split, MAE/RMSE) 
 
 | Notebook | Key Concept | Prerequisites |
 |----------|-------------|---------------|
-| `05_shuffled_target_gate.ipynb` | Definitive leakage detection | 01, 04 |
+| `05_shuffled_target_gate.ipynb` | Signal is not leakage: the shuffled target and persistence | 01, 04 |
 | `06_feature_engineering_pitfalls.ipynb` | Safe lag features, rolling stats | 01, 05 |
 | `07_threshold_leakage.ipynb` | Regime/percentile computation | 01, 05, 06 |
 | `08_validation_workflow.ipynb` | HALT/WARN/PASS pipeline, run_gates | 01-07 |
@@ -93,7 +93,7 @@ ML practitioners who understand standard ML (KFold, train_test_split, MAE/RMSE) 
 After completing these notebooks, you'll be able to:
 
 1. **Validate correctly**: Use walk-forward CV instead of KFold for time series
-2. **Detect leakage**: Run shuffled target tests to catch subtle bugs
+2. **Look for leakage**: Compare with persistence, and question a gain that is too large
 3. **Enforce gaps**: Configure proper gaps for multi-step forecasting
 4. **Evaluate properly**: Use MASE and move-conditional metrics on persistent data
 5. **Quantify uncertainty**: Build prediction intervals with coverage guarantees

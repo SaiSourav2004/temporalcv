@@ -129,9 +129,9 @@ Standard notation used throughout temporalcv documentation and code.
 
 | Symbol | Python Value | Meaning | Action |
 |--------|--------------|---------|--------|
-| HALT | `GateStatus.HALT` | Critical failure | Stop and investigate |
+| HALT | `GateStatus.HALT` | Needs an explanation | Investigate. From the signal gate: the model has signal |
 | WARN | `GateStatus.WARN` | Caution | Continue with verification |
-| PASS | `GateStatus.PASS` | Validation passed | Proceed |
+| PASS | `GateStatus.PASS` | The check found nothing | Go on to the next check |
 | SKIP | `GateStatus.SKIP` | Insufficient data | Cannot validate |
 
 ---

@@ -120,29 +120,32 @@ Even with proper CV, subtle leakages can occur:
 2. **Target leakage**: Using future information in feature calculations
 3. **Regime leakage**: Defining market regimes using future data
 
-temporalcv provides **validation gates** that catch these issues:
+temporalcv provides **validation gates** that check the symptoms:
 
 ```python
-from temporalcv.gates import run_gates
+from temporalcv import run_gates
+from temporalcv.gates import gate_suspicious_improvement, gate_temporal_boundary
 
-# Automatic leakage detection
-result = run_gates(X_train, y_train, X_test, y_test)
+# Both errors on the same walk-forward test rows
+report = run_gates([
+    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_temporal_boundary(train[-1], test[0], horizon=1),
+])
 
-if result.status == "HALT":
-    print(f"LEAKAGE DETECTED: {result.reason}")
-    # Fix the pipeline before proceeding
-elif result.status == "WARN":
-    print(f"Potential issue: {result.reason}")
+if report.status == "HALT":
+    raise ValueError(report.summary())
 ```
 
 ### Gate Types
 
-| Gate | What It Catches | When It Fires |
-|------|-----------------|---------------|
-| `temporal_boundary` | Train/test time overlap | `max(train_time) >= min(test_time)` |
-| `shuffled_target` | Random target patterns | `r²(y, shuffle(y)) > 0.1` |
-| `regime_leakage` | Future regime info in features | Regime-conditioned r² too high |
-| `feature_correlation` | Features that "know" test data | Suspicious train/test correlations |
+| Gate | What It Asks | When It HALTs |
+|------|--------------|---------------|
+| `gate_temporal_boundary` | Is the gap long enough for the horizon? | Gap shorter than `horizon + extra_gap` |
+| `gate_suspicious_improvement` | Is the result too good to be true? | More than 20% better than persistence |
+| `gate_synthetic_ar1` | Does the model beat a bound that no model can beat? | Far below the best possible error on generated data |
+| `gate_signal_verification` | Does the model have signal? | Whenever it does: expected of a model that works |
+
+No gate shows that a pipeline is free of leakage.
 
 ## Quick Comparison: Standard ML vs Time Series
 
@@ -167,7 +170,7 @@ df['rolling_mean'] = df['price'].rolling(5).mean()
 df['rolling_mean'] = df['price'].shift(1).rolling(5).mean()
 ```
 
-temporalcv's `gate_signal_verification` detects when features contain future information.
+`gate_suspicious_improvement` flags the result when the leak is large enough to beat persistence by more than 20%.
 
 ### Mistake 2: Normalizing on Full Dataset
 
@@ -196,7 +199,7 @@ df['high_volatility'] = df['returns'] > threshold
 df['high_volatility'] = df['returns'] > df['returns'].expanding().quantile(0.90).shift(1)
 ```
 
-temporalcv's `gate_regime_leakage` catches regime-based features computed incorrectly.
+No gate reads how a threshold was computed: compute it inside each training fold.
 
 ## Next Steps
 

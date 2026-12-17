@@ -51,6 +51,7 @@ References
 from __future__ import annotations
 
 import logging
+import warnings
 from collections.abc import Generator, Sized
 from copy import deepcopy
 from dataclasses import dataclass
@@ -611,7 +612,8 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
     Parameters
     ----------
     n_splits : int, default=5
-        Number of CV folds.
+        Number of CV folds. When the data hold fewer, ``split`` yields those that fit
+        and warns.
     horizon : int, optional
         Forecast horizon (h-step ahead). When provided, validates that
         gap >= horizon to prevent target leakage for multi-step forecasting.
@@ -622,7 +624,8 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
         - "sliding": Fixed-size training window that slides forward
     window_size : int, optional
         Training window size. Required for sliding window.
-        For expanding window, this is the minimum initial training size.
+        For expanding window, this is the minimum initial training size; a fold
+        shorter than it is still yielded, with a warning.
         Default is None (auto-calculated for expanding).
     extra_gap : int, default=0
         Additional samples to exclude beyond horizon requirement.
@@ -857,6 +860,25 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
         n_samples = self._get_n_samples(X)
         splits = self._calculate_splits(n_samples)
 
+        if len(splits) < self.n_splits:
+            warnings.warn(
+                f"WalkForwardCV yields {len(splits)} of the {self.n_splits} folds requested: "
+                f"{n_samples} samples do not hold more. Reduce n_splits, test_size, window_size "
+                f"or the gap, or use get_n_splits(X) for the real count.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if self.window_type == "expanding" and self.window_size is not None:
+            shortest = len(splits[0][0])  # an expanding window is shortest in the first fold
+            if shortest < self.window_size:
+                warnings.warn(
+                    f"WalkForwardCV's first fold trains on {shortest} samples, fewer than the "
+                    f"minimum window_size={self.window_size}. This version does not enforce the "
+                    f"minimum. Reduce n_splits, test_size or the gap.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
         yield from splits
 
     def get_n_splits(
@@ -1002,9 +1024,14 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
     test_size : int, optional
         Test-fold size. ``None`` ⇒ ``n_samples // (n_splits + 1)``.
     expanding : bool, default=True
-        Expanding (``True``) vs sliding (``False``) training window.
+        Expanding (``True``) training window. ``False`` is meant to slide but does not
+        in this version: the training start never moves and the window still grows
+        (issue #62), so it warns. For a fixed-size window use
+        ``WalkForwardCV(window_type="sliding", window_size=...)``.
     min_train_size : int, optional
         Minimum training-set size. ``None`` ⇒ ``n_samples // (n_splits + 1)``.
+        An early fold can be shorter; ``split`` warns when it is shorter than a size
+        given here.
 
     Examples
     --------
@@ -1035,6 +1062,15 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
             raise ValueError(f"gap must be >= 0, got {gap}")
         if purge_length < 0:
             raise ValueError(f"purge_length must be >= 0, got {purge_length}")
+        if not expanding:
+            warnings.warn(
+                "TimeSeriesCrossValidator(expanding=False) does not slide in this version: the "
+                "training start never moves and the window grows from fold to fold. Use "
+                'WalkForwardCV(window_type="sliding", window_size=...) for a fixed-size window. '
+                "See https://github.com/brandon-behring/temporalcv/issues/62",
+                UserWarning,
+                stacklevel=2,
+            )
 
         self.n_splits = n_splits
         self.gap = gap
@@ -1095,7 +1131,21 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
             )
 
         for fold_idx in range(self.n_splits):
-            yield self._get_fold_indices(n_samples, fold_idx, test_size, min_train_size)
+            train_idx, test_idx = self._get_fold_indices(
+                n_samples, fold_idx, test_size, min_train_size
+            )
+            # Fold 0 trains on the fewest rows, in both window modes
+            if fold_idx == 0 and self.min_train_size is not None:
+                if len(train_idx) < self.min_train_size:
+                    warnings.warn(
+                        f"TimeSeriesCrossValidator's first fold trains on {len(train_idx)} "
+                        f"samples, fewer than min_train_size={self.min_train_size}. This version "
+                        f"does not enforce the minimum. Reduce n_splits, test_size, gap or "
+                        f"purge_length. See https://github.com/brandon-behring/temporalcv/issues/62",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+            yield train_idx, test_idx
 
     def _get_fold_indices(
         self,
@@ -2147,8 +2197,6 @@ class NestedWalkForwardCV:
         verbose: int = 0,
     ) -> None:
         """Initialize NestedWalkForwardCV."""
-        import warnings
-
         # Validate search type
         if param_grid is None and param_distributions is None:
             raise ValueError("Either param_grid or param_distributions must be provided")
@@ -2281,8 +2329,6 @@ class NestedWalkForwardCV:
 
         Returns (best_params, cv_details).
         """
-        import warnings
-
         inner_cv = WalkForwardCV(
             n_splits=self.n_inner_splits,
             horizon=self.horizon,
@@ -2365,7 +2411,6 @@ class NestedWalkForwardCV:
         self
             Fitted estimator with results populated.
         """
-        import warnings
         from collections import Counter
 
         X_arr = np.asarray(X)

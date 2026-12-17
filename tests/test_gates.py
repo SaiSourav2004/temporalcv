@@ -176,9 +176,9 @@ class TestValidationReport:
     """Tests for ValidationReport aggregation."""
 
     def test_empty_report(self) -> None:
-        """Empty report should have PASS status."""
+        """Empty report judged nothing: SKIP, not PASS."""
         report = ValidationReport()
-        assert report.status == "PASS"
+        assert report.status == "SKIP"
         assert report.failures == []
         assert report.warnings == []
 
@@ -229,7 +229,7 @@ class TestValidationReport:
         assert report.status == "HALT"
 
     def test_skip_ignored(self) -> None:
-        """SKIP should not affect status."""
+        """SKIP does not change the status when another gate passed."""
         report = ValidationReport(
             gates=[
                 GateResult(name="g1", status=GateStatus.SKIP, message="skipped"),
@@ -702,9 +702,9 @@ class TestRunGates:
         assert report.status == "PASS"
 
     def test_empty_list(self) -> None:
-        """Empty list should produce PASS report."""
+        """Empty list judged nothing: SKIP, not PASS."""
         report = run_gates([])
-        assert report.status == "PASS"
+        assert report.status == "SKIP"
 
 
 # =============================================================================

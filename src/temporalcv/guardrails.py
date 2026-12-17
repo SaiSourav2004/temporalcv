@@ -53,6 +53,7 @@ import numpy as np
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import require_finite, require_not_nan
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -163,6 +164,9 @@ def check_suspicious_improvement(
     >>> result.passed
     False
     """
+    require_finite(model_metric=model_metric, baseline_metric=baseline_metric)
+    require_not_nan(threshold=threshold)
+
     if baseline_metric <= 0:
         return GuardrailResult(
             passed=True,
@@ -191,7 +195,7 @@ def check_suspicious_improvement(
             recommendations=[
                 "Verify feature engineering does not use future information",
                 "Check train/test split respects temporal order",
-                "Run gate_signal_verification() to check for signal/leakage",
+                "Leave features out one at a time to find the one that carries the gain",
             ],
         )
 
