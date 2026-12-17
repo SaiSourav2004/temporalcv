@@ -1,0 +1,4 @@
+Part A: Codex's case
+  [.01,.09] vs [0,1]: brier=0.4141 rel=0.2025 res=0.0000 unc=0.2500 rel-res+unc=0.4525 gap=+0.0384 exact-level sum=0.4141
+Part B: independent (n=500, Beta(2,2) forecasts, calibrated outcomes, seed 20261208)
+  calibrated: brier=0.1992 rel=0.0022 res=0.0532 unc=0.2500 rel-res+unc=0.1990 gap=-0.0002 exact-level sum=0.1992

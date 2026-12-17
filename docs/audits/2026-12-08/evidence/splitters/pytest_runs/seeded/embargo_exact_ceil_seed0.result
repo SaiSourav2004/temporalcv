@@ -1,0 +1,3 @@
+== correction embargo_exact_ceil: pytest exit code 1; passed 27; failed 2
+FAILED tests/property/test_financial_cv_invariants.py::TestEmbargoInvariants::test_cpcv_embargo_after_each_run
+FAILED tests/property/test_financial_cv_invariants.py::TestEmbargoInvariants::test_purged_kfold_embargo_after_each_run

@@ -1,0 +1,2 @@
+equal    G=5, 10000 reps: centred (:319) 0.0578+-0.0023, uncentred 0.0025+-0.0005, enumerated p=2/32 0.0621+-0.0024
+unequal  G=5, 10000 reps: centred (:319) 0.1087+-0.0031, uncentred 0.0053+-0.0007, enumerated p=2/32 0.1180+-0.0032

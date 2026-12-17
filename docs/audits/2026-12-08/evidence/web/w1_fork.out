@@ -1,0 +1,7 @@
+brandon-behring/temporalcv: stars=0 forks=1 watchers=0 created=2026-02-27T22:31:49Z
+
+fork PandaHUN777/temporalcv: owner type=User account created=2022-10-30T16:11:39Z public_repos=215; fork created=2026-12-04T15:03:47Z pushed=2026-12-04T15:05:16Z
+  branch fix/exact-cube-root-bandwidth @ 72c203e: ahead=1 behind=1
+    72c203e 2026-12-04T15:05:10Z fix: use exact cube roots for automatic bandwidth and block length (tree 6a34d17)
+      -> PR #60 merged 2026-12-08T16:50:20Z as e0d6106; identical tree: True
+  branch main @ 55b87d9: ahead=0 behind=1

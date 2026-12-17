@@ -1,0 +1,12 @@
+=== G18: modules loaded by a bare `import temporalcv` ===
+python 3.13.17 | temporalcv 2.3.0
+  statsmodels  in sys.modules: True   first imported from: temporalcv/bagging/strategies/residual_bootstrap.py:35
+  pandas       in sys.modules: True   first imported from: temporalcv/bagging/strategies/residual_bootstrap.py:35
+  patsy        in sys.modules: True   first imported from: temporalcv/lag_selection.py:37
+  dateutil     in sys.modules: True   first imported from: temporalcv/bagging/strategies/residual_bootstrap.py:35
+  tzdata       in sys.modules: False  first imported from: -
+  scipy        in sys.modules: True   first imported from: temporalcv/bagging/strategies/residual_bootstrap.py:35
+  sklearn      in sys.modules: True   first imported from: temporalcv/cv.py:60
+  matplotlib   in sys.modules: False  first imported from: -
+  numpy        in sys.modules: True   first imported from: temporalcv/bagging/base.py:38
+  with statsmodels blocked: ImportError raised at temporalcv/lag_selection.py:37: from statsmodels.tsa.ar_model import AutoReg

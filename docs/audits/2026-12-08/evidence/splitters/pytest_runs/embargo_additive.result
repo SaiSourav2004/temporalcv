@@ -1,0 +1,5 @@
+== correction embargo_additive: pytest exit code 1; passed 2738; failed 4
+FAILED tests/test_purged_base_class_parity.py::test_split_indices_bit_identical_across_realign[CombinatorialPurgedCV(n_splits=6, n_test_splits=2, purge_gap=3)-n120]
+FAILED tests/test_purged_base_class_parity.py::test_split_indices_bit_identical_across_realign[CombinatorialPurgedCV(n_splits=6, n_test_splits=2, purge_gap=3)-n257]
+FAILED tests/test_purged_base_class_parity.py::test_split_indices_bit_identical_across_realign[PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02)-n120]
+FAILED tests/test_purged_base_class_parity.py::test_split_indices_bit_identical_across_realign[PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02)-n257]

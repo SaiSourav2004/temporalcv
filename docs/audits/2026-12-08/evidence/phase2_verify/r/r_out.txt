@@ -1,0 +1,10 @@
+Generated dm_reference.csv with 6 test cases
+
+Preview:
+                 case   n h alternative statistic       pvalue seed
+DM          iid_equal 100 1   two.sided  1.484467 1.408621e-01   42
+DM1     model1_better 100 1   two.sided -6.805072 7.817040e-10   43
+DM2        h4_horizon 100 4   two.sided  1.142924 2.558264e-01   44
+DM3 one_sided_greater 100 1     greater -2.787496 9.968155e-01   45
+DM4      small_sample  30 1   two.sided -2.121253 4.257071e-02   46
+DM5        mae_power1 100 1   two.sided -2.812205 5.933434e-03   47

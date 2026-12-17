@@ -1,0 +1,105 @@
+
+== MAPIE 1.6.0 TimeSeriesRegressor: https://github.com/scikit-learn-contrib/MAPIE/blob/v1.6.0/mapie/regression/time_series_regression.py
+     60: valid_methods_ = ["enbpi", "aci"]
+    239: def adapt_conformal_inference(
+    329: new_alpha_t = alpha_t + gamma * (alpha_0 - is_not_bounded)
+    330: self.current_alpha[alpha_0] = np.clip(new_alpha_t, 0, 1)
+    404: f"Invalid method. Allowed values are {self.valid_methods_}."
+
+== conformalforecast 0.1.0 exports: https://github.com/Nixtla/conformalforecast/blob/v0.1.0/src/conformalforecast/__init__.py
+     26: from .methods import (
+     41: from .methods.base import ConformalForecaster, ConformalMethod
+     42: from .methods.transfer import SupportsTransfer
+     56: "ACIForecaster",
+     57: "AbsoluteResidual",
+     58: "AdaptiveConformalInference",
+     59: "AgACIForecaster",
+     60: "AggregatedAdaptiveConformalInference",
+     61: "CalibrationError",
+     62: "CalibrationResult",
+     63: "CallableAdapter",
+     64: "ConformalForecastError",
+     65: "ConformalForecaster",
+     66: "ConformalMethod",
+     67: "ConformalizedQuantileRegression",
+     68: "DensityRatio",
+     69: "DensityRatioEstimator",
+     70: "EWA",
+     71: "FixedOffsetForecaster",
+     72: "ForecasterAdapter",
+     73: "InsufficientCalibrationSamples",
+     74: "NexCPForecaster",
+     75: "NonexchangeableConformalPrediction",
+     76: "OnlineAggregator",
+     77: "PrecomputedWeights",
+     78: "PredictionResult",
+     79: "QRFQuantileRegressor",
+     80: "QuantileRegressor",
+     81: "QuantileScore",
+     82: "Report",
+     83: "SPCIForecaster",
+     84: "ScoreField",
+     85: "ScoreFunction",
+     86: "SequentialPredictiveConformalInference",
+     87: "SignedResidual",
+     88: "SplitConformal",
+     89: "SupportsBootstrap",
+     90: "SupportsCrossValidation",
+     91: "SupportsCrossValidationQuantiles",
+     92: "SupportsQuantiles",
+     93: "SupportsRefit",
+     94: "SupportsTransfer",
+     95: "UniformWeights",
+     96: "UnsupportedCapability",
+     97: "WeightFunction",
+     98: "WeightedSplit",
+     99: "WeightedSplitForecaster",
+
+== PUNCC 0.9.2 regression: https://github.com/deel-ai/puncc/blob/v0.9.2/deel/puncc/regression.py
+     52: class SplitCP(SplitConformalPredictor):
+    135: class LocallyAdaptiveCP(SplitConformalPredictor):
+    221: class LeverageWeightedCP(SplitConformalPredictor):
+    345: class CQR(SplitConformalPredictor):
+    437: class CVPlus:
+    575: class EnbPI:
+    905: class AdaptiveEnbPI(EnbPI):
+
+== skfolio 1.15.10 CPCV: https://github.com/skfolio/skfolio/blob/v1.15.10/src/skfolio/model_selection/_combinatorial.py
+     32: class BaseCombinatorialCV(ABC):
+     64: def get_path_ids(self) -> IntArray:
+     71: class CombinatorialPurgedCV(BaseCombinatorialCV):
+    196: purged_size: int = 0,
+    197: embargo_size: int = 0,
+    252: def n_test_paths(self) -> int:
+    283: def get_path_ids(self) -> IntArray:
+
+== arch 9.0.0 multiple comparison: https://github.com/bashtage/arch/blob/v9.0.0/arch/bootstrap/multiple_comparison.py
+    125: class _KernelVariance:
+    243: class MultipleComparison:
+    286: class MCS(MultipleComparison):
+    621: class StepM(MultipleComparison):
+    796: class SPA(MultipleComparison, metaclass=DocStringInheritor):
+   1310: class RealityCheck(SPA):
+
+== tsecon 0.6.0 Python stubs: https://github.com/cacoleman16/tsecon/blob/v0.6.0/bindings/python/python/tsecon/__init__.pyi
+    756: def dm_test(
+   1457: def cw_test(
+   1466: def gw_test(loss1: _ArrayLike, loss2: _ArrayLike, lrv_lags: int = ...) -> dict[str, Any]:
+   1911: def backtest(
+   1970: def conformal_backtest(
+
+== aeon 1.6.0 forecasting exports: https://github.com/aeon-toolkit/aeon/blob/v1.6.0/aeon/forecasting/__init__.py
+      4: "BaseForecaster",
+      5: "NaiveForecaster",
+      6: "RegressionForecaster",
+
+== ConformalPrediction.jl EnbPI: https://github.com/juliatrustworthyai/ConformalPrediction.jl/blob/v0.2.1/src/conformal_models/conformal_models.jl
+     82: TimeSeriesRegressorEnsembleBatch,
+     97: :time_series_ensemble_batch => TimeSeriesRegressorEnsembleBatch,
+
+== conformal-tights 0.5.0: https://github.com/superlinear-ai/conformal-tights/blob/v0.5.0/src/conformal_tights/__init__.py
+      3: from conformal_tights._conformal_coherent_quantile_regressor import (
+      6: from conformal_tights._darts_forecaster import DartsForecaster
+      8: __all__ = ["ConformalCoherentQuantileRegressor", "DartsForecaster"]
+
+== aeon-toolkit/aeon@v1.6.0 tree: 1627 paths, truncated=False; paths matching '(?i)splitter|conformal|model_selection|naive_variance|squaring_resid': 0

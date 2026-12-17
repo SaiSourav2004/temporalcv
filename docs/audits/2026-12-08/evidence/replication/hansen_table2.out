@@ -1,0 +1,15 @@
+Lambda0=0 Lambda1=0  (1000 reps, B=1000)
+  alpha=0.05  RCl=0.059±0.007  RCc=0.055±0.007  RCu=0.055±0.007  SPAl=0.063±0.008  SPAc=0.057±0.007  SPAu=0.057±0.007  tcv_SPA_p=0.000±0.000  tcv_SPA_pc=0.063±0.008  tcv_SPA_pl=0.025±0.005  tcv_RC_p=0.058±0.007
+  alpha=0.05  published: RCl=0.055  RCc=0.053  RCu=0.053  SPAl=0.062  SPAc=0.060  SPAu=0.060
+  alpha=0.10  RCl=0.121±0.010  RCc=0.117±0.010  RCu=0.117±0.010  SPAl=0.119±0.010  SPAc=0.115±0.010  SPAu=0.115±0.010  tcv_SPA_p=0.000±0.000  tcv_SPA_pc=0.123±0.010  tcv_SPA_pl=0.042±0.006  tcv_RC_p=0.111±0.010
+  alpha=0.10  published: RCl=0.108  RCc=0.101  RCu=0.101  SPAl=0.116  SPAc=0.110  SPAu=0.109
+Lambda0=2 Lambda1=0  (1000 reps, B=1000)
+  alpha=0.05  RCl=0.006±0.002  RCc=0.002±0.001  RCu=0.002±0.001  SPAl=0.019±0.004  SPAc=0.012±0.003  SPAu=0.012±0.003  tcv_SPA_p=0.000±0.000  tcv_SPA_pc=0.016±0.004  tcv_SPA_pl=0.000±0.000  tcv_RC_p=0.013±0.004
+  alpha=0.05  published: RCl=0.004  RCc=0.002  RCu=0.002  SPAl=0.018  SPAc=0.012  SPAu=0.012
+  alpha=0.10  RCl=0.014±0.004  RCc=0.009±0.003  RCu=0.009±0.003  SPAl=0.038±0.006  SPAc=0.024±0.005  SPAu=0.024±0.005  tcv_SPA_p=0.000±0.000  tcv_SPA_pc=0.033±0.006  tcv_SPA_pl=0.000±0.000  tcv_RC_p=0.032±0.006
+  alpha=0.10  published: RCl=0.013  RCc=0.007  RCu=0.006  SPAl=0.039  SPAc=0.026  SPAu=0.026
+Lambda0=0 Lambda1=-3  (1000 reps, B=1000)
+  alpha=0.05  RCl=0.553±0.016  RCc=0.485±0.016  RCu=0.484±0.016  SPAl=0.839±0.012  SPAc=0.753±0.014  SPAu=0.751±0.014  tcv_SPA_p=0.000±0.000  tcv_SPA_pc=0.734±0.014  tcv_SPA_pl=0.224±0.013  tcv_RC_p=0.708±0.014
+  alpha=0.05  published: RCl=0.550  RCc=0.471  RCu=0.470  SPAl=0.848  SPAc=0.764  SPAu=0.761
+  alpha=0.10  RCl=0.739±0.014  RCc=0.627±0.015  RCu=0.626±0.015  SPAl=0.908±0.009  SPAc=0.843±0.012  SPAu=0.842±0.012  tcv_SPA_p=0.000±0.000  tcv_SPA_pc=0.818±0.012  tcv_SPA_pl=0.290±0.014  tcv_RC_p=0.797±0.013
+  alpha=0.10  published: RCl=0.727  RCc=0.620  RCu=0.618  SPAl=0.921  SPAc=0.845  SPAu=0.841

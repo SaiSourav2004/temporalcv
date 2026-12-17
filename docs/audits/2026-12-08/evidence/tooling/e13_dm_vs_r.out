@@ -1,0 +1,53 @@
+python 3.13.17
+temporalcv 2.3.0 (<repo>/src/temporalcv/__init__.py); numpy 2.5.5
+R4.5.2 forecast 9.0.2; rows written: 216
+Data check: R read every value bit-identically (via %a echo).
+R rows: 216; rows where R fell back to h=1 (negative variance): 0
+
+(1) temporalcv dm_test vs R dm.test, max over 6 cases x 2 losses x 3 alternatives
+ h  R varest  max|dstat|  max rel stat    max|dp|  max rel p
+ 1       acf   7.105e-15     6.259e-16  1.665e-16  1.000e+00   (36 rows)
+ 1  bartlett   7.105e-15     6.259e-16  1.665e-16  1.000e+00   (36 rows)
+ 2       acf   8.701e-01     1.742e-01  6.095e-02  6.678e+01   (36 rows)
+ 2  bartlett   7.444e-03     1.934e-03  6.665e-04  1.000e+00   (36 rows)
+ 4       acf   1.534e+00     1.695e-01  4.515e-02  1.988e+03   (36 rows)
+ 4  bartlett   2.260e-02     3.149e-03  1.309e-03  1.000e+00   (36 rows)
+
+(2) Cause check: numpy re-implementations vs the libraries (max rel. stat diff)
+   R      acf formula (autocov /n) re-impl vs R dm.test(acf): 9.817e-16
+   R bartlett formula (autocov /n) re-impl vs R dm.test(bartlett): 6.259e-16
+   temporalcv formula (Bartlett, autocov /(n-j)) re-impl vs dm_test: 0.000e+00
+   temporalcv re-impl vs R-bartlett re-impl, h>1 (divisor effect only): 3.149e-03
+
+(2b) Share of rows passing np.isclose(temporalcv, R) at candidate tolerances
+ h  R varest    stat r1e-06 a0    stat r1e-10 a0 stat r1e-10 a1e-15    p r1e-06 a0    p r1e-10 a0 p r1e-10 a1e-15
+ 1       acf             36/36             36/36             36/36          34/36          33/36          36/36
+ 1  bartlett             36/36             36/36             36/36          34/36          33/36          36/36
+ 2       acf              0/36              0/36              0/36           4/36           2/36           6/36
+ 2  bartlett              0/36              0/36              0/36           6/36           3/36           7/36
+ 4       acf              0/36              0/36              0/36           4/36           3/36           5/36
+ 4  bartlett              0/36              0/36              0/36           4/36           3/36           7/36
+
+(3) h=1 p-values: where does the relative p difference come from?
+         extreme power=1      less: R p=1.458306e-38 temporalcv p=1.458306e-38 sf-based p=1.458306e-38 rel(tcv,R)=6.80e-14 rel(sf,R)=6.80e-14
+         extreme power=1 two.sided: R p=2.916612e-38 temporalcv p=0.000000e+00 sf-based p=2.916612e-38 rel(tcv,R)=1.00e+00 rel(sf,R)=6.80e-14
+         extreme power=2      less: R p=8.257329e-19 temporalcv p=8.257329e-19 sf-based p=8.257329e-19 rel(tcv,R)=6.41e-15 rel(sf,R)=6.41e-15
+         extreme power=2 two.sided: R p=1.651466e-18 temporalcv p=0.000000e+00 sf-based p=1.651466e-18 rel(tcv,R)=1.00e+00 rel(sf,R)=6.41e-15
+   model1_better power=1      less: R p=2.663240e-09 temporalcv p=2.663240e-09 sf-based p=2.663240e-09 rel(tcv,R)=1.34e-14 rel(sf,R)=1.34e-14
+   model1_better power=1 two.sided: R p=5.326480e-09 temporalcv p=5.326481e-09 sf-based p=5.326480e-09 rel(tcv,R)=2.07e-08 rel(sf,R)=1.34e-14
+   rows with R p >= 1e-6: 29; max rel p diff 3.588e-11; max |dp| 1.665e-16 (all h=1 rows)
+   if temporalcv used N(0,1) instead of t(n-1) at h=1: max |dp| vs its own t p = 9.962e-03  (the two libraries agree on t(n-1); this rules it out as a cause)
+
+(4) h>1 detail, squared loss, two-sided (stat: temporalcv / R-acf / R-bartlett)
+       iid_equal h=2: -1.822977 / -1.871518 / -1.822501   p: 0.0713 / 0.0642 / 0.0714
+       iid_equal h=4: -1.867968 / -1.799331 / -1.866765   p: 0.0647 / 0.0750 / 0.0649
+   model1_better h=2: -5.315812 / -5.614624 / -5.313004   p: 0.0000 / 0.0000 / 0.0000
+   model1_better h=4: -5.645992 / -6.566194 / -5.633026   p: 0.0000 / 0.0000 / 0.0000
+      ma3_biased h=2: -1.650514 / -1.405659 / -1.653712   p: 0.1020 / 0.1630 / 0.1014
+      ma3_biased h=4: -1.408496 / -1.269419 / -1.412946   p: 0.1621 / 0.2073 / 0.1608
+        ma1_n500 h=2: -3.168165 / -3.068899 / -3.168375   p: 0.0016 / 0.0023 / 0.0016
+        ma1_n500 h=4: -3.064889 / -2.978839 / -3.065335   p: 0.0023 / 0.0030 / 0.0023
+       small_n30 h=2: -1.970972 / -2.027905 / -1.969027   p: 0.0583 / 0.0518 / 0.0586
+       small_n30 h=4: -1.754666 / -1.822109 / -1.756300   p: 0.0899 / 0.0788 / 0.0896
+         extreme h=2: -9.455863 / -9.259819 / -9.456885   p: 0.0000 / 0.0000 / 0.0000
+         extreme h=4: -8.822249 / -8.551316 / -8.827097   p: 0.0000 / 0.0000 / 0.0000

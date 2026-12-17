@@ -1,0 +1,10 @@
+evidence/claims_codex/x03_gap_order.py:79: UserWarning: n_shuffles=10 provides limited statistical power for permutation test. Minimum achievable p-value is 1/11 ≈ 0.091. Use n_shuffles >= 19 for p < 0.05, or n_shuffles >= 99 for p < 0.01. See Phipson & Smyth (2010) for permutation test power analysis.
+  gate_signal_verification(model, X, y, n_shuffles=10, random_state=0)
+Part A: non-cloneable stateful model, n_splits=3
+  gap_range=[0, 2]: MAE by gap={0: 2.0, 2: 5.0}; caller n_fits=6
+  gap_range=[2, 0]: MAE by gap={2: 2.0, 0: 5.0}; caller n_fits=6
+Part B (control): cloneable version
+  gap_range=[0, 2]: MAE by gap={0: 1.0, 2: 1.0}; caller n_fits=0
+  gap_range=[2, 0]: MAE by gap={2: 1.0, 0: 1.0}; caller n_fits=0
+Part C: gate_signal_verification, 160 rows, n_shuffles=10, random_state=0
+  caller's object: n_fits=33, rows_seen=2640

@@ -1,0 +1,60 @@
+20 replicates x 100,000 points (train/test 50/50); mean over replicates +- SE
+cells: overall MAE | overall skill vs persistence | MC-SS, threshold from train half |
+       MC-SS from mc_skill_score default | move fraction (train thr / default thr)
+
+[ar1_0.1]
+  c=0.0: MAE 0.8015+-0.0005 | skill +0.0000+-0.0000 | MC-SS(train) +0.0000+-0.0000 | MC-SS(default) +0.0000+-0.0000 | moves 0.300 / 0.300
+  c=1.0: MAE 0.7974+-0.0005 | skill +0.0051+-0.0001 | MC-SS(train) +0.0101+-0.0001 | MC-SS(default) +0.0101+-0.0001 | moves 0.300 / 0.300
+  c=1.5: MAE 0.7984+-0.0005 | skill +0.0038+-0.0002 | MC-SS(train) +0.0152+-0.0002 | MC-SS(default) +0.0152+-0.0002 | moves 0.300 / 0.300
+  c=2.0: MAE 0.8015+-0.0005 | skill +0.0000+-0.0003 | MC-SS(train) +0.0203+-0.0002 | MC-SS(default) +0.0203+-0.0002 | moves 0.300 / 0.300
+  c=3.0: MAE 0.8134+-0.0006 | skill -0.0148+-0.0007 | MC-SS(train) +0.0304+-0.0003 | MC-SS(default) +0.0304+-0.0003 | moves 0.300 / 0.300
+  argmax over c of MC-SS(train): c = 3.0; argmin over c of overall MAE: c = 1.0; default threshold == 70th pct of |test actuals| in 100% of calls
+
+[ar1_0.3]
+  c=0.0: MAE 0.8355+-0.0005 | skill +0.0000+-0.0000 | MC-SS(train) +0.0000+-0.0000 | MC-SS(default) +0.0000+-0.0000 | moves 0.300 / 0.300
+  c=1.0: MAE 0.7973+-0.0004 | skill +0.0457+-0.0004 | MC-SS(train) +0.0896+-0.0005 | MC-SS(default) +0.0896+-0.0005 | moves 0.300 / 0.300
+  c=1.5: MAE 0.8073+-0.0005 | skill +0.0338+-0.0006 | MC-SS(train) +0.1337+-0.0008 | MC-SS(default) +0.1337+-0.0008 | moves 0.300 / 0.300
+  c=2.0: MAE 0.8361+-0.0008 | skill -0.0007+-0.0009 | MC-SS(train) +0.1720+-0.0009 | MC-SS(default) +0.1720+-0.0009 | moves 0.300 / 0.300
+  c=3.0: MAE 0.9425+-0.0016 | skill -0.1281+-0.0019 | MC-SS(train) +0.2098+-0.0009 | MC-SS(default) +0.2099+-0.0010 | moves 0.300 / 0.300
+  argmax over c of MC-SS(train): c = 3.0; argmin over c of overall MAE: c = 1.0; default threshold == 70th pct of |test actuals| in 100% of calls
+
+[ar1_0.6]
+  c=0.0: MAE 0.9945+-0.0010 | skill +0.0000+-0.0000 | MC-SS(train) +0.0000+-0.0000 | MC-SS(default) +0.0000+-0.0000 | moves 0.299 / 0.300
+  c=1.0: MAE 0.7971+-0.0006 | skill +0.1984+-0.0005 | MC-SS(train) +0.3516+-0.0006 | MC-SS(default) +0.3515+-0.0006 | moves 0.299 / 0.300
+  c=1.5: MAE 0.8521+-0.0007 | skill +0.1432+-0.0008 | MC-SS(train) +0.4532+-0.0006 | MC-SS(default) +0.4529+-0.0006 | moves 0.299 / 0.300
+  c=2.0: MAE 0.9977+-0.0012 | skill -0.0032+-0.0013 | MC-SS(train) +0.4526+-0.0007 | MC-SS(default) +0.4520+-0.0008 | moves 0.299 / 0.300
+  c=3.0: MAE 1.4388+-0.0024 | skill -0.4468+-0.0024 | MC-SS(train) +0.2556+-0.0014 | MC-SS(default) +0.2548+-0.0016 | moves 0.299 / 0.300
+  argmax over c of MC-SS(train): c = 1.5; argmin over c of overall MAE: c = 1.0; default threshold == 70th pct of |test actuals| in 100% of calls
+
+[ar1_0.3_t3]
+  c=0.0: MAE 0.6858+-0.0011 | skill +0.0000+-0.0000 | MC-SS(train) +0.0000+-0.0000 | MC-SS(default) +0.0000+-0.0000 | moves 0.299 / 0.300
+  c=1.0: MAE 0.6365+-0.0009 | skill +0.0719+-0.0004 | MC-SS(train) +0.1047+-0.0006 | MC-SS(default) +0.1047+-0.0006 | moves 0.299 / 0.300
+  c=1.5: MAE 0.6504+-0.0010 | skill +0.0516+-0.0007 | MC-SS(train) +0.1321+-0.0007 | MC-SS(default) +0.1321+-0.0006 | moves 0.299 / 0.300
+  c=2.0: MAE 0.6857+-0.0012 | skill +0.0001+-0.0011 | MC-SS(train) +0.1385+-0.0008 | MC-SS(default) +0.1386+-0.0008 | moves 0.299 / 0.300
+  c=3.0: MAE 0.7961+-0.0019 | skill -0.1608+-0.0023 | MC-SS(train) +0.1078+-0.0013 | MC-SS(default) +0.1078+-0.0013 | moves 0.299 / 0.300
+  argmax over c of MC-SS(train): c = 2.0; argmin over c of overall MAE: c = 1.0; default threshold == 70th pct of |test actuals| in 100% of calls
+
+[exog_r2_0.1]
+  c=0.0: MAE 0.8403+-0.0006 | skill +0.0000+-0.0000 | MC-SS(train) +0.0000+-0.0000 | MC-SS(default) +0.0000+-0.0000 | moves 0.299 / 0.300
+  c=1.0: MAE 0.7970+-0.0006 | skill +0.0515+-0.0004 | MC-SS(train) +0.1007+-0.0005 | MC-SS(default) +0.1007+-0.0005 | moves 0.299 / 0.300
+  c=1.5: MAE 0.8080+-0.0008 | skill +0.0384+-0.0006 | MC-SS(train) +0.1497+-0.0007 | MC-SS(default) +0.1497+-0.0007 | moves 0.299 / 0.300
+  c=2.0: MAE 0.8404+-0.0011 | skill -0.0002+-0.0010 | MC-SS(train) +0.1907+-0.0008 | MC-SS(default) +0.1907+-0.0008 | moves 0.299 / 0.300
+  c=3.0: MAE 0.9590+-0.0020 | skill -0.1412+-0.0021 | MC-SS(train) +0.2261+-0.0010 | MC-SS(default) +0.2258+-0.0010 | moves 0.299 / 0.300
+  argmax over c of MC-SS(train): c = 3.0; argmin over c of overall MAE: c = 1.0; default threshold == 70th pct of |test actuals| in 100% of calls
+
+[exog_r2_0.5]
+  c=0.0: MAE 1.1286+-0.0007 | skill +0.0000+-0.0000 | MC-SS(train) +0.0000+-0.0000 | MC-SS(default) +0.0000+-0.0000 | moves 0.300 / 0.300
+  c=1.0: MAE 0.7978+-0.0007 | skill +0.2931+-0.0005 | MC-SS(train) +0.4767+-0.0007 | MC-SS(default) +0.4766+-0.0006 | moves 0.300 / 0.300
+  c=1.5: MAE 0.8911+-0.0007 | skill +0.2104+-0.0006 | MC-SS(train) +0.5608+-0.0006 | MC-SS(default) +0.5609+-0.0004 | moves 0.300 / 0.300
+  c=2.0: MAE 1.1266+-0.0012 | skill +0.0018+-0.0013 | MC-SS(train) +0.4874+-0.0005 | MC-SS(default) +0.4875+-0.0007 | moves 0.300 / 0.300
+  c=3.0: MAE 1.7814+-0.0025 | skill -0.5784+-0.0025 | MC-SS(train) +0.1236+-0.0013 | MC-SS(default) +0.1239+-0.0017 | moves 0.300 / 0.300
+  argmax over c of MC-SS(train): c = 1.5; argmin over c of overall MAE: c = 1.0; default threshold == 70th pct of |test actuals| in 100% of calls
+
+[ar1_0.3_break]
+  c=0.0: MAE 1.6735+-0.0012 | skill +0.0000+-0.0000 | MC-SS(train) +0.0000+-0.0000 | MC-SS(default) +0.0000+-0.0000 | moves 0.605 / 0.300
+  c=1.0: MAE 1.5966+-0.0010 | skill +0.0459+-0.0003 | MC-SS(train) +0.0887+-0.0004 | MC-SS(default) +0.0903+-0.0003 | moves 0.605 / 0.300
+  c=1.5: MAE 1.6166+-0.0011 | skill +0.0340+-0.0005 | MC-SS(train) +0.1220+-0.0005 | MC-SS(default) +0.1345+-0.0004 | moves 0.605 / 0.300
+  c=2.0: MAE 1.6744+-0.0014 | skill -0.0006+-0.0007 | MC-SS(train) +0.1373+-0.0007 | MC-SS(default) +0.1731+-0.0005 | moves 0.605 / 0.300
+  c=3.0: MAE 1.8882+-0.0023 | skill -0.1283+-0.0012 | MC-SS(train) +0.1107+-0.0009 | MC-SS(default) +0.2111+-0.0005 | moves 0.605 / 0.300
+  argmax over c of MC-SS(train): c = 2.0; argmin over c of overall MAE: c = 1.0; default threshold == 70th pct of |test actuals| in 100% of calls
+e8_mcss_inflation wall 3.34 s

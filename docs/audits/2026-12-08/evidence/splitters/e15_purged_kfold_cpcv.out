@@ -1,0 +1,43 @@
+temporalcv 2.3.0
+== PurgedKFold: configurations 4480; raised ValueError 2062; yielded 2418
+   configurations that emitted a non-deprecation warning during split(): 0
+[fold count == n_splits == get_n_splits()] configs tested=2418 violating=0
+[coverage: every row tested exactly once] configs tested=2418 violating=0
+[test sizes are KFold sizes (n//k, +1 for the first n%k)] configs tested=1714 violating=0
+[no leak: purge and embargo bands absent from train] configs tested=2418 violating=0
+[no over-removal beyond the docstring's bands] configs tested=2418 violating=146
+    example: n=100 PurgedKFold(n_splits=2, purge_gap=0, embargo_pct=0.07, shuffle=False): also removed [57]
+[over-removal not explained by the float ceiling] configs tested=2418 violating=0
+[train and test disjoint, non-empty, in range] configs tested=2418 violating=0
+[[AFML reading] post-test exclusion == purge_gap + embargo] configs tested=1402 violating=1361
+    example: n=100 PurgedKFold(n_splits=2, purge_gap=1, embargo_pct=0.01, shuffle=False): (run end, excluded, purge+embargo) [(49, 1, 2)]
+[[AFML reading] passing folds not explained by purge_gap=1 + float ceiling] configs tested=41 violating=0
+   configs with purge_gap>0 and embargo_pct>0 (shuffle=False): 1095; embargo removes no row beyond the purge band (ceil(e*n) <= purge_gap): 397
+   n=100 PurgedKFold(5, purge_gap=0, embargo_pct=0.07): rows removed after each test block [8, 8, 8, 8, 0] (exact ceil(0.07*100) = 7)
+   n=200 PurgedKFold(5, purge_gap=5, embargo_pct=0.01) fold 1: test (40, 79) train rows nearest the test block: 34 85 -> excluded after = 5, ceil(0.01*200) = 2
+== CombinatorialPurgedCV: configurations 5280; raised ValueError 2045; yielded 3235
+   configurations that emitted a non-deprecation warning during split(): 0
+[split count == get_n_splits() == C(N,k)] configs tested=3235 violating=0
+[coverage: every row tested C(N-1,k-1) times] configs tested=3235 violating=0
+[test set is a union of k groups of size n//N or n//N+1] configs tested=3235 violating=0
+[no leak: purge and embargo bands absent from train] configs tested=3235 violating=0
+[no over-removal beyond the docstring's bands] configs tested=3235 violating=151
+    example: n=100 CPCV(n_splits=2, n_test_splits=1, purge_gap=0, embargo_pct=0.07): also removed [57]
+[over-removal not explained by the float ceiling] configs tested=3235 violating=0
+[train and test disjoint, non-empty, in range] configs tested=3235 violating=0
+[[AFML reading] post-test exclusion == purge_gap + embargo] configs tested=1638 violating=1594
+    example: n=100 CPCV(n_splits=2, n_test_splits=1, purge_gap=1, embargo_pct=0.01): (run end, excluded, purge+embargo) [(49, 1, 2)]
+[[AFML reading] passing folds not explained by purge_gap=1 + float ceiling] configs tested=44 violating=0
+   CPCV(6, 2): get_n_splits()=15, splits yielded=15, AFML backtest paths phi=C(5,1)=5
+== float ceiling: embargo_pct in 0.01..0.99, n in 1..1000: 99000 pairs; math.ceil(e*n) exceeds exact ceil by one row in 141 (0.14%)
+   first cases (e, n, e*n as float, rows embargoed): [(0.07, 100, 7.000000000000001, 8), (0.07, 200, 14.000000000000002, 15), (0.07, 300, 21.000000000000004, 22), (0.07, 400, 28.000000000000004, 29), (0.07, 600, 42.00000000000001, 43), (0.07, 700, 49.00000000000001, 50)]
+n=0 PurgedKFold(5,...): ValueError: PurgedKFold cannot split n_samples=0 into n_splits=5 folds: some test folds would be empty. Reduce n_splits or provide more samples.
+n=0 CombinatorialPurgedCV(5,...): ValueError: CombinatorialPurgedCV cannot divide n_samples=0 into n_splits=5 groups: some groups would be empty. Reduce n_splits or provide more samples.
+n=1 PurgedKFold(5,...): ValueError: PurgedKFold cannot split n_samples=1 into n_splits=5 folds: some test folds would be empty. Reduce n_splits or provide more samples.
+n=1 CombinatorialPurgedCV(5,...): ValueError: CombinatorialPurgedCV cannot divide n_samples=1 into n_splits=5 groups: some groups would be empty. Reduce n_splits or provide more samples.
+n=2 PurgedKFold(5,...): ValueError: PurgedKFold cannot split n_samples=2 into n_splits=5 folds: some test folds would be empty. Reduce n_splits or provide more samples.
+n=2 CombinatorialPurgedCV(5,...): ValueError: CombinatorialPurgedCV cannot divide n_samples=2 into n_splits=5 groups: some groups would be empty. Reduce n_splits or provide more samples.
+n=4 PurgedKFold(5,...): ValueError: PurgedKFold cannot split n_samples=4 into n_splits=5 folds: some test folds would be empty. Reduce n_splits or provide more samples.
+n=4 CombinatorialPurgedCV(5,...): ValueError: CombinatorialPurgedCV cannot divide n_samples=4 into n_splits=5 groups: some groups would be empty. Reduce n_splits or provide more samples.
+n=5 PurgedKFold(5,...): yielded 5, min train 4
+n=5 CombinatorialPurgedCV(5,...): yielded 10, min train 3

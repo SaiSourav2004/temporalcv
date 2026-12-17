@@ -1,0 +1,101 @@
+
+=== D1 all equal (10 models): n=500, B=10000, block=10, 20 bootstrap seeds ===
+  top t = sqrt(n) dbar / omega: [ 0.42  -0.162 -0.23 ] (models [3, 8, 6])
+  dbar range [-0.151, 0.024]; max t 0.420
+  temporalcv statistic 9.478; Hansen form with temporalcv's variance 0.424; ratio 22.3607 vs sqrt(n) = 22.3607
+  p-value                      mean     +-se     min     max
+  tcv_main                   0.8902   0.0007  0.8850  0.8956
+  tcv_consistent             0.8804   0.0007  0.8756  0.8859
+  tcv_lower                  1.0000   0.0000  1.0000  1.0000
+  tcv_rc                     0.8923   0.0008  0.8868  0.9000
+  arch_lower                 0.6299   0.0010  0.6213  0.6377
+  arch_consistent            0.8622   0.0008  0.8559  0.8688
+  arch_upper                 0.8945   0.0006  0.8902  0.9014
+  arch_rc                    0.8993   0.0008  0.8930  0.9059
+  hansen_lower               0.6192   0.0009  0.6112  0.6251
+  hansen_consistent          0.8522   0.0008  0.8421  0.8569
+  hansen_upper               0.8853   0.0007  0.8771  0.8900
+  hansen_rc                  0.9004   0.0006  0.8928  0.9050
+  protoarch_lower            0.6296   0.0012  0.6197  0.6397
+  protoarch_consistent       0.8617   0.0006  0.8551  0.8653
+  protoarch_upper            0.8931   0.0005  0.8887  0.8958
+  differences (mean +- combined se):
+    protoarch_lower        - arch_lower         = -0.0002 +- 0.0015
+    protoarch_consistent   - arch_consistent    = -0.0004 +- 0.0010
+    protoarch_upper        - arch_upper         = -0.0014 +- 0.0007
+    hansen_rc              - arch_rc            = +0.0011 +- 0.0011
+    hansen_lower           - arch_lower         = -0.0107 +- 0.0013
+    hansen_consistent      - arch_consistent    = -0.0099 +- 0.0011
+    hansen_upper           - arch_upper         = -0.0092 +- 0.0009
+    tcv_main               - hansen_consistent  = +0.0380 +- 0.0011
+    tcv_consistent         - hansen_upper       = -0.0050 +- 0.0010
+    tcv_lower              - hansen_lower       = +0.3808 +- 0.0009
+    tcv_rc                 - hansen_rc          = -0.0082 +- 0.0010
+
+=== D2 one better (5 models): n=500, B=10000, block=10, 20 bootstrap seeds ===
+  top t = sqrt(n) dbar / omega: [4.223 1.428 0.029] (models [0, 3, 1])
+  dbar range [-0.058, 0.235]; max t 4.223
+  temporalcv statistic 82.226; Hansen form with temporalcv's variance 3.677; ratio 22.3607 vs sqrt(n) = 22.3607
+  p-value                      mean     +-se     min     max
+  tcv_main                   0.4988   0.0010  0.4900  0.5098
+  tcv_consistent             0.0005   0.0000  0.0002  0.0008
+  tcv_lower                  0.0097   0.0002  0.0078  0.0112
+  tcv_rc                     0.0008   0.0001  0.0003  0.0012
+  arch_lower                 0.0002   0.0000  0.0000  0.0006
+  arch_consistent            0.0002   0.0000  0.0000  0.0006
+  arch_upper                 0.0002   0.0000  0.0000  0.0006
+  arch_rc                    0.0023   0.0001  0.0014  0.0038
+  hansen_lower               0.0000   0.0000  0.0000  0.0003
+  hansen_consistent          0.0001   0.0000  0.0000  0.0003
+  hansen_upper               0.0001   0.0000  0.0000  0.0003
+  hansen_rc                  0.0023   0.0001  0.0014  0.0033
+  protoarch_lower            0.0002   0.0000  0.0000  0.0005
+  protoarch_consistent       0.0002   0.0000  0.0000  0.0006
+  protoarch_upper            0.0002   0.0000  0.0000  0.0006
+  differences (mean +- combined se):
+    protoarch_lower        - arch_lower         = +0.0000 +- 0.0001
+    protoarch_consistent   - arch_consistent    = +0.0000 +- 0.0001
+    protoarch_upper        - arch_upper         = +0.0000 +- 0.0001
+    hansen_rc              - arch_rc            = -0.0000 +- 0.0002
+    hansen_lower           - arch_lower         = -0.0001 +- 0.0001
+    hansen_consistent      - arch_consistent    = -0.0002 +- 0.0001
+    hansen_upper           - arch_upper         = -0.0002 +- 0.0001
+    tcv_main               - hansen_consistent  = +0.4987 +- 0.0010
+    tcv_consistent         - hansen_upper       = +0.0004 +- 0.0000
+    tcv_lower              - hansen_lower       = +0.0097 +- 0.0002
+    tcv_rc                 - hansen_rc          = -0.0015 +- 0.0001
+
+=== D3 40 poor + 1 slightly better: n=500, B=10000, block=10, 20 bootstrap seeds ===
+  top t = sqrt(n) dbar / omega: [ 2.726 -2.449 -2.508] (models [0, 15, 13])
+  dbar range [-0.661, 0.187]; max t 2.726
+  temporalcv statistic 61.138; Hansen form with temporalcv's variance 2.734; ratio 22.3607 vs sqrt(n) = 22.3607
+  p-value                      mean     +-se     min     max
+  tcv_main                   0.5238   0.0012  0.5174  0.5350
+  tcv_consistent             0.0854   0.0007  0.0785  0.0907
+  tcv_lower                  1.0000   0.0000  1.0000  1.0000
+  tcv_rc                     0.2324   0.0011  0.2213  0.2412
+  arch_lower                 0.0036   0.0002  0.0024  0.0053
+  arch_consistent            0.0036   0.0002  0.0024  0.0053
+  arch_upper                 0.2685   0.0010  0.2567  0.2764
+  arch_rc                    0.5453   0.0010  0.5381  0.5532
+  hansen_lower               0.0033   0.0001  0.0023  0.0044
+  hansen_consistent          0.0033   0.0001  0.0023  0.0044
+  hansen_upper               0.0838   0.0005  0.0805  0.0878
+  hansen_rc                  0.5440   0.0014  0.5325  0.5547
+  protoarch_lower            0.0038   0.0002  0.0017  0.0054
+  protoarch_consistent       0.0038   0.0002  0.0017  0.0054
+  protoarch_upper            0.2688   0.0010  0.2611  0.2780
+  differences (mean +- combined se):
+    protoarch_lower        - arch_lower         = +0.0001 +- 0.0003
+    protoarch_consistent   - arch_consistent    = +0.0001 +- 0.0003
+    protoarch_upper        - arch_upper         = +0.0003 +- 0.0015
+    hansen_rc              - arch_rc            = -0.0013 +- 0.0017
+    hansen_lower           - arch_lower         = -0.0003 +- 0.0002
+    hansen_consistent      - arch_consistent    = -0.0003 +- 0.0002
+    hansen_upper           - arch_upper         = -0.1847 +- 0.0011
+    tcv_main               - hansen_consistent  = +0.5204 +- 0.0012
+    tcv_consistent         - hansen_upper       = +0.0016 +- 0.0008
+    tcv_lower              - hansen_lower       = +0.9967 +- 0.0001
+    tcv_rc                 - hansen_rc          = -0.3116 +- 0.0018
+
+elapsed 234 s

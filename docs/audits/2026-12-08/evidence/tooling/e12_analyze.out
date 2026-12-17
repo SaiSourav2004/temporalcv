@@ -1,0 +1,59 @@
+C categories reconstructed: {'FAILS-API': 48, 'FAILS-CONTEXT': 152, 'FAILS-DEP': 6, 'FAILS-IMPORT': 12, 'FAILS-RUNTIME': 2, 'RUNS': 58, 'RUNS-PAGE': 34, 'SIGNATURE': 85, 'TEMPLATE': 3, 'WRONG-OUTPUT': 5}
+C published (08_docs_accuracy.md:94): RUNS 58, RUNS-PAGE 34, WRONG-OUTPUT 5, FAILS-API 48, FAILS-IMPORT 12, FAILS-RUNTIME 2, FAILS-DEP 6, FAILS-CONTEXT 152, SIGNATURE 85, TEMPLATE 3
+
+Items collected / failure causes (all fences):
+  Sybil: 450 test items; NameError: other name 237, syntax (stub/fragment) 90, NameError: temporalcv name 16, TypeError 10, import (temporalcv) 9, optional dependency 7, AttributeError 5, ValueError 4, other 2, AssertionError 1
+  PMD: 447 test items; NameError: other name 236, syntax (stub/fragment) 91, NameError: imported in an earlier fence 31, NameError: temporalcv name 15, TypeError 9, import (temporalcv) 9, optional dependency 6, AttributeError 4, ValueError 2, other 2
+  Sybil+pre: 450 test items; NameError: other name 186, syntax (stub/fragment) 90, NameError: temporalcv name 17, TypeError 13, import (temporalcv) 9, optional dependency 7, AttributeError 6, ValueError 6, other 2, AssertionError 1
+  PMD+pre: 447 test items; NameError: other name 199, syntax (stub/fragment) 91, NameError: imported in an earlier fence 26, NameError: temporalcv name 17, TypeError 12, import (temporalcv) 9, optional dependency 6, AttributeError 5, ValueError 4, other 2
+
+Per fence (447 fences): pass / fail (API-type error, context-type error)
+      Sybil: fences 447; pass 66; fail 381 (API-type 45, context-type 336)
+        PMD: fences 447; pass 42; fail 405 (API-type 39, context-type 366)
+  Sybil+pre: fences 447; pass 110; fail 337 (API-type 52, context-type 285)
+    PMD+pre: fences 447; pass 76; fail 371 (API-type 47, context-type 324)
+   AST+bind: fences 447; pass 411; fail 36 (API-type 36, context-type 0)
+
+C scope (405 fences): failing fences, API-type / context-type error, by C class
+    C category    n      Sybil        PMD  Sybil+pre    PMD+pre   AST+bind
+     FAILS-API   48    23 / 25    21 / 27    28 / 20    26 / 22    34 /  0
+  FAILS-IMPORT   12    11 /  1     9 /  3    12 /  0    11 /  1     0 /  0
+ FAILS-RUNTIME    2     2 /  0     1 /  1     2 /  0     1 /  1     0 /  0
+  WRONG-OUTPUT    5     2 /  2     0 /  4     2 /  0     1 /  2     0 /  0
+     FAILS-DEP    6     0 /  6     0 /  6     0 /  6     0 /  6     0 /  0
+          RUNS   58     0 / 27     0 / 32     0 /  0     0 /  0     0 /  0
+     RUNS-PAGE   34     1 / 14     1 / 33     1 /  0     1 / 33     0 /  0
+ FAILS-CONTEXT  152     1 /151     2 /150     2 /150     2 /150     0 /  0
+     SIGNATURE   85     0 / 85     0 / 85     0 / 85     0 / 85     0 /  0
+      TEMPLATE    3     0 /  3     0 /  3     0 /  3     0 /  3     0 /  0
+
+Summary vs C (C scope): API defects shown with an API-type error / 60; false alarms on not-broken fences (API-type + context-type) / 332
+      Sybil: caught 34/60; false alarms 282 (2 API-type + 280 context-type)
+        PMD: caught 30/60; false alarms 306 (3 API-type + 303 context-type)
+  Sybil+pre: caught 40/60; false alarms 241 (3 API-type + 238 context-type)
+    PMD+pre: caught 37/60; false alarms 274 (3 API-type + 271 context-type)
+   AST+bind: caught 34/60; false alarms 0 (0 API-type + 0 context-type)
+  Sybil + AST+bind: union 52/60; AST+bind only 18; Sybil only 18
+  PMD + AST+bind: union 48/60; AST+bind only 18; PMD only 14
+  Sybil+pre + AST+bind: union 55/60; AST+bind only 15; Sybil+pre only 21
+  PMD+pre + AST+bind: union 52/60; AST+bind only 15; PMD+pre only 18
+
+API-type failures on fences C classed as not broken:
+  Sybil: docs/api/cv_financial.md:79 [FAILS-CONTEXT] TypeError: cannot unpack non-iterable ellipsis object
+  Sybil: docs/api/validators.md:79 [RUNS-PAGE] ValueError: coverage outside [0, 1]: min = 1.05, max = 1.05 (a coverage rate is a proportion)
+  PMD: docs/api/cv_financial.md:79 [FAILS-CONTEXT] TypeError: cannot unpack non-iterable ellipsis object
+  PMD: docs/api/validators.md:79 [RUNS-PAGE] ValueError: coverage outside [0, 1]: min = 1.05, max = 1.05 (a coverage rate is a proportion)
+  PMD: docs/tutorials/uncertainty.md:289 [FAILS-CONTEXT] NameError: name 'conformal' is not defined
+  Sybil+pre: docs/api/cv_financial.md:79 [FAILS-CONTEXT] TypeError: cannot unpack non-iterable ellipsis object
+  Sybil+pre: docs/api/validators.md:79 [RUNS-PAGE] ValueError: coverage outside [0, 1]: min = 1.05, max = 1.05 (a coverage rate is a proportion)
+  Sybil+pre: docs/tutorials/uncertainty.md:289 [FAILS-CONTEXT] ValueError: predictions (100) and actuals (50) must have same length
+  PMD+pre: docs/api/cv_financial.md:79 [FAILS-CONTEXT] TypeError: cannot unpack non-iterable ellipsis object
+  PMD+pre: docs/api/validators.md:79 [RUNS-PAGE] ValueError: coverage outside [0, 1]: min = 1.05, max = 1.05 (a coverage rate is a proportion)
+  PMD+pre: docs/tutorials/uncertainty.md:289 [FAILS-CONTEXT] NameError: name 'conformal' is not defined
+
+Outside C scope (42 fences): pass / API-type / context-type
+      Sybil: 15 / 5 / 22
+        PMD: 15 / 5 / 22
+  Sybil+pre: 16 / 5 / 21
+    PMD+pre: 16 / 5 / 21
+   AST+bind: 40 / 2 / 0

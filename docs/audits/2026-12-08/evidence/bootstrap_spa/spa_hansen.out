@@ -1,0 +1,5 @@
+max |kappa - arch implied kernel| = 6.939e-18
+omega^2 prototype [1.922016 4.084832 4.621208]
+max |prototype - arch _KernelVariance| = 1.776e-15
+max |prototype - direct O(n^2) loop|   = 8.882e-16
+stationary bootstrap mean block length 6.992 (target 7)

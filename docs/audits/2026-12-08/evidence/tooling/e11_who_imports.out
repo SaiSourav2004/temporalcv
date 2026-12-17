@@ -1,0 +1,36 @@
+temporalcv 2.3.0 from <repo>/src/temporalcv/__init__.py
+
+statsmodels: loaded=True
+    temporalcv/__init__.py:66  from temporalcv.bagging import (
+    temporalcv/bagging/__init__.py:54  from temporalcv.bagging.strategies import (
+    temporalcv/bagging/strategies/__init__.py:5  from temporalcv.bagging.strategies.residual_bootstrap import (
+    temporalcv/bagging/strategies/residual_bootstrap.py:35  from statsmodels.tsa.seasonal import STL
+pandas: loaded=True
+    temporalcv/__init__.py:66  from temporalcv.bagging import (
+    temporalcv/bagging/__init__.py:54  from temporalcv.bagging.strategies import (
+    temporalcv/bagging/strategies/__init__.py:5  from temporalcv.bagging.strategies.residual_bootstrap import (
+    temporalcv/bagging/strategies/residual_bootstrap.py:35  from statsmodels.tsa.seasonal import STL
+matplotlib: loaded=False
+sklearn: loaded=True
+    temporalcv/__init__.py:113  from temporalcv.cv import (
+    temporalcv/cv.py:60  from sklearn.base import clone
+scipy: loaded=True
+    temporalcv/__init__.py:66  from temporalcv.bagging import (
+    temporalcv/bagging/__init__.py:54  from temporalcv.bagging.strategies import (
+    temporalcv/bagging/strategies/__init__.py:5  from temporalcv.bagging.strategies.residual_bootstrap import (
+    temporalcv/bagging/strategies/residual_bootstrap.py:35  from statsmodels.tsa.seasonal import STL
+arch: loaded=False
+patsy: loaded=True
+    temporalcv/__init__.py:189  from temporalcv.lag_selection import (
+    temporalcv/lag_selection.py:37  from statsmodels.tsa.ar_model import AutoReg
+
+temporalcv submodules loaded eagerly (23): _serialization, _typing, bagging, changepoint, conformal, conformance, cv, cv_financial, diagnostics, gates, guardrails, hac, inference, lag_selection, metrics, persistence, protocols, regimes, simulators, stationarity, statistical_tests, tags, validators
+
+Eagerly loaded temporalcv modules importing each package at module level:
+  statsmodels (3): temporalcv.bagging.strategies.residual_bootstrap, temporalcv.lag_selection, temporalcv.stationarity
+  pandas (1): temporalcv.changepoint
+  matplotlib (0): -
+  sklearn (2): temporalcv.cv, temporalcv.cv_financial
+  scipy (1): temporalcv.statistical_tests
+  arch (0): -
+  patsy (0): -

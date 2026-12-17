@@ -1,0 +1,15 @@
+run_benchmark.py:406-409
+  406:     # Build adapters (using first dataset's frequency for season_length)
+  407:     # For proper per-frequency adapters, we'd need to run each dataset separately
+  408:     # For simplicity, using monthly seasonality as default
+  409:     adapters = build_adapters(args.models, season_length=12)
+  lines containing 'build_adapters(': [81, 409]
+M4 hourly, official origins
+  M4-info.csv sha256=26a75cc9b9f65e351b39b0bdbb7e3464ac837df0baf541ab55abdd2ba1a14c88
+  M4-info hourly rows=414, Frequency values=[np.int64(24)]
+  Horizon values=[np.int64(48)]
+  Hourly-train.csv sha256=ea59b7783573c49077a835ab6465c7d66f1474783360f310988a9a737fbca62f
+  Hourly-test.csv sha256=71a57fccb15e534d973626ada4fb87febf789e9317715b7cc6dd3b5f90db6f42
+  season  1: pooled MAE over 414 series x 48 = 1218.06
+  season 12: pooled MAE over 414 series x 48 = 1452.53
+  season 24: pooled MAE over 414 series x 48 = 353.86

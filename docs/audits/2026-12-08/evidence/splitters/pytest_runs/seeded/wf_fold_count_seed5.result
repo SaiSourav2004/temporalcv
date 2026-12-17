@@ -1,0 +1,2 @@
+== correction wf_fold_count: pytest exit code 1; passed 28; failed 1
+FAILED tests/property/test_cv_invariants.py::TestSplitInfoInvariants::test_split_indices_monotonic

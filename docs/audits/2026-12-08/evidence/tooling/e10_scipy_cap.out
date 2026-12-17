@@ -1,0 +1,4 @@
+Using Python 3.10.22 environment at: venvs/np1230
+error: No solution found when resolving dependencies
+  cause: Because scipy==1.7.2 depends on numpy>=1.16.5,<1.23.0 and you require numpy==1.23.0, we can conclude that your requirements and scipy==1.7.2 are incompatible.
+         And because you require scipy==1.7.2, we can conclude that your requirements are unsatisfiable.

@@ -1,0 +1,22 @@
+PurgedKFold(n_splits=5), middle fold (index 2)
+n=  200 purge_gap= 0 embargo_pct=0.000 n_embargo=  0 | test=[80,119] excluded_after_test=  0 max()=  0 additive=  0 | n_purged=0 n_embargoed=0
+n=  200 purge_gap= 0 embargo_pct=0.010 n_embargo=  2 | test=[80,119] excluded_after_test=  2 max()=  2 additive=  2 | n_purged=0 n_embargoed=2
+n=  200 purge_gap= 0 embargo_pct=0.020 n_embargo=  4 | test=[80,119] excluded_after_test=  4 max()=  4 additive=  4 | n_purged=0 n_embargoed=4
+n=  200 purge_gap= 5 embargo_pct=0.000 n_embargo=  0 | test=[80,119] excluded_after_test=  5 max()=  5 additive=  5 | n_purged=10 n_embargoed=0
+n=  200 purge_gap= 5 embargo_pct=0.010 n_embargo=  2 | test=[80,119] excluded_after_test=  5 max()=  5 additive=  7 | n_purged=8 n_embargoed=2
+n=  200 purge_gap= 5 embargo_pct=0.020 n_embargo=  4 | test=[80,119] excluded_after_test=  5 max()=  5 additive=  9 | n_purged=6 n_embargoed=4
+n= 1000 purge_gap= 0 embargo_pct=0.000 n_embargo=  0 | test=[400,599] excluded_after_test=  0 max()=  0 additive=  0 | n_purged=0 n_embargoed=0
+n= 1000 purge_gap= 0 embargo_pct=0.010 n_embargo= 10 | test=[400,599] excluded_after_test= 10 max()= 10 additive= 10 | n_purged=0 n_embargoed=10
+n= 1000 purge_gap= 0 embargo_pct=0.020 n_embargo= 20 | test=[400,599] excluded_after_test= 20 max()= 20 additive= 20 | n_purged=0 n_embargoed=20
+n= 1000 purge_gap= 5 embargo_pct=0.000 n_embargo=  0 | test=[400,599] excluded_after_test=  5 max()=  5 additive=  5 | n_purged=10 n_embargoed=0
+n= 1000 purge_gap= 5 embargo_pct=0.010 n_embargo= 10 | test=[400,599] excluded_after_test= 10 max()= 10 additive= 15 | n_purged=5 n_embargoed=10
+n= 1000 purge_gap= 5 embargo_pct=0.020 n_embargo= 20 | test=[400,599] excluded_after_test= 20 max()= 20 additive= 25 | n_purged=5 n_embargoed=20
+
+PurgedWalkForward(n_splits=3, test_size=50, purge_gap=5, embargo_pct=0.02), n=400
+  fold 0: train=[0,244] test=[250,299] gap_before_test=5 n_purged=0 n_embargoed=0
+  fold 1: train=[0,294] test=[300,349] gap_before_test=5 n_purged=0 n_embargoed=0
+  fold 2: train=[0,344] test=[350,399] gap_before_test=5 n_purged=0 n_embargoed=0
+PurgedWalkForward(n_splits=3, test_size=50, purge_gap=0, embargo_pct=0.05), n=400
+  fold 0: train=[0,249] test=[250,299] gap_before_test=0 n_purged=0 n_embargoed=0
+  fold 1: train=[0,299] test=[300,349] gap_before_test=0 n_purged=0 n_embargoed=0
+  fold 2: train=[0,349] test=[350,399] gap_before_test=0 n_purged=0 n_embargoed=0

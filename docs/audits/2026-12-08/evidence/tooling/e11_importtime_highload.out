@@ -1,0 +1,46 @@
+load average at start: ['101.12', '37.12', '15.21']
+load average at end:   ['156.68', '62.17', '24.89']
+
+`import temporalcv`, cumulative ms over 3 runs: 5192, 3655, 4377; median 4377
+
+15 largest cumulative imports (mean of 3 runs, ms; share of the mean total):
+    4379.5   99.4%  temporalcv
+    3286.3   74.6%  temporalcv.bagging
+    3005.0   68.2%  temporalcv.bagging.strategies
+    3003.7   68.1%  temporalcv.bagging.strategies.residual_bootstrap
+    3003.4   68.1%  statsmodels.tsa.seasonal
+    1866.1   42.3%  statsmodels.tsa.seasonal._seasonal
+    1862.7   42.3%  statsmodels.tsa.filters.filtertools
+    1852.9   42.0%  scipy.signal._support_alternative_backends
+    1666.7   37.8%  scipy.signal._signal_api
+    1131.7   25.7%  statsmodels.tsa
+    1129.7   25.6%  statsmodels.tools._test_runner
+    1129.7   25.6%  statsmodels.tools
+    1120.4   25.4%  statsmodels.tools.tools
+     851.8   19.3%  scipy.signal._peak_finding
+     848.3   19.2%  scipy.stats
+
+Self time summed over every module of a top-level package (mean of 3 runs, ms):
+    2092.8   47.5%  scipy
+     406.7    9.2%  pandas
+     340.4    7.7%  statsmodels
+     297.8    6.8%  numpy
+     176.3    4.0%  sklearn
+     125.8    2.9%  pyarrow
+     106.5    2.4%  temporalcv
+      94.3    2.1%  formulaic
+      94.1    2.1%  narwhals
+      84.9    1.9%  rich
+      37.8    0.9%  joblib
+      34.0    0.8%  asyncio
+
+Proxy `import numpy, scipy.stats, sklearn.base, sklearn.model_selection` in dev313 (pandas installed): cumulative ms 3465, 2591, 2749; median 2749; pandas in sys.modules: True; ratio temporalcv/proxy (medians) = 1.6
+
+Proxy `import numpy, scipy.stats, sklearn.base, sklearn.model_selection` in e11nopandas: cumulative ms 2141, 2850, 2687; median 2687; pandas in sys.modules: False; ratio temporalcv/proxy (medians) = 1.6
+
+After a bare `import temporalcv`:
+{'statsmodels': True, 'pandas': True, 'matplotlib': False, 'sklearn': True, 'scipy': True, 'arch': False, 'patsy': True, 'numpy': True}
+modules loaded: 1879
+temporalcv from <repo>/src/temporalcv/__init__.py
+
+driver python 3.13.17; child interpreter: $PY

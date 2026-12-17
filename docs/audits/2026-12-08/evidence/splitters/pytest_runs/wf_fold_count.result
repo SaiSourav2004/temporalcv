@@ -1,0 +1,3 @@
+== correction wf_fold_count: pytest exit code 1; passed 2740; failed 2
+FAILED tests/property/test_cv_invariants.py::TestCVCoreInvariants::test_train_precedes_test
+FAILED tests/property/test_cv_invariants.py::TestTestSizeInvariants::test_test_size_respected

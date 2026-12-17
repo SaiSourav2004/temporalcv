@@ -1,0 +1,20 @@
+evidence/replication/parity_probes.py:89: UserWarning: SplitConformalPredictor assumes exchangeability (i.i.d. data). For time series, consider AdaptiveConformalPredictor instead.
+  scp.calibrate(preds, actuals)
+pinball tau=0.1 vs sklearn mean_pinball_loss               temporalcv=0.2141880859  reference=0.2141880859  |diff|=0.00e+00
+pinball tau=0.5 vs sklearn mean_pinball_loss               temporalcv=0.2051254702  reference=0.2051254702  |diff|=0.00e+00
+pinball tau=0.9 vs sklearn mean_pinball_loss               temporalcv=0.1960628546  reference=0.1960628546  |diff|=0.00e+00
+direction Brier (2-class) vs sklearn brier_score_loss      temporalcv=0.1853969461  reference=0.1853969461  |diff|=0.00e+00
+PR-AUC (trapezoid) vs sklearn average_precision_score      temporalcv=0.7983733073  reference=0.799903111  |diff|=1.53e-03
+Huber delta=1 vs mean(scipy.special.huber)                 temporalcv=1.113120468  reference=1.113120468  |diff|=0.00e+00
+CRPS N(0,1) at y=0 (20k samples) vs closed form            temporalcv=0.6843260926  reference=0.2336949773  |diff|=4.51e-01
+theoretical_ar1_mse_bound phi=0.9 h=1                      temporalcv=1  reference=1  |diff|=0.00e+00
+theoretical_ar1_mse_bound phi=0.9 h=4                      temporalcv=2.997541  reference=2.997541  |diff|=0.00e+00
+theoretical_ar1_mse_bound phi=0.5 h=3                      temporalcv=1.3125  reference=1.3125  |diff|=0.00e+00
+CPCV N=6 k=2: splits yielded=15  get_n_splits()=15  C(6,2)=15  paths k/N*C(N,k)=5
+WalkForwardCV(h=3, sliding w=40) vs TimeSeriesSplit(gap=2): identical=False
+WalkForwardCV(h=3, sliding w=40) vs TimeSeriesSplit(gap=3): identical=True
+  first fold temporalcv: train [52 91] test [95 99]
+split conformal n=50 alpha=0.05: half-width vs score rank k=49 temporalcv=50  reference=49  |diff|=1.00e+00
+  exact marginal coverage at rank k: k/(n+1) = 0.9608; at rank 50: 0.9804
+PELT on a mean shift at index 53 (n=113, sd 0.3): temporalcv changepoints=[50, 55]
+  ruptures Pelt(jump=1) same cost and penalty: breakpoints=[53]

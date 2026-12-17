@@ -1,0 +1,19 @@
+temporalcv 2.3.0
+configurations: 4800; raised ValueError: 2522; yielded folds: 2278
+configurations that emitted any warning during split(): 0
+[fold count == n_splits] tested=2278 violations=0
+[get_n_splits() == folds yielded] tested=2278 violations=0
+[test size == test_blocks * block_size] tested=2278 violations=0
+[gap rows == gap_blocks * block_size] tested=2278 violations=0
+[whole blocks only (train from 0, block-aligned)] tested=2278 violations=0
+[no empty/out-of-range/overlap/order fault] tested=2278 violations=0
+[test folds disjoint] tested=2278 violations=0
+[most recent row (n-1) is tested] tested=2278 violations=886
+    example: n=8 {'n_splits': 1, 'block_size': 3, 'gap_blocks': 0, 'test_blocks': None}: last tested row 5, rows 6..7 never used
+most-recent rows never used: max 19, mean 1.12 over 2278 configs
+n=119 BlockedTimeSeriesCV(3, block_size=20, gap_blocks=1, test_blocks=1): [(0, 19, 40, 59), (0, 39, 60, 79), (0, 59, 80, 99)]
+n=119 sklearn TimeSeriesSplit(3, test_size=20, gap=20): [(0, 38, 59, 78), (0, 58, 79, 98), (0, 78, 99, 118)]
+n=0 BlockedTimeSeriesCV(n_splits=3): ValueError: Not enough blocks (0) for requested configuration. Need at least 3 blocks (min_train=1, gap=1, test=1)
+n=1 BlockedTimeSeriesCV(n_splits=3): ValueError: Not enough blocks (1) for requested configuration. Need at least 3 blocks (min_train=1, gap=1, test=1)
+n=2 BlockedTimeSeriesCV(n_splits=3): ValueError: Not enough blocks (2) for requested configuration. Need at least 3 blocks (min_train=1, gap=1, test=1)
+n=5 BlockedTimeSeriesCV(n_splits=3): yielded 3

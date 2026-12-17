@@ -1,0 +1,8 @@
+=== G5: ResidualBootstrap slope attenuation (100 paths x 50 samples) ===
+  case A: original slope 0.790 +/- 0.004 | ResidualBootstrap 0.484 +/- 0.008 (ratio 0.611) | MovingBlockBootstrap 0.782 +/- 0.004 (ratio 0.989)
+          per-path ResidualBootstrap ratio, 10th-90th percentile: 0.497-0.728
+  case B: original slope 0.791 +/- 0.007 | ResidualBootstrap 0.257 +/- 0.006 (ratio 0.325) | MovingBlockBootstrap 0.792 +/- 0.007 (ratio 1.001)
+          per-path ResidualBootstrap ratio, 10th-90th percentile: 0.228-0.412
+  case C: original slope 0.796 +/- 0.008 | ResidualBootstrap 0.798 +/- 0.010 (ratio 1.003) | MovingBlockBootstrap 0.798 +/- 0.008 (ratio 1.003)
+          per-path ResidualBootstrap ratio, 10th-90th percentile: 0.932-1.082
+  A = X is y_{t-1} (AR(1) phi=0.8); B = exogenous i.i.d. X; C = exogenous smooth X

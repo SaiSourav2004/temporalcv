@@ -1,0 +1,7 @@
+=== G10: TimeSeriesBagger(random_state=42), two independent fits ===
+  Ridge()                                                    identical predictions: True   max |diff| = 0.000e+00
+      per-estimator random_state after fit: ['None']
+  RandomForestRegressor(n_estimators=20, random_state=None)  identical predictions: False  max |diff| = 3.388e-02
+      per-estimator random_state after fit: ['None']
+  RandomForestRegressor(n_estimators=20, random_state=0)     identical predictions: True   max |diff| = 0.000e+00
+      per-estimator random_state after fit: ['0']

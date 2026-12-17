@@ -1,0 +1,14 @@
+GitHub Pages https://brandon-behring.github.io/temporalcv/: Last-Modified=Tue, 08 Dec 2026 16:53:17 GMT Sphinx VERSION=2.3.0
+  docs.yml run 48110904984: 2026-12-08T16:50:24Z e0d6106 event=push conclusion=success
+  docs.yml run 35762812331: 2026-09-22T17:46:10Z 55b87d9 event=push conclusion=success
+  docs.yml run 34274587407: 2026-09-08T20:24:10Z 930c86a event=push conclusion=success
+  docs.yml run 27514066446: 2026-06-14T22:29:23Z b3b5f7a event=push conclusion=success
+  docs.yml run 27513879425: 2026-06-14T22:21:18Z 0aa1d62 event=push conclusion=success
+main is at e0d6106 (2026-12-08T16:50:20Z)
+
+Latest docs.yml run 48110904984 log:
+  sphinx-build -W --keep-going -b html . _build/html
+  Running Sphinx v9.0.4
+  myst v5.2.0
+  build succeeded.
+  WARNING lines: 0; myst.xref_missing: 0

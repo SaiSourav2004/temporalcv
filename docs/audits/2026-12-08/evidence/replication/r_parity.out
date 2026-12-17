@@ -1,0 +1,9 @@
+DM h=1: temporalcv=-1.835086  R acf=-1.835086  R bartlett=-1.835086  statsmodels(lags=h-1)=-1.835086
+DM h=4: temporalcv=-1.403655  R acf=-1.360860  R bartlett=-1.405716  statsmodels(lags=h-1)=-1.405716
+LRV bartlett           L=4: temporalcv=2.1676501885  sandwich lrvar(bw=5)*n=2.1676501885
+LRV parzen             L=4: temporalcv=2.0911339840  sandwich lrvar(bw=5)*n=2.0911339840
+LRV quadratic_spectral L=4: temporalcv=2.3943597144  sandwich lrvar(bw=5)*n=2.4051446655
+bandwidth andrews/bartlett: temporalcv=7  sandwich bwAndrews=7.6552 (bw = L+1 convention)
+bandwidth newey_west/bartlett: temporalcv=5  sandwich bwNeweyWest=5.1616
+ADF NP real GNP ct k=2: temporalcv=-2.935427  urca ur.df=-2.935427  arch ADF=-2.935427
+PP  NP real GNP ct:     temporalcv=-2.026151  urca ur.pp(short)=-2.426196  arch PhillipsPerron=-1.892804  (DF with 0 lags = -2.026151)

@@ -1,0 +1,100 @@
+query 'import temporalcv': total_count=338 returned=300 literal_lowercase=14
+query 'from temporalcv': total_count=387 returned=300 literal_lowercase=22
+query 'temporalcv language:python': total_count=242 returned=242 literal_lowercase=5
+query 'temporalcv extension:txt': total_count=3 returned=3 literal_lowercase=1
+query 'temporalcv extension:toml': total_count=0 returned=0 literal_lowercase=0
+query 'temporalcv extension:ipynb': total_count=17 returned=17 literal_lowercase=0
+query 'temporalcv repo:brandon-behring/temporalcv': total_count=0 returned=0 literal_lowercase=0
+
+candidate files fetched and checked: 353
+classification counts: {'TOKEN-ONLY (e.g. TemporalCV class)': 327, 'MENTIONS (lowercase, no import)': 26}
+
+== NON-OWNER files that are not TOKEN-ONLY
+  MENTIONS (lowercase, no import)  EST-team-project/Qurious  docs/phase-2/01-analysis/research/모델비교-시간순서평가-조사.md
+      | R3 | 퍼지 · 엠바고 | 원저 7장 「Cross-Validation in Finance」 — 7.3 Why K-Fold CV Fails · 7.4 Purged K-Fold CV · 7.4.1
+  MENTIONS (lowercase, no import)  EST-team-project/Qurious  docs/phase-2/01-analysis/research/배경조사/2026-10-14-모델비교-시간순서평가.md
+      | R3 | 퍼지 · 엠바고 | 원저 목차: 7장 「Cross-Validation in Finance」 — 7.3 Why K-Fold CV Fails in Finance · 7.4 A Solutio
+  MENTIONS (lowercase, no import)  IrishNova/etl_project  research_notes/Sales pipeline forecasting methods/backtesting_and_metrics.md
+      - Python tooling: scikit-learn `TimeSeriesSplit` is an expanding-window splitter (train starts at the beginnin
+  MENTIONS (lowercase, no import)  Josiahgodfrey/Bettory  docs/RESEARCH-PHASE4-TUNING.md
+      - Nested CV for time series [S]: https://temporalcv.readthedocs.io/en/latest/auto_examples/07_nested_cv_tuning
+  MENTIONS (lowercase, no import)  LOEK-RS/FOSSGIS2025-examples  mlr3.qmd
+      - `mlr3spatiotemporalcv` implements spatial cross-validation methods in the workflow -- <https://mlr3spatiotem
+  MENTIONS (lowercase, no import)  Rodantmat/Alphadog  nba/NBA_HONEST_REBUILD.md
+      - Look-ahead detection: https://dev.to/tradevodata/how-to-detect-lookahead-bias-in-a-backtest-a-practical-chec
+  MENTIONS (lowercase, no import)  andresbetov/hierarchical-clustering-portfolio-selector  feature_list.json
+      "description": "Cierre del hito v0.1.0 'estable y correcta': (1) CHANGELOG.md con entrada [0.1.0] completa (Ad
+  MENTIONS (lowercase, no import)  geocompx/geocompx.org  post/2025/sml-bp4/index.qmd
+      - `mlr3spatiotemporalcv` implements spatial cross-validation methods in the workflow -- <https://mlr3spatiotem
+  MENTIONS (lowercase, no import)  idatomine/Women-in-AI-tdt4173  research/02_kaggle_and_modeling_techniques.md
+      - temporalcv `PurgedKFold` (`purge_gap`, `embargo_pct`; it suggests an embargo of at
+  MENTIONS (lowercase, no import)  latin-ocr/doctorisecstati01unkngoog  doctorisecstati01unkngoog_0347.txt
+      cupiscentia sensitiva sit vitiosa, concupi· propter proprium, carnale temporalcve
+  MENTIONS (lowercase, no import)  luotiandong799-coder/AI-Skills  00_AI智慧进化研究主线.md
+      - 实拉：三轮独立 ≥2 域交叉、结论不复用。A=MDPI Energies 19(15) 3552 全文 87,081 字符 + arXiv 2609.37273 EC.2.2 快照/ar5iv + temporalc
+  MENTIONS (lowercase, no import)  luotiandong799-coder/AI-Skills  memory/co-learn/doubao/2026-11-11/2026-11-11_学习轮r734A_给豆包.md
+      | `temporalcv.readthedocs.io/en/stable/api/metrics.html` | 逐字 `L(y,q;τ)=τ·max(y−q,0)+(1−τ)·max(q−y,0)`、`CRPS=E
+  MENTIONS (lowercase, no import)  luotiandong799-coder/AI-Skills  memory/co-learn/workbuddy/2026-11-11_学习轮r734A_PDI预测_预测对象形态与评分规则族.md
+      | `temporalcv.readthedocs.io/en/stable/api/metrics.html` | 逐字 `L(y,q;τ)=τ·max(y−q,0)+(1−τ)·max(q−y,0)`、`CRPS=E
+  MENTIONS (lowercase, no import)  luotiandong799-coder/AI-Skills  meta/pdi-forecasting/SKILL.md
+      - **r734A-2 ★coverage 与 width 必须作为联合约束，且只有 proper interval score 能把两者折成一个数**：MDPI §6.2 逐字 "A calibrated interv
+  MENTIONS (lowercase, no import)  oleksandrsafandulaKSE/AirAlerts-TimeSeries-Analysis_ai_school  air-alert-forecasting-research/results/ts_cv_purging.json
+      "url": "Bergmeir & Benitez 2012: https://doi.org/10.1016/j.ins.2011.12.028 (record: https://research.monash.ed
+  MENTIONS (lowercase, no import)  redshiftzero/testing-tutorial  improved_playground.py
+      from pipeline.temporalcv import make_fake_todays
+  MENTIONS (lowercase, no import)  redshiftzero/testing-tutorial  playground.py
+      from pipeline.temporalcv import make_fake_todays
+  MENTIONS (lowercase, no import)  redshiftzero/testing-tutorial  slides/testdev.rst
+      from pipeline.temporalcv import make_fake_todays
+  MENTIONS (lowercase, no import)  redshiftzero/testing-tutorial  tests/test_pipeline.py
+      from pipeline.temporalcv import make_fake_todays
+  MENTIONS (lowercase, no import)  rhyslwells/Time-Series-Project  working_notes/10_generic_model/notes.md
+      - [temporalcv M4 benchmark](https://temporalcv.readthedocs.io/en/latest/benchmarks.html)
+  MENTIONS (lowercase, no import)  rupeshbharambe24/Gridalytics  docs/research_angles.md
+      - temporalcv / tsauditor docs — ⚠️ the "differenced target + lags encode current value" claim
+  MENTIONS (lowercase, no import)  shuretokki/tikungcrops  tests/test_forecast_leakage.py
+      The leakage tests follow the anti-pattern idea in temporalcv's testing strategy: change only
+  MENTIONS (lowercase, no import)  tinySage/wobble-an-ai-learning-site  content/lessons/time-series.json
+      "title": "temporalcv: walk-forward CV model card",
+  MENTIONS (lowercase, no import)  tranhoang31251027696/PHARMACEUTICAL-COLD-CHAIN-MONITORING-  code/reproduction/vendor/eval_toolkit_full/src/eval_toolkit/splits.py
+      # Adapted from temporalcv (Behring 2026) for the financial / forecasting
+  MENTIONS (lowercase, no import)  unloan83/Portfolio  reports/Hindcast test prompt design.md
+      The **benchmark must include dividends** because the stocks do. Comparing adjusted stock prices with the Nifty
+  MENTIONS (lowercase, no import)  ventiduke/lifetime-value-modeling  research_notes/Modern LTV modeling approaches/adjacent_approaches.md
+      - [SNIP] Overlapping label windows: when labels are built over overlapping time windows, standard k-fold leaks
+
+== OWNER files found by code search: 0
+
+non-owner repositories with a real import or requirement line: 0 []
+
+== OWNER (brandon-behring) public non-fork repositories checked via SBOM: 29
+  book-scaffold-astro: SBOM unavailable (hring/book-scaffold-astro/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  book-template-astro: SBOM unavailable (hring/book-template-astro/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  brandon-behring: SBOM unavailable (n-behring/brandon-behring/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  causal_inference_mastery: SBOM unavailable (/causal_inference_mastery/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  claude-ablation-lab: SBOM unavailable (hring/claude-ablation-lab/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  claude-books: SBOM unavailable (ndon-behring/claude-books/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  deploy-workflows: SBOM unavailable (-behring/deploy-workflows/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  dlai-study-notes: SBOM unavailable (-behring/dlai-study-notes/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  double_ml_time_series: SBOM unavailable (ing/double_ml_time_series/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  eval-toolkit: SBOM unavailable (ndon-behring/eval-toolkit/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  guides: SBOM unavailable (os/brandon-behring/guides/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  guides-ai-engineering: SBOM unavailable (ing/guides-ai-engineering/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  guides-experimentation: SBOM unavailable (ng/guides-experimentation/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  guides-shared-style: SBOM unavailable (hring/guides-shared-style/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  guides-tooling: SBOM unavailable (on-behring/guides-tooling/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  insurance-ai-toolkit: SBOM unavailable (ring/insurance-ai-toolkit/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  ir-eval: SBOM unavailable (s/brandon-behring/ir-eval/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  llm-eval: SBOM unavailable (/brandon-behring/llm-eval/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  mathematical-guides-transformers: SBOM unavailable (tical-guides-transformers/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  prompt-injection-detection-prototype: SBOM unavailable (ction-detection-prototype/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  prompt-injection-portfolio: SBOM unavailable (rompt-injection-portfolio/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  research-agent: SBOM unavailable (on-behring/research-agent/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  research_toolkit: SBOM unavailable (-behring/research_toolkit/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  rl_and_control: SBOM unavailable (on-behring/rl_and_control/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  runpod-deploy: SBOM unavailable (don-behring/runpod-deploy/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  ssm-foundations: SBOM unavailable (n-behring/ssm-foundations/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  temporalcv: SBOM unavailable (randon-behring/temporalcv/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  transformers-systems: SBOM unavailable (ring/transformers-systems/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  transformers-systems-lab: SBOM unavailable (/transformers-systems-lab/dependency-graph/sbom failed: gh: Not Found (HTTP 404))
+  (repositories not printed above have no temporalcv entry in their SBOM)

@@ -1,0 +1,2 @@
+MovingBlockBootstrap(b=5): MC var*=9.818171e-03 +/- 6.9e-05 (40000 draws)  exact=9.864641e-03  z=-0.67
+StationaryBootstrap(L=5): MC var*=8.253449e-03 +/- 5.8e-05 (40000 draws)  exact=8.272653e-03  z=-0.33

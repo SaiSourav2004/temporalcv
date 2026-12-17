@@ -1,0 +1,6 @@
+=== G7: json.dumps(NestedWalkForwardCV(...).fit(...).get_result().to_dict()) ===
+  json.dumps raised TypeError: Object of type int64 is not JSON serializable
+  values the json encoder rejects:
+    $.inner_cv_results[0].best_idx -> numpy.int64 = np.int64(1)
+    $.inner_cv_results[1].best_idx -> numpy.int64 = np.int64(1)
+    $.inner_cv_results[2].best_idx -> numpy.int64 = np.int64(0)
