@@ -1,6 +1,6 @@
 # SPECIFICATION.md - temporalcv
 
-**Version**: 2.4.0 | **Last Updated**: 2026-12-17
+**Version**: 2.4.1 | **Last Updated**: 2026-12-21
 **Status**: AUTHORITATIVE (changes require Amendment Process)
 
 This document freezes all parameters, thresholds, and mathematical definitions. Changes must follow the Amendment Process in AI_CONTEXT.md.
