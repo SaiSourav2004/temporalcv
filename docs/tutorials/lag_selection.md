@@ -175,15 +175,18 @@ cv = WalkForwardCV(
 ### Rule of Thumb
 
 ```
-feature_lags <= horizon
+feature_lag >= horizon
 ```
 
-If you're forecasting 5 steps ahead, including lags beyond 5 may leak information:
+A forecast of `y[t]` made `h` steps ahead is made at time `t - h`, so the newest value it can use is
+`y[t - h]`. A feature with a shorter lag is not known when the forecast is made, and using it leaks
+the future into the features. Older lags are always available; whether they help is a question of
+fit, not of leakage.
 
 ```python
-# For h=5 forecasting
-# SAFE: y[t-1], ..., y[t-5] as features
-# RISKY: y[t-6], y[t-7]... might be fine, but need careful validation
+# For h=5 forecasting of y[t]
+# SAFE: y[t-5], y[t-6], y[t-7], ... (known at the forecast origin, t-5)
+# LEAK: y[t-1], ..., y[t-4] (not yet observed at the forecast origin)
 ```
 
 ### Multi-Step Strategies

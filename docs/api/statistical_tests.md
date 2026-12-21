@@ -46,9 +46,11 @@ graph TD
   - `dm_test(errors1, errors2, h=5)` for 5-step forecasts
   - HAC variance needs correct horizon for bandwidth
 
-- **Comparing raw p-values across horizons**
-  - Use `compare_horizons()` for consistent comparison
-  - Accounts for sample size differences
+- **Comparing horizons with the errors of one horizon**
+  - The errors of an h-step forecast are a different series for each h: compute them for each
+    horizon and call `dm_test(errors_1_h, errors_2_h, h=h)`
+  - `compare_horizons()` does not do this yet: it tests the one pair of series it is given at every
+    `h` (see its section below)
 
 **See Also**: [Example 03](../tutorials/examples_index.md#03-statistical-tests), [Example 13](../tutorials/examples_index.md#13-macro-gdp), [Example 18](../tutorials/examples_index.md#18-nested-dm-test-failure)
 
@@ -607,7 +609,17 @@ class MultiHorizonResult:
 
 ### `compare_horizons`
 
-Compare two models across multiple forecast horizons using DM tests.
+Run the DM test on one pair of error series with the settings of several horizons.
+
+```{warning}
+Known issue ([#118](https://github.com/brandon-behring/temporalcv/issues/118)). The function takes
+one pair of error series and tests that same pair at every `h`; only the bandwidth and the
+small-sample factor change with `h`. The errors of an h-step forecast are a different series for
+each h, so the result is not a comparison across horizons, and a "degrading" pattern or a first
+insignificant horizon can come from one series alone. Until this is changed, compute the errors of
+each horizon and call `dm_test(errors_1_h, errors_2_h, h=h)` for each. `compare_models_horizons`
+has the same loop.
+```
 
 ```python
 def compare_horizons(
