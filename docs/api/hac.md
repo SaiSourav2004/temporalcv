@@ -79,8 +79,9 @@ optimal_bandwidth(residuals, method="andrews")    # AR(1) plug-in, Andrews 1991
 ```
 
 `floor(T^(1/3))` is a common heuristic at the Bartlett-optimal growth rate
-(ported from dml_ts); Newey-West (1994)'s own rule of thumb is
-`4·(T/100)^(2/9)` — that one is used by `compute_hac_variance`. The Andrews
+(ported from dml_ts). Newey and West (1994, eq. 2.2) use `4·(T/100)^(2/9)`
+as the pilot lag of their data-driven bandwidth, not as a bandwidth;
+`compute_hac_variance` uses it directly as its lag count. The Andrews
 plug-in uses the kernel-correct constants (`alpha(1)` for Bartlett —
 dml_ts applied `alpha(2)` to all kernels, so Andrews+Bartlett bandwidths
 deliberately differ from dml_ts).
@@ -94,6 +95,6 @@ deliberately differ from dml_ts).
 
 `temporalcv.compute_hac_variance` (in `statistical_tests`) is the
 DM-test-scoped scalar variant and deliberately does **not** delegate here:
-it uses `sum/(n-j)` autocovariances and the `4*(n/100)^(2/9)` bandwidth
-rule, and silently changing `dm_test`'s variance estimator would shift test
+it uses `sum/(n-j)` autocovariances and `4*(n/100)^(2/9)` lags (Newey and
+West's 1994 pilot lag, used directly), and silently changing `dm_test`'s variance estimator would shift test
 statistics. Use this module for everything else.

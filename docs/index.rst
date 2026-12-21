@@ -50,6 +50,7 @@ Installation
    :caption: Getting Started
 
    quickstart
+   known_issues
    guide/why_time_series_is_different
    guide/common_pitfalls
    guide/algorithm_decision_tree
@@ -102,6 +103,7 @@ Installation
    knowledge/notation
    testing_strategy
    validation_evidence
+   provenance
 
 .. toctree::
    :maxdepth: 1

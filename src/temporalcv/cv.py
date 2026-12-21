@@ -61,7 +61,7 @@ import numpy as np
 from sklearn.base import clone
 from sklearn.model_selection import BaseCrossValidator
 
-from temporalcv._serialization import date_to_json
+from temporalcv._serialization import _jsonify, date_to_json
 from temporalcv._typing import ArrayLike
 from temporalcv.tags import TemporalTags
 
@@ -585,19 +585,23 @@ class NestedCVResult:
     params_stability: float
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable mapping (outer_scores becomes a list)."""
+        """Return a JSON-serializable mapping.
+
+        Arrays become lists and numpy scalars become Python scalars, at any depth of
+        ``inner_cv_results`` and the parameter mappings, so ``json.dumps`` accepts the result.
+        """
         return {
             "schema_version": self.SCHEMA_VERSION,
-            "best_params": self.best_params,
+            "best_params": _jsonify(self.best_params),
             "outer_scores": np.asarray(self.outer_scores).tolist(),
-            "mean_outer_score": self.mean_outer_score,
-            "std_outer_score": self.std_outer_score,
-            "inner_cv_results": self.inner_cv_results,
+            "mean_outer_score": _jsonify(self.mean_outer_score),
+            "std_outer_score": _jsonify(self.std_outer_score),
+            "inner_cv_results": _jsonify(self.inner_cv_results),
             "n_outer_splits": self.n_outer_splits,
             "n_inner_splits": self.n_inner_splits,
             "scoring": self.scoring,
-            "best_params_per_fold": self.best_params_per_fold,
-            "params_stability": self.params_stability,
+            "best_params_per_fold": _jsonify(self.best_params_per_fold),
+            "params_stability": _jsonify(self.params_stability),
         }
 
 
@@ -678,7 +682,7 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
 
     See Also
     --------
-    CrossFitCV : Forward-only cross-fitting for debiased predictions.
+    CrossFitCV : Forward-only cross-fitting for out-of-fold predictions.
     sklearn.model_selection.TimeSeriesSplit : sklearn's built-in temporal splitter.
     gate_temporal_boundary : Verify gap enforcement meets requirements.
     """
@@ -1409,24 +1413,29 @@ class BlockedTimeSeriesCV(BaseCrossValidator):  # type: ignore[misc]
 
 
 # =============================================================================
-# CrossFitCV - Temporal Cross-Fitting for Debiased Metrics
+# CrossFitCV - Temporal Cross-Fitting for Out-of-Fold Predictions
 # =============================================================================
 
 
 class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
     """
-    Temporal cross-fitting for debiased out-of-sample predictions.
+    Temporal cross-fitting for out-of-fold predictions.
 
-    For each fold k:
-    - Train model on ALL data before fold k (forward-only)
-    - Predict on fold k (out-of-sample)
+    For each fold k, a model trained only on data before fold k (minus
+    ``extra_gap``) predicts fold k, so no observation is ever predicted by a
+    model that saw it. This removes the own-observation (overfitting) bias of
+    in-sample nuisance predictions. Cross-fitting does **not** remove
+    regularization bias: in Double ML that is handled by a Neyman-orthogonal
+    score, together with sufficiently fast nuisance convergence rates
+    (Chernozhukov et al. 2018). Unlike the random K-fold cross-fitting analysed
+    there, every fold here is trained on earlier data only, so fold 0 receives
+    no prediction.
 
-    This eliminates regularization bias by ensuring predictions are NEVER
-    made on training data. Unlike standard Double ML (random KFold), this
-    enforces strict temporal ordering.
-
-    Knowledge Tier: [T1] - Cross-fitting debiasing is established
-    (Chernozhukov et al. 2018). [T2] - Temporal adaptation with gap enforcement.
+    Knowledge Tier: [T1] - Cross-fitting removes own-observation overfitting
+    bias (Chernozhukov et al. 2018). [T2] - The forward-only temporal
+    adaptation: the DML guarantees are proved for random K-fold splits of
+    i.i.d. data and are not established for forward-only folds on dependent
+    data.
 
     Parameters
     ----------
@@ -1753,8 +1762,10 @@ def cross_fit_residualize(
     out-of-fold predictions over the *same* temporal fold sequence, so the two residual
     vectors are mutually aligned. This is the residual-on-residual seam that
     Frisch-Waugh-Lovell partialling-out and Double ML build on: regressing ``A_resid``
-    on ``B_resid`` recovers the orthogonalized (Neyman-orthogonal) parameter, with the
-    nuisance estimation bias cross-fitted away.
+    on ``B_resid`` is the partialling-out (Neyman-orthogonal) estimator. Out-of-fold
+    residuals remove own-observation overfitting bias; orthogonality makes the estimate
+    insensitive to first-order nuisance error, which still requires adequate nuisance
+    convergence rates.
 
     Parameters
     ----------
@@ -1794,8 +1805,9 @@ def cross_fit_residualize(
     the splitter a single time guarantees the shared coverage mask and is safe for
     single-use generator splitters.
 
-    Knowledge Tier: [T1] - Cross-fitted partialling-out / orthogonal residual-on-residual
-    estimation (Robinson 1988; Chernozhukov et al. 2018).
+    Knowledge Tier: [T1] - Partialling-out (Robinson 1988); [T2] - forward-only
+    cross-fitting (the DML guarantees of Chernozhukov et al. 2018 are proved for
+    random K-fold splits of i.i.d. data).
 
     Example
     -------
@@ -2384,7 +2396,7 @@ class NestedWalkForwardCV:
             )
 
         # Find best (highest score)
-        best_idx = np.argmax([r["mean_score"] for r in results])
+        best_idx = int(np.argmax([r["mean_score"] for r in results]))
         best_params = results[best_idx]["params"]
 
         cv_details = {

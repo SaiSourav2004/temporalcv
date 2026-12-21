@@ -86,13 +86,18 @@ Where γⱼ is the sample autocovariance at lag j:
 γⱼ = (1/n) Σₜ (d_t - d̄)(d_{t-j} - d̄)
 ```
 
-### 2.4 Automatic Bandwidth Selection [T1]
+### 2.4 Automatic Lag Count [T2]
 
-Andrews (1991) rule:
+Newey and West's (1994, eq. 2.2) pilot lag, used directly as the number of lags:
 
 ```
 bandwidth = floor(4 × (n/100)^(2/9))
 ```
+
+In Newey and West (1994) this formula sets the lag used to estimate the pilot quantities
+ŝ⁽⁰⁾ and ŝ⁽¹⁾; the bandwidth they then choose is m = [γ̂T^(1/3)]. Using the pilot lag as
+the bandwidth, as statsmodels also does, is a fixed rule rather than their data-driven one,
+hence the [T2] tag.
 
 For h-step forecasts, setting bandwidth = h - 1 is theoretically motivated (MA(h-1) structure).
 

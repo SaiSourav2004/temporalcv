@@ -9,7 +9,7 @@ Test categories:
 """
 
 from types import SimpleNamespace
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import Mock
 
 import numpy as np
@@ -597,14 +597,33 @@ class TestUnexpectedFitErrorsPropagate:
             select_lag_aic(generate_ar(100, [0.7], seed=2), max_lag=5)
 
     @pytest.mark.parametrize("method", ["aic", "bic"])
-    @pytest.mark.filterwarnings("ignore:The design matrix is rank-deficient")
     def test_zero_series_has_no_valid_gap(self, method: Literal["aic", "bic"]) -> None:
-        """A zero residual variance can give every lag a score of negative infinity."""
-        with (
-            np.errstate(divide="ignore"),
-            pytest.raises(ValueError, match="no finite information criterion"),
-        ):
+        """A zero series is rejected before any fit (#52)."""
+        with pytest.raises(ValueError, match="constant to numerical precision"):
             suggest_cv_gap(np.zeros(100), horizon=1, method=method)
+
+    @pytest.mark.parametrize(
+        "series",
+        [
+            np.zeros(100),
+            np.ones(100),
+            np.full(100, 5.0),
+            np.full(100, 1e6),
+            5.0 + np.random.default_rng(0).normal(0, 1e-12, 100),
+        ],
+        ids=["zeros", "ones", "five", "1e6", "five_plus_1e-12_noise"],
+    )
+    @pytest.mark.parametrize("select", [select_lag_aic, select_lag_bic, select_lag_pacf])
+    def test_series_constant_to_precision_raises(self, series: np.ndarray, select: Any) -> None:
+        """Every degenerate case of the 2026-12-08 audit (r1_lag52) raises; before, all but
+        the zero series returned an arbitrary lag (6, 3, 4 and 3 under BIC)."""
+        with pytest.raises(ValueError, match="constant to numerical precision"):
+            select(series)
+
+    def test_small_scale_series_is_not_rejected(self) -> None:
+        """The guard is relative: an AR(1) series at scale 1e-6 keeps its selected lag."""
+        y = generate_ar(300, [0.7], seed=3)
+        assert select_lag_bic(y * 1e-6).optimal_lag == select_lag_bic(y).optimal_lag
 
     def test_only_finite_scores_compete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Keep per-lag diagnostics, but select the best finite score."""

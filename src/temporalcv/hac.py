@@ -65,8 +65,9 @@ Knowledge Tiers
 [T1] Kernel choice and asymptotic optimality of QS: Andrews (1991).
 [T2] Automatic bandwidth m = floor(T^(1/3)): a common heuristic at the
      Bartlett-optimal T^(1/3) growth rate (ported from dml_ts). Newey &
-     West (1994)'s own rule of thumb is 4*(T/100)^(2/9) — used by
-     ``compute_hac_variance`` in statistical_tests, not here.
+     West (1994) use 4*(T/100)^(2/9) as the pilot lag of their data-driven
+     bandwidth; ``compute_hac_variance`` in statistical_tests uses it directly
+     as the lag count, not here.
 [T1] Andrews (1991) AR(1) plug-in (kernel-specific alpha constants) for
      the data-driven bandwidth option.
 [T1] AR(1) prewhitening and recoloring: Andrews & Monahan (1992).
@@ -326,8 +327,8 @@ def optimal_bandwidth(
     method : {"newey_west", "auto", "andrews"}, default "newey_west"
         - ``"newey_west"`` / ``"auto"``: ``floor(T**(1/3))`` — a common
           heuristic at the Bartlett-optimal growth rate, ported from
-          dml_ts (Newey & West 1994's own rule of thumb is
-          ``4*(T/100)**(2/9)``).
+          dml_ts (Newey & West 1994 use ``4*(T/100)**(2/9)`` as the
+          pilot lag of their data-driven bandwidth, not as a bandwidth).
         - ``"andrews"``: AR(1) plug-in (Andrews 1991) with kernel-specific
           constants — ``alpha(1)`` for Bartlett, ``alpha(2)`` for
           Parzen/QS (dml_ts used ``alpha(2)`` everywhere; deviation #6).

@@ -38,14 +38,14 @@ def check_gap_enforcement(n: int = 1000, gap: int = 5) -> BenchmarkResult:
     X = np.arange(n).reshape(-1, 1)
     y = np.arange(n)
 
-    # temporalcv with gap
-    cv_tcv = WalkForwardCV(n_splits=5, gap=gap, test_size=50)
+    # temporalcv: the gap is horizon + extra_gap rows
+    cv_tcv = WalkForwardCV(n_splits=5, horizon=gap, test_size=50)
     tcv_gaps = []
     for train_idx, test_idx in cv_tcv.split(X, y):
         gap_actual = test_idx[0] - train_idx[-1] - 1
         tcv_gaps.append(gap_actual)
 
-    # sklearn TimeSeriesSplit (no gap parameter)
+    # sklearn TimeSeriesSplit with the same gap
     cv_sklearn = TimeSeriesSplit(n_splits=5, test_size=50, gap=gap)
     sklearn_gaps = []
     for train_idx, test_idx in cv_sklearn.split(X, y):

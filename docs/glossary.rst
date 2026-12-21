@@ -18,7 +18,7 @@ Knowledge Tiers
       - Diebold-Mariano test (Diebold & Mariano, 1995)
       - Harvey small-sample correction (Harvey et al., 1997)
       - HAC variance estimation (Newey & West, 1987)
-      - Cross-fitting debiasing (Chernozhukov et al., 2018)
+      - Cross-fitting removes own-observation overfitting bias (Chernozhukov et al., 2018)
 
       *Action*: Trust and apply. These methods have strong theoretical foundations.
 
@@ -88,9 +88,12 @@ Cross-Validation Terms
       See :class:`temporalcv.WalkForwardCV`.
 
    cross-fitting
-      Double ML-style K-fold where each observation receives out-of-sample
-      predictions. Eliminates regularization bias in metric estimates.
-      See :class:`temporalcv.CrossFitCV`. :term:`T1`
+      Double ML-style folds in which each observation is predicted by a model that
+      did not see it. This removes own-observation (overfitting) bias; it does not
+      remove regularization bias, which Double ML handles with a Neyman-orthogonal
+      score. temporalcv's folds are forward-only, so fold 0 receives no prediction.
+      See :class:`temporalcv.CrossFitCV`. :term:`T1` for random folds of i.i.d.
+      data; :term:`T2` for the forward-only adaptation.
 
    gap
       Number of samples skipped between training end and test start.

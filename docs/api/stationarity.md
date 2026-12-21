@@ -1,47 +1,56 @@
 # Stationarity Tests
 
-Unit root and stationarity tests with unified interface.
+Unit root and stationarity tests with one result type, and a joint ADF + KPSS interpretation.
 
 ## Overview
 
-Provides wrappers around statsmodels unit root tests with joint interpretation logic.
+`temporalcv.stationarity` wraps statsmodels' unit root tests and returns a `StationarityTestResult`
+(`statistic`, `pvalue`, `is_stationary`, `test_name`, `lags_used`, `regression`, `critical_values`).
+`check_stationarity` runs ADF and KPSS together and returns a `JointStationarityResult` with a
+`conclusion` and a `recommended_action`.
 
 ## Tests
 
-| Test | Null Hypothesis | When to Use |
-|------|----------------|-------------|
-| **ADF** | Unit root (non-stationary) | General purpose |
-| **KPSS** | Stationary | Complement to ADF |
-| **PP** | Unit root | Robust to autocorrelation |
+| Function | Null hypothesis | Notes |
+|----------|-----------------|-------|
+| `adf_test` | Unit root (non-stationary) | General purpose |
+| `kpss_test` | Stationary | Complements ADF |
+| `pp_test` | Unit root | Not yet Phillips–Perron: see [Known issues](../known_issues.md). Use `adf_test`, or `arch.unitroot.PhillipsPerron` |
 
 ## Joint Interpretation
 
-Running ADF and KPSS together gives 4 cases:
+`check_stationarity` reads ADF and KPSS at the same `alpha`:
 
-| ADF Result | KPSS Result | Conclusion |
-|-----------|-------------|------------|
-| Rejects | Fails to reject | **Stationary** |
-| Fails to reject | Rejects | **Non-stationary (unit root)** |
-| Both reject | Both reject | **Difference-stationary** |
-| Both fail | Both fail | **Insufficient evidence** |
+| ADF rejects a unit root? | KPSS rejects stationarity? | `conclusion` |
+|--------------------------|----------------------------|--------------|
+| Yes | No | `StationarityConclusion.STATIONARY` |
+| No | Yes | `StationarityConclusion.NON_STATIONARY` |
+| Yes | Yes | `StationarityConclusion.DIFFERENCE_STATIONARY` |
+| No | No | `StationarityConclusion.INSUFFICIENT_EVIDENCE` |
+
+When both tests reject, the evidence conflicts; a structural break or strong persistence can cause it.
+Read `recommended_action` and plot the series before differencing.
 
 ## Usage
 
 ```python
+import numpy as np
 from temporalcv.stationarity import (
-    run_adf_test,
-    run_kpss_test,
-    joint_stationarity_test,
     StationarityConclusion,
+    adf_test,
+    check_stationarity,
+    kpss_test,
 )
 
-# Individual tests
-adf_result = run_adf_test(series)
-kpss_result = run_kpss_test(series)
+rng = np.random.default_rng(42)
+series = rng.standard_normal(300)  # white noise: stationary
 
-# Joint test with interpretation
-conclusion = joint_stationarity_test(series)
-if conclusion == StationarityConclusion.STATIONARY:
+adf_result = adf_test(series)
+kpss_result = kpss_test(series)
+print(f"ADF p-value {adf_result.pvalue:.4f}, KPSS p-value {kpss_result.pvalue:.4f}")
+
+joint = check_stationarity(series)
+if joint.conclusion == StationarityConclusion.STATIONARY:
     print("Series is stationary")
 ```
 
@@ -50,52 +59,42 @@ if conclusion == StationarityConclusion.STATIONARY:
 ```python
 import numpy as np
 from temporalcv.stationarity import (
-    run_adf_test,
-    joint_stationarity_test,
     StationarityConclusion,
+    adf_test,
+    check_stationarity,
+    difference_until_stationary,
 )
 
-# Generate non-stationary random walk
-np.random.seed(42)
-n = 500
-random_walk = np.cumsum(np.random.randn(n))
+rng = np.random.default_rng(42)
+random_walk = np.cumsum(rng.standard_normal(500))
 
-# Test stationarity
 print("Original series:")
-adf_result = run_adf_test(random_walk)
+adf_result = adf_test(random_walk)
 print(f"  ADF statistic: {adf_result.statistic:.4f}")
 print(f"  p-value: {adf_result.pvalue:.4f}")
-print(f"  Conclusion: {'Stationary' if adf_result.pvalue < 0.05 else 'Non-stationary'}")
+print(f"  is_stationary: {adf_result.is_stationary}")
 
-# Joint test
-conclusion = joint_stationarity_test(random_walk)
-print(f"  Joint conclusion: {conclusion.name}")
+joint = check_stationarity(random_walk)
+print(f"  Joint conclusion: {joint.conclusion.name}")
+print(f"  Recommended action: {joint.recommended_action}")
 
-# If non-stationary, try differencing
-if conclusion != StationarityConclusion.STATIONARY:
-    diff_series = np.diff(random_walk)
-
-    print("\nDifferenced series:")
-    adf_diff = run_adf_test(diff_series)
-    print(f"  ADF statistic: {adf_diff.statistic:.4f}")
-    print(f"  p-value: {adf_diff.pvalue:.4f}")
-    print(f"  Conclusion: {'Stationary' if adf_diff.pvalue < 0.05 else 'Non-stationary'}")
-
-    conclusion_diff = joint_stationarity_test(diff_series)
-    print(f"  Joint conclusion: {conclusion_diff.name}")
+if joint.conclusion != StationarityConclusion.STATIONARY:
+    differenced, n_diffs = difference_until_stationary(random_walk)
+    print(f"\nDifferenced {n_diffs} time(s):")
+    print(f"  Joint conclusion: {check_stationarity(differenced).conclusion.name}")
 ```
 
 ## When to Test Stationarity
 
-1. **Before lag selection** - PACF/ACF assume stationarity
-2. **Before AR modeling** - AR models require stationarity
-3. **Model diagnostics** - Check residuals are stationary
-4. **Feature engineering** - Decide if differencing is needed
+1. **Before lag selection**: PACF and the AR fits behind AIC and BIC assume stationarity.
+2. **Before AR modeling**: AR models require it.
+3. **Model diagnostics**: check that residuals are stationary.
+4. **Feature engineering**: decide whether to difference.
 
 ## See Also
 
-- [Lag Selection](lag_selection.md) - Requires stationary series
-- [Diagnostics](diagnostics.md) - Residual stationarity checks
+- [Lag Selection](lag_selection.md): requires a stationary series
+- [Diagnostics](diagnostics.md): residual checks
 
 ## References
 

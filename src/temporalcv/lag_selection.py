@@ -101,7 +101,9 @@ def select_lag_pacf(
 ) -> LagSelectionResult:
     """Select lag using PACF significance cutoff.
 
-    Finds the last lag where PACF is significantly different from zero.
+    Returns the last lag of the run of significant partial autocorrelations
+    that starts at lag 1, so it stops at the first insignificant lag; 0 if lag 1
+    is not significant.
     Uses the Bartlett approximation for confidence intervals: +/- z_{alpha/2} / sqrt(n).
 
     Parameters
@@ -142,6 +144,7 @@ def select_lag_pacf(
 
     if n < 10:
         raise ValueError(f"Series too short for PACF: n={n}, need >= 10")
+    _reject_constant(arr)
 
     max_lag_to_test = _compute_max_lag(n, max_lag)
 
@@ -179,6 +182,24 @@ def select_lag_pacf(
         method="pacf",
         all_lags_tested=all_lags,
     )
+
+
+# A series whose standard deviation is at most sqrt(machine epsilon) times its largest
+# absolute value is constant to numerical precision: AR fits on it return floating-point noise
+# as information criteria, and any lag "wins" (#52; 2026-12-08 audit, 16 S4).
+_CONSTANT_RTOL = float(np.sqrt(np.finfo(float).eps))
+
+
+def _reject_constant(arr: np.ndarray) -> None:
+    """Raise ``ValueError`` when ``arr`` is constant to numerical precision."""
+    scale = float(np.max(np.abs(arr)))
+    spread = float(np.std(arr))
+    if spread <= _CONSTANT_RTOL * scale:  # all zeros too: 0 <= 0
+        raise ValueError(
+            "Lag selection needs a series that varies: its standard deviation "
+            f"({spread:.3g}) is at most {_CONSTANT_RTOL:.1e} times its largest absolute "
+            f"value ({scale:.3g}), so it is constant to numerical precision."
+        )
 
 
 def _min_finite_lag(criterion_values: dict[int, float]) -> int:
@@ -246,6 +267,7 @@ def select_lag_aic(
 
     if n < 10:
         raise ValueError(f"Series too short for lag selection: n={n}, need >= 10")
+    _reject_constant(arr)
 
     max_lag_to_test = _compute_max_lag(n, max_lag)
 
@@ -339,6 +361,7 @@ def select_lag_bic(
 
     if n < 10:
         raise ValueError(f"Series too short for lag selection: n={n}, need >= 10")
+    _reject_constant(arr)
 
     max_lag_to_test = _compute_max_lag(n, max_lag)
 

@@ -457,8 +457,10 @@ def compute_hac_variance(
     d : np.ndarray
         Series (typically loss differential for DM test)
     bandwidth : int, optional
-        Kernel bandwidth. If None, uses automatic selection:
-        floor(4 * (n/100)^(2/9))
+        Kernel bandwidth. If None, uses ``floor(4 * (n/100)^(2/9))`` lags,
+        at least 1. Newey and West (1994, eq. 2.2) use this formula as the
+        pilot lag of their data-driven bandwidth; here, as in statsmodels,
+        it is used directly as the number of lags.
 
     Returns
     -------
@@ -478,7 +480,8 @@ def compute_hac_variance(
     temporalcv.hac : The general HAC module (kernels, matrix-accepting
         long-run covariance, sandwich SEs, prewhitening). This function
         deliberately does NOT delegate to it: it uses sum/(n-j)
-        autocovariances and the 4*(n/100)^(2/9) bandwidth rule, and
+        autocovariances and 4*(n/100)^(2/9) lags (Newey and West's 1994 pilot
+        lag, used directly), and
         changing dm_test's variance estimator would silently shift test
         statistics. Kept as the DM-test-scoped scalar variant.
     """
@@ -486,7 +489,7 @@ def compute_hac_variance(
     n = len(d)
     d_demeaned = d - np.mean(d)
 
-    # Automatic bandwidth: Andrews (1991) rule
+    # Automatic lag count: Newey and West's (1994) pilot lag, used directly
     if bandwidth is None:
         bandwidth = max(1, int(np.floor(4 * (n / 100) ** (2 / 9))))
 
