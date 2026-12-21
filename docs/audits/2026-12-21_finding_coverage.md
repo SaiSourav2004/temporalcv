@@ -74,11 +74,13 @@ has no roadmap row and no issue:
 | 08 DOC-05 | The README's "5% ± 2%" for the Type I error rate, where the test accepts 2% to 10% |
 | 08 DOC-09 | `docs/guide/common_pitfalls.md:338` names `compare_to_naive`, which does not exist |
 
-**Scheduled without an issue.** These rest on a roadmap row alone: 04 STAT-07 (`dm_test` at h > 1),
-04 STAT-13 and 16 G14 (`BellmanConformalPredictor`), 05 CVG-08 (`gate_theoretical_bounds`), 16 G5
-(`ResidualBootstrap`), 16 G6 (`BootstrapUncertainty`), 16 E3 (`gw_test` at h > 1; the Known issues row
-links #80, which is closed), and the refactoring of `guardrails.py`. The first six are on the Known issues
-page.
+**Scheduled without an open issue.** These rest on a roadmap row alone:
+- 04 STAT-07 (`dm_test` at h > 1), 04 STAT-13 and 16 G14 (`BellmanConformalPredictor`), 05 CVG-08
+  (`gate_theoretical_bounds`), 16 G5 (`ResidualBootstrap`) and 16 G6 (`BootstrapUncertainty`). All are on
+  the Known issues page.
+- The 3-class `pt_test` (what remains of 04 STAT-02) and `gw_test` at h > 1 (what remains of 04 STAT-03;
+  16 E3). The Known issues page links #79 and #80 for them, and both issues are closed.
+- The refactoring of `guardrails.py`, and the scaler and the "MASE" of `examples/10` (16 X14).
 
 ### Wrong numbers and decisions that the Known issues page does not list
 
