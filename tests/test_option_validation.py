@@ -13,9 +13,11 @@ that will clear it; the list must be empty when 2.5.0 is released.
 
 from __future__ import annotations
 
+import functools
 import importlib
 import inspect
 import pkgutil
+import sys
 import typing
 from collections.abc import Callable
 from typing import Any
@@ -123,9 +125,42 @@ def _literal_args(annotation: object) -> list[tuple[object, ...]]:
     return found
 
 
-def _public_literal_parameters() -> dict[tuple[str, str, str], tuple[object, ...]]:
-    """Every ``Literal`` parameter of every callable named in a module's ``__all__``."""
+def _parameter_annotations(fn: object) -> tuple[dict[str, object], list[str]]:
+    """
+    The resolved annotations of ``fn``, and the ``Literal`` ones that did not resolve.
+
+    ``typing.get_type_hints`` fails for the whole callable when one annotation
+    names a type imported under ``TYPE_CHECKING``. The annotations are then
+    resolved one at a time, so a ``Literal`` beside such a type is still found.
+    """
+    try:
+        return typing.get_type_hints(fn), []
+    except Exception:  # noqa: BLE001 - resolved one at a time below
+        pass
+    namespace = vars(sys.modules[fn.__module__])  # type: ignore[attr-defined]
+    resolved: dict[str, object] = {}
+    unresolved: list[str] = []
+    for parameter, annotation in getattr(fn, "__annotations__", {}).items():
+        if not isinstance(annotation, str):
+            resolved[parameter] = annotation
+            continue
+        try:
+            resolved[parameter] = eval(annotation, namespace)  # noqa: S307 - our own annotations
+        except Exception:  # noqa: BLE001
+            if "Literal" in annotation:
+                unresolved.append(parameter)
+    return resolved, unresolved
+
+
+@functools.lru_cache(maxsize=1)
+def _scan() -> tuple[dict[tuple[str, str, str], tuple[object, ...]], list[str]]:
+    """
+    Every ``Literal`` parameter of every callable named in a module's ``__all__``.
+
+    The second item lists the ``Literal`` annotations the scan could not resolve.
+    """
     found: dict[tuple[str, str, str], tuple[object, ...]] = {}
+    unresolved: list[str] = []
     names = ["temporalcv"] + [
         m.name for m in pkgutil.walk_packages(temporalcv.__path__, "temporalcv.")
     ]
@@ -140,25 +175,35 @@ def _public_literal_parameters() -> dict[tuple[str, str, str], tuple[object, ...
                 continue
             if inspect.isclass(obj):
                 targets = [(f"{name}.__init__", obj.__init__)]
-                targets += [
-                    (f"{name}.{attr}", fn)
-                    for attr, fn in vars(obj).items()
-                    if inspect.isfunction(fn) and not attr.startswith("_")
-                ]
+                for attr, member in vars(obj).items():
+                    if attr.startswith("_"):
+                        continue
+                    if isinstance(member, (staticmethod, classmethod)):
+                        member = member.__func__
+                    if inspect.isfunction(member):
+                        targets.append((f"{name}.{attr}", member))
             else:
                 targets = [(name, obj)]
             for qualified, fn in targets:
-                try:
-                    hints = typing.get_type_hints(fn)
-                except Exception:  # noqa: BLE001 - an unresolvable annotation is not this test's subject
-                    continue
+                hints, failed = _parameter_annotations(fn)
+                owner = getattr(fn, "__module__", module_name)
+                unresolved += [f"{owner}:{qualified}({parameter})" for parameter in failed]
                 for parameter, annotation in hints.items():
                     if parameter == "return":
                         continue
                     for args in _literal_args(annotation):
-                        key = (getattr(fn, "__module__", module_name), qualified, parameter)
-                        found.setdefault(key, args)
-    return found
+                        found.setdefault((owner, qualified, parameter), args)
+    return found, sorted(set(unresolved))
+
+
+def _public_literal_parameters() -> dict[tuple[str, str, str], tuple[object, ...]]:
+    """Every ``Literal`` parameter of every callable named in a module's ``__all__``."""
+    return _scan()[0]
+
+
+def test_scan_resolves_every_literal_annotation() -> None:
+    """A ``Literal`` annotation the scan cannot read would escape the table unnoticed."""
+    assert _scan()[1] == []
 
 
 @pytest.mark.parametrize("key", sorted(CALLS), ids=lambda k: f"{k[1]}({k[2]})")

@@ -11,6 +11,7 @@ a null hypothesis that holds exactly. The designs are those of the audit of 2026
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 
@@ -19,6 +20,7 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy import stats
 
+from temporalcv import statistical_tests
 from temporalcv.statistical_tests import (
     compare_multiple_models,
     cw_test,
@@ -217,12 +219,98 @@ class TestEncompassingMultiStep:
         y = rng.standard_normal(60)
         f = y + rng.standard_normal(60)
 
-        with pytest.warns(UserWarning, match="no variance"):
+        with pytest.warns(UserWarning, match="zero throughout"):
             result = forecast_encompassing_test(y, f, f.copy(), h=2)
 
         assert math.isnan(result.statistic)
         assert result.pvalue == 1.0
         assert result.encompasses
+
+    def test_constant_nonzero_moment_is_not_encompassing(self) -> None:
+        """
+        e_A * (e_A - e_B) = 1 at every date contradicts the null without sampling error.
+
+        With no variance the statistic has no denominator. It was reported as "no
+        variance, A encompasses B"; it is infinite, with p = 0.
+        """
+        diff = np.tile([0.5, 1.0, 2.0, 4.0], 10)  # powers of two: 1 / diff is exact
+        error_a = 1.0 / diff
+        f_a = np.zeros(40)
+        y, f_b = f_a + error_a, f_a + diff
+
+        with pytest.warns(UserWarning, match="constant and not zero"):
+            result = forecast_encompassing_test(y, f_a, f_b, h=2)
+
+        assert result.statistic == math.inf
+        assert result.pvalue == 0.0
+        assert not result.encompasses
+
+    def test_coefficient_is_the_one_the_statistic_tests(self) -> None:
+        """At h > 1 lambda is the no-constant estimate, so its sign and zero are MHLN's."""
+        rng = np.random.default_rng(17)
+        y, f_a, f_b = _encompassing_null(rng, 200, 2)
+        f_a = f_a - 0.5  # A is biased
+        f_b = f_b + 0.3
+        error_a, diff = y - f_a, f_b - f_a
+
+        result = forecast_encompassing_test(y, f_a, f_b, h=2)
+
+        assert_allclose(result.lambda_coef, np.dot(error_a, diff) / np.dot(diff, diff), rtol=1e-12)
+        assert_allclose(np.mean(error_a * diff), result.lambda_coef * np.mean(diff**2), rtol=1e-12)
+        assert np.sign(result.statistic) == np.sign(result.lambda_coef)
+
+    def test_bias_that_b_offsets_is_rejected(self) -> None:
+        """
+        The h > 1 null has no constant: a biased A is not encompassing if B offsets the bias.
+
+        e_A and (f_B - f_A) are independent here, each with mean 0.5, so their covariance
+        is zero and the regression with a constant has slope zero. The combination
+        (1 - w) f_A + w f_B still beats A, with weight 0.5 * 0.5 / (1 + 0.25) = 0.2.
+        """
+        rng = np.random.default_rng(18)
+        n, h, reps = 200, 2, 500
+        hits, coefs = 0, []
+        for _ in range(reps):
+            e_a = 0.5 + np.convolve(rng.standard_normal(n + 1), [0.5**0.5] * 2, mode="valid")
+            diff = 0.5 + np.convolve(rng.standard_normal(n + 1), [0.5**0.5] * 2, mode="valid")
+            y = rng.standard_normal(n)
+            result = forecast_encompassing_test(y, y - e_a, y - e_a + diff, h=h)
+            hits += result.pvalue <= 0.05
+            coefs.append(result.lambda_coef)
+
+        assert hits / reps > 0.5, f"rejection rate {hits / reps:.3f}"
+        assert_allclose(np.mean(coefs), 0.2, atol=0.02)
+
+    def test_integer_inputs_are_computed_in_floating_point(self) -> None:
+        """int64 products of values near 3e9 overflowed before the mean was taken."""
+        rng = np.random.default_rng(19)
+        y = (3e9 * rng.standard_normal(60)).astype(np.int64)
+        f_a = y + (3e9 * rng.standard_normal(60)).astype(np.int64)
+        f_b = y + (3e9 * rng.standard_normal(60)).astype(np.int64)
+
+        as_int = forecast_encompassing_test(y, f_a, f_b, h=2)
+        as_float = forecast_encompassing_test(
+            y.astype(float), f_a.astype(float), f_b.astype(float), h=2
+        )
+
+        assert_allclose(as_int.statistic, as_float.statistic, rtol=1e-12)
+        assert_allclose(as_int.pvalue, as_float.pvalue, rtol=1e-12)
+
+    @pytest.mark.parametrize("h", [1, 2])
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    @pytest.mark.parametrize("which", ["actual", "forecast_a", "forecast_b"])
+    def test_non_finite_input_raises(self, h: int, bad: float, which: str) -> None:
+        """A NaN reached the regression and raised numpy's LinAlgError."""
+        rng = np.random.default_rng(20)
+        arrays = {
+            "actual": rng.standard_normal(40),
+            "forecast_a": rng.standard_normal(40),
+            "forecast_b": rng.standard_normal(40),
+        }
+        arrays[which][7] = bad
+
+        with pytest.raises(ValueError, match=f"{which} contains NaN or infinite"):
+            forecast_encompassing_test(**arrays, h=h)
 
     def test_horizon_must_be_positive(self) -> None:
         rng = np.random.default_rng(15)
@@ -230,6 +318,14 @@ class TestEncompassingMultiStep:
 
         with pytest.raises(ValueError, match="h must be >= 1"):
             forecast_encompassing_test(y, y + 1.0, y - 1.0, h=0)
+
+    def test_horizon_must_be_below_the_sample_size(self) -> None:
+        """At h >= n the small-sample factor is zero or undefined."""
+        rng = np.random.default_rng(16)
+        y = rng.standard_normal(40)
+
+        with pytest.raises(ValueError, match="h must be less than the number of observations"):
+            forecast_encompassing_test(y, y + rng.standard_normal(40), y - 1.0, h=40)
 
 
 class TestEncompassingOneStepUnchanged:
@@ -321,6 +417,26 @@ class TestCompareMultipleModels:
         assert set(result.significant_pairs) == expected
         assert result.bonferroni_alpha == pytest.approx(0.05 / 6)
 
+    def test_a_pvalue_that_is_not_a_number_is_not_a_rejection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        ``nan > threshold`` is False, so a loop that stops on it would reject a nan.
+
+        ``dm_test`` does not return a nan p-value today. The loop must not depend on that.
+        """
+        rng = np.random.default_rng(4)
+        errors = {"good": rng.normal(0, 1.0, 300), "poor": rng.normal(0, 2.0, 300)}
+        real = statistical_tests.dm_test
+
+        def nan_pvalue(*args: object, **kwargs: object) -> object:
+            return dataclasses.replace(real(*args, **kwargs), pvalue=float("nan"))  # type: ignore[arg-type]
+
+        assert compare_multiple_models(errors).significant_pairs == [("good", "poor")]
+        monkeypatch.setattr(statistical_tests, "dm_test", nan_pvalue)
+
+        assert compare_multiple_models(errors).significant_pairs == []
+
     def test_holm_rejects_more_than_bonferroni_when_it_can(self) -> None:
         """A p-value above alpha/m is still rejected if smaller ones were rejected first."""
         rng = np.random.default_rng(0)
@@ -377,7 +493,12 @@ class TestClarkWestLoss:
     def test_absolute_loss_raises(self) -> None:
         """With absolute loss the statistic was +60.05 at scale 1 and -18.48 at scale 100."""
         with pytest.raises(ValueError, match="supports loss='squared' only"):
-            cw_test(*self._inputs(), loss="absolute")
+            cw_test(*self._inputs(), loss="absolute")  # type: ignore[arg-type]
+
+    def test_array_loss_names_the_parameter(self) -> None:
+        """An array reached ``loss == "absolute"`` and raised numpy's ambiguous-truth error."""
+        with pytest.raises(ValueError, match="loss must be one of 'squared'"):
+            cw_test(*self._inputs(), loss=np.array(["squared", "absolute"]))  # type: ignore[arg-type]
 
     def test_squared_loss_statistic_formula(self) -> None:
         """Squared loss is unchanged: mean(d) / sqrt(var(d) / n) with the adjusted d."""
@@ -389,6 +510,17 @@ class TestClarkWestLoss:
         expected = d.mean() / math.sqrt(np.mean((d - d.mean()) ** 2) / d.size)
         assert_allclose(result.statistic, expected, rtol=1e-10)
         assert_allclose(result.pvalue, 2 * stats.norm.sf(abs(expected)), rtol=1e-10)
+
+    def test_constant_differential_reports_no_harvey_adjustment(self) -> None:
+        """The degenerate return agrees with the normal one: no adjustment at h = 1."""
+        y = np.linspace(0.0, 1.0, 40)
+        pred = np.zeros(40)
+
+        with pytest.warns(UserWarning, match="zero or negative variance"):
+            result = cw_test(y, y, pred, pred, h=1)
+
+        assert result.harvey_adjusted is False
+        assert result.pvalue == 1.0
 
     @pytest.mark.parametrize("scale", [0.01, 100.0])
     def test_squared_loss_has_no_units(self, scale: float) -> None:
@@ -459,6 +591,21 @@ class TestTailPValuesAgainstR:
         assert_allclose(result.statistic, r_statistic, rtol=1e-12)
         assert result.pvalue > 0
         assert_allclose(result.pvalue, r_pvalue, rtol=1e-10)
+
+    @pytest.mark.parametrize("alternative", ["two-sided", "less", "greater"])
+    def test_student_t_tails(self, alternative: str) -> None:
+        """Each alternative equals the tail of Student's t on n - 1 degrees of freedom."""
+        e1, e2 = _e13_cases()["small_n30"]
+
+        result = dm_test(e1, e2, h=1, alternative=alternative)  # type: ignore[arg-type]
+
+        t_dist = stats.t(df=29)
+        expected = {
+            "two-sided": 2 * t_dist.sf(abs(result.statistic)),
+            "less": t_dist.cdf(result.statistic),
+            "greater": t_dist.sf(result.statistic),
+        }[alternative]
+        assert_allclose(result.pvalue, expected, rtol=1e-12)
 
     def test_normal_branch_keeps_the_tail(self) -> None:
         e1, e2 = _e13_cases()["extreme"]

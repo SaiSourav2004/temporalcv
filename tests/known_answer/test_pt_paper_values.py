@@ -229,6 +229,30 @@ class TestBehaviour:
         assert math.isnan(result.statistic)
         assert result.pvalue == 1.0
 
+    def test_constant_direction_is_caught_whatever_the_rounding(self) -> None:
+        """
+        The zero variance is decided from the marginals, not from a difference of floats.
+
+        V(P_hat) - V(P*_hat) is exactly zero when a direction is constant, but in floating
+        point it came out as a small positive number in about 8% of samples, which gave a
+        statistic near 0 and p near 0.5 with no warning.
+        """
+        misses = 0
+        for seed in range(300):
+            rng = np.random.default_rng(seed)
+            n = int(rng.integers(30, 400))
+            varying = rng.standard_normal(n) + rng.uniform(-1, 1)
+            for constant in (-1.0, 1.0):
+                for actual, predicted in (
+                    (varying, np.full(n, constant)),
+                    (np.full(n, constant), varying),
+                ):
+                    with pytest.warns(UserWarning, match="variance is non-positive"):
+                        result = pt_test(actual, predicted)
+                    misses += not (math.isnan(result.statistic) and result.pvalue == 1.0)
+
+        assert misses == 0
+
     def test_zeros_excluded_in_two_class_mode(self) -> None:
         actual = np.array([1.0, -1.0, 0.0, 1.0, -1.0, 0.0] * 10)
         predicted = np.array([1.0, -1.0, 1.0, -1.0, 1.0, -1.0] * 10)

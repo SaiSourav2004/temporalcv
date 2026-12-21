@@ -17,6 +17,8 @@ References
   time series. JRSSB, 72(3), 343-366.
 - One-sided values: docs/audits/2026-12-08/evidence/resolve/r3_sn_critical_values.py
   (400,000 paths of 2,000 steps).
+- Points below 1%: ``_simulate_limit(4_000_000, 2_000, seed=20261221)`` in this file, whose
+  two-sided 0.5%, 0.2% and 0.1% points are 11.42, 13.25 and 14.62.
 
 Every test calls the library. Until 2.4.1 the statistic lacked the factor sqrt(n) and the
 table held 1.82 / 2.22 / 3.24, so the test rejected 0% of the time under the null.
@@ -32,6 +34,8 @@ from numpy.testing import assert_allclose
 
 from temporalcv.statistical_tests import (
     _SN_CRITICAL_VALUES,
+    _SN_FAR_TAIL,
+    _SN_TAIL_POINTS,
     _sn_pvalue,
     compute_self_normalized_variance,
     cw_test,
@@ -92,6 +96,25 @@ class TestCriticalValueTable:
                 _SN_CRITICAL_VALUES[("one-sided", alpha)],
                 rtol=0.04,
             )
+
+    def test_points_below_one_percent_match_an_independent_simulation(self) -> None:
+        """200,000 paths of 500 steps reproduce 11.42, 13.25 and 14.62 within 4%."""
+        draws = np.abs(_simulate_limit(paths=200_000, steps=500, seed=20261222))
+
+        assert _SN_FAR_TAIL == {0.005: 11.42, 0.002: 13.25, 0.001: 14.62}
+        for alpha, value in _SN_FAR_TAIL.items():
+            assert_allclose(np.quantile(draws, 1 - alpha), value, rtol=0.04)
+
+    @pytest.mark.parametrize("sided", ["two-sided", "one-sided"])
+    def test_tail_points_are_ordered(self, sided: str) -> None:
+        """Statistics strictly increase and levels strictly decrease, from 0 to the last point."""
+        statistics, levels = _SN_TAIL_POINTS[sided]
+
+        assert statistics[0] == 0.0
+        assert levels[0] == (1.0 if sided == "two-sided" else 0.5)
+        assert np.all(np.diff(statistics) > 0)
+        assert np.all(np.diff(levels) < 0)
+        assert len(statistics) == 9
 
     def test_values_are_far_above_the_normal_ones(self) -> None:
         """The denominator is random, so the tails are much heavier than the normal's 1.96."""
@@ -211,20 +234,75 @@ class TestPValue:
 
     @pytest.mark.parametrize("alternative", ["two-sided", "greater"])
     def test_monotone_in_the_statistic(self, alternative: str) -> None:
-        grid = np.linspace(-12.0, 12.0, 481)
+        grid = np.linspace(-20.0, 20.0, 801)
         pvalues = np.array([_sn_pvalue(float(s), alternative) for s in grid])
 
         if alternative == "two-sided":
             assert np.all(np.diff(pvalues[grid >= 0]) <= 1e-15)
         else:
             assert np.all(np.diff(pvalues) <= 1e-15)
-        assert pvalues.min() >= 0.01
+        assert pvalues.min() >= 0.0005
         assert pvalues.max() <= 1.0
 
-    def test_never_reported_below_one_percent(self) -> None:
-        """Beyond the 1% value the table ends, so the p-value stays at 0.01."""
-        assert _sn_pvalue(50.0, "two-sided") == 0.01
-        assert _sn_pvalue(50.0, "greater") == 0.01
+    def test_table_ends_at_a_two_sided_level_of_one_in_a_thousand(self) -> None:
+        """Beyond the last point the p-value stays at that point's level."""
+        assert _sn_pvalue(50.0, "two-sided") == 0.001
+        assert _sn_pvalue(50.0, "greater") == 0.0005
+        assert _sn_pvalue(-50.0, "greater") == 0.9995
+
+    def test_one_sided_is_half_of_two_sided(self) -> None:
+        """
+        The limit is symmetric, so both alternatives read one tail.
+
+        The interpolations were separate: at 3.876 the one-sided p-value was 0.10 and the
+        two-sided one 0.344. The exception is the band 5.321-5.331, where the two tables
+        record one quantile to different accuracy.
+        """
+        grid = np.linspace(0.0, 20.0, 2001)
+        grid = grid[(grid < 3.876) | (grid > 6.738)]
+
+        for statistic in grid:
+            two_sided = _sn_pvalue(float(statistic), "two-sided")
+            assert _sn_pvalue(float(statistic), "greater") == pytest.approx(
+                two_sided / 2, rel=1e-12
+            )
+            assert _sn_pvalue(float(-statistic), "less") == pytest.approx(two_sided / 2, rel=1e-12)
+        assert _sn_pvalue(3.876, "two-sided") == pytest.approx(0.20, abs=1e-12)
+        for statistic in np.linspace(3.876, 6.738, 200):
+            ratio = _sn_pvalue(float(statistic), "two-sided") / _sn_pvalue(
+                float(statistic), "greater"
+            )
+            assert ratio == pytest.approx(2.0, rel=0.007)
+
+    def test_pvalue_is_an_upper_bound_on_the_tail(self) -> None:
+        """
+        Between the tabulated points the straight line lies above the convex tail.
+
+        At 2.5 the true two-sided tail is about 0.38; the function reports 0.484, and
+        reported 0.577 when its first point was the 10% value.
+        """
+        draws = np.abs(_simulate_limit(paths=200_000, steps=500, seed=20261223))
+
+        assert _sn_pvalue(2.5, "two-sided") == pytest.approx(1 - 0.8 * 2.5 / 3.876, abs=1e-12)
+        assert np.mean(draws > 2.5) == pytest.approx(0.378, abs=0.006)
+        for statistic in np.linspace(0.25, 14.5, 58):
+            simulated = float(np.mean(draws > statistic))
+            margin = 4 * math.sqrt(simulated * (1 - simulated) / draws.size) + 0.02 * simulated
+            assert _sn_pvalue(float(statistic), "two-sided") >= simulated - margin, statistic
+
+    def test_strong_evidence_is_significant_at_one_percent(self) -> None:
+        """With the p-value held at 0.01, ``pvalue < 0.01`` was False whatever the statistic."""
+        rng = np.random.default_rng(5)
+
+        result = dm_test(
+            0.1 * rng.standard_normal(300),
+            3.0 * rng.standard_normal(300),
+            variance_method="self_normalized",
+        )
+
+        assert result.statistic < -_SN_CRITICAL_VALUES[("two-sided", 0.01)]
+        assert result.pvalue < 0.01
+        assert result.significant_at_01
 
 
 def _dm_rejections(

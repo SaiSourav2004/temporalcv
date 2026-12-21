@@ -74,7 +74,7 @@ class DMTestResult:
     variance_method: str   # Variance method ("hac" or "self_normalized")
 ```
 
-**Note**: For `variance_method="hac"`, the statistic is asymptotically N(0,1). For `variance_method="self_normalized"`, the statistic is `sqrt(n) * mean(d) / sqrt(V)` and has a non-standard limit: its two-sided critical values are 5.321, 6.738 and 9.988 at 10%, 5% and 1% (Lobato 2001). The p-value is interpolated between tabulated values and is never reported below 0.01.
+**Note**: For `variance_method="hac"`, the statistic is asymptotically N(0,1). For `variance_method="self_normalized"`, the statistic is `sqrt(n) * mean(d) / sqrt(V)` and has a non-standard limit: its two-sided critical values are 5.321, 6.738 and 9.988 at 10%, 5% and 1% (Lobato 2001). The p-value is interpolated between tabulated points of the tail: it is exact at the critical values, an upper bound elsewhere, and never reported below 0.001 (0.0005 for a one-sided test).
 
 **Properties**:
 

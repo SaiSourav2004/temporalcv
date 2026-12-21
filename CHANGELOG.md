@@ -32,10 +32,14 @@ in `docs/audits/2026-12-08/evidence/`.
   ([#97](https://github.com/brandon-behring/temporalcv/issues/97)). The Clark–West adjustment is
   derived for squared error. With absolute loss the statistic depended on the units of y: +60.05 at
   one scale and −18.48 when the same data were multiplied by 100
-  (`claims_codex/x01_cw_absolute_scale.py`). Squared-loss results are unchanged.
+  (`claims_codex/x01_cw_absolute_scale.py`). This change does not touch squared loss; the
+  self-normalized variant and the tail p-values of `cw_test` change under "Fixed" below.
 - **`pt_test` warns and returns a p-value of 1 when the predicted or the actual direction never
   changes.** The sample then holds no evidence about directional skill. A constant prediction
   returned p = 0.5 without a warning.
+- **`forecast_encompassing_test` checks its inputs.** NaN or infinite values raise `ValueError`
+  naming the argument (a NaN raised numpy's `LinAlgError`), `h` must be less than the number of
+  observations, and integer arrays are converted to float before any arithmetic.
 - **The point metrics of `temporalcv.metrics.core` refuse inputs that are not one-dimensional, are
   empty, or contain NaN** (#103, contributed by devoleve; part of
   [#98](https://github.com/brandon-behring/temporalcv/issues/98)). A column vector against a flat
@@ -58,8 +62,11 @@ in `docs/audits/2026-12-08/evidence/`.
   - A one-sided p-value is 0.5 at a statistic of zero, and one minus the tail for a statistic of the
     opposite sign. Both were 1.0.
   - `cw_test` no longer applies the Harvey factor to the self-normalized statistic at `h > 1`.
-  - The p-value is interpolated between the tabulated values and is never reported below 0.01, as
-    before.
+  - The p-value is interpolated between tabulated points of one tail for both alternatives, so a
+    one-sided p-value is half the two-sided one (to within 0.7%). It is exact at the critical values above and an
+    upper bound elsewhere. The table now ends at a two-sided level of 0.001 (points 11.42, 13.25
+    and 14.62 at 0.5%, 0.2% and 0.1%, from a simulation of 4,000,000 paths). It ended at 0.01, so
+    `pvalue < 0.01` and `significant_at_01` were False whatever the statistic.
 - **`pt_test` with two classes** ([#79](https://github.com/brandon-behring/temporalcv/issues/79)).
   The statistic is `(P̂ − P*) / sqrt(V(P̂) − V(P*))`, as in Pesaran and Timmermann (1992). The code
   added `V(P*)`, and divided its third term by n where the paper has n².
@@ -85,7 +92,15 @@ in `docs/audits/2026-12-08/evidence/`.
   - Two-sided rejection under the null over 12 designs (h = 2 and 4, n = 50 to 200, Gaussian and t₅
     errors): 59% to 80% becomes 4.4% to 7.4% (`multistep/e4_enc_size.py`).
   - `forecast_encompassing_bidirectional` inherits the fix, so its recommendation no longer depends
-    on units. `lambda_coef` and the `h = 1` statistic are unchanged.
+    on units. The `h = 1` statistic and coefficient are unchanged.
+  - MHLN tests E[e_A (ŷ_B − ŷ_A)] = 0, the regression without a constant, and at `h > 1`
+    `lambda_coef` is now that regression's coefficient, Σ e_A (ŷ_B − ŷ_A) / Σ (ŷ_B − ŷ_A)², so the
+    estimate and the statistic agree in sign. The `h = 1` test keeps its constant. The two differ
+    when a forecast is biased: with e_A and ŷ_B − ŷ_A independent and each of mean 0.5 (n = 200,
+    h = 2), the `h > 1` test rejects in 64% of samples, because B offsets part of A's bias. Remove
+    a known bias first if that is not the question.
+  - A product e_A (e_A − e_B) that is constant and not zero gives an infinite statistic and p = 0,
+    with a warning. It was reported as "no variance" with p = 1.
 - **Small p-values are no longer rounded to zero.** `dm_test`, `cw_test`, `pt_test`, `gw_test` and
   `forecast_encompassing_test` take upper tails from the survival function, not from `1 − cdf`.
   Against R's `forecast::dm.test` on identical data, two p-values that were returned as 0 are now

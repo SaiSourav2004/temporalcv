@@ -210,8 +210,12 @@ Lobato's (2001, Table 1) 28.31, 45.40 and 99.76. The one-sided values come from 
 simulation of 400,000 paths of 2,000 steps
 (`docs/audits/2026-12-08/evidence/resolve/r3_sn_critical_values.py`).
 
-**P-values**: interpolated linearly between the tabulated values, so they are exact at 0.10,
-0.05 and 0.01 and approximate elsewhere. They are never reported below 0.01.
+**P-values**: interpolated linearly between points of the tail. Each alternative uses its own
+column above, the other column at the matching level (a one-sided value at α is a two-sided point
+at 2α), and three further two-sided points from a simulation of 4,000,000 paths of 2,000 steps:
+11.42, 13.25 and 14.62 at 0.005, 0.002 and 0.001. The p-value is exact at the tabulated values
+and an upper bound elsewhere, since the tail is convex. A two-sided p-value is never reported
+below 0.001, nor a one-sided one below 0.0005.
 
 **Trade-offs vs HAC**:
 - ✓ No bandwidth selection required
