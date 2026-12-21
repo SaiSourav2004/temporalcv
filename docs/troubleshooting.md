@@ -103,21 +103,21 @@ cv = WalkForwardCV(n_splits=5, horizon=12, extra_gap=0, test_size=12)
 
 ## Cross-Validation
 
-### "WalkForwardCV returns fewer splits than expected"
+### "Not enough samples (...) for N splits"
 
-**Problem**: Not enough data for requested configuration.
+**Problem**: `WalkForwardCV.split` raises because the data do not hold `n_splits` folds. Through
+2.4.1 it yielded the folds that fitted, with a warning since 2.4.0.
 
 **Causes**:
-1. Gap enforcement reduces available splits
-2. Train/test sizes are too large for dataset
+1. The gap (`horizon + extra_gap`) takes rows from the earliest fold
+2. `n_splits * test_size` plus the training window exceeds the data
 
-`split` warns when this happens.
-
-**Solution**: Check with `get_n_splits()`:
+**Solution**: The message gives the number of samples needed. The folds fit when
+`n_samples >= w + horizon + extra_gap + n_splits * test_size`, where `w` is `window_size`, or 1
+for an expanding window without one. Reduce `n_splits`, `test_size`, `window_size` or the gap:
 ```python
-cv = WalkForwardCV(n_splits=10, horizon=5, extra_gap=0, test_size=20)
-n_actual = cv.get_n_splits(X, strict=False)  # Returns actual count
-print(f"Requested 10, got {n_actual}")
+cv = WalkForwardCV(n_splits=10, horizon=5, extra_gap=0, test_size=20)  # needs 206 samples
+cv = WalkForwardCV(n_splits=5, horizon=5, extra_gap=0, test_size=20)   # needs 106 samples
 ```
 
 ### "get_n_splits raises ValueError"

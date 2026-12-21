@@ -87,7 +87,7 @@ def plot_cv_folds(
     >>> from temporalcv.viz import plot_cv_folds
     >>>
     >>> X = np.random.default_rng(0).standard_normal((100, 5))
-    >>> cv = WalkForwardCV(n_splits=5, test_size=20)
+    >>> cv = WalkForwardCV(n_splits=4, test_size=20)
     >>> ax = plot_cv_folds(cv, X, title="Walk-Forward CV")
 
     See Also

@@ -83,6 +83,7 @@ from temporalcv._integer import floor_cuberoot
 from temporalcv._serialization import _jsonify, result_to_dict
 from temporalcv._typing import ArrayLike, as_array
 from temporalcv._validation import as_vector
+from temporalcv._validation import check_option as _check_option
 
 # =============================================================================
 # Result dataclasses
@@ -514,13 +515,6 @@ def compute_hac_variance(
 # =============================================================================
 # Option checks and tail probabilities
 # =============================================================================
-
-
-def _check_option(name: str, value: object, allowed: tuple[str, ...]) -> None:
-    """Raise ``ValueError`` unless ``value`` is one of the ``allowed`` strings."""
-    if not isinstance(value, str) or value not in allowed:
-        accepted = ", ".join(repr(a) for a in allowed)
-        raise ValueError(f"{name} must be one of {accepted}; got {value!r}.")
 
 
 _ALTERNATIVES = ("two-sided", "less", "greater")

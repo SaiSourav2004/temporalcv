@@ -107,8 +107,12 @@ class WalkForwardCV(BaseCrossValidator):
 | `expanding` | Training window grows from start | More data always helps |
 | `sliding` | Fixed-size window slides forward | Recent data more relevant |
 
-**Warnings**: `split` warns when the data hold fewer folds than `n_splits`, and when the first
-expanding fold is shorter than `window_size`. `get_n_splits(X)` returns the number of folds that fit.
+**Errors**: `split` yields `n_splits` folds or raises `ValueError`. It raises when the data hold
+fewer folds than `n_splits`, and when the first expanding fold would be shorter than `window_size`.
+The folds fit when `n_samples >= w + horizon + extra_gap + n_splits * test_size`, where `w` is
+`window_size`, or 1 for an expanding window without one. The message names the fold, the rows it
+would train on, and the number of samples needed. `get_n_splits(X)` raises in the same cases;
+`get_n_splits(X, strict=False)` returns 0 for them.
 
 ---
 

@@ -18,6 +18,28 @@ purge-masked). Among the 18 baseline digests, 9 moved at this fix — all 9 are
 ``embargo_pct>0`` (14 of the 18 carry ``embargo_pct>0``); the other 9 are
 byte-identical (4 ``embargo_pct=0.0``, 5 ``embargo_pct>0`` but purge-masked or
 forward-only no-ops), so they still pin the realign baseline.
+
+Regenerated at v2.5.0 for the embargo that follows the purge band (#62; audit
+2026-12-08, E15). A digest shows that indices moved, not that they are right:
+the evidence for the new rows is ``tests/known_answer/test_purged_splitter_reference.py``,
+which builds every fold from scikit-learn's blocks and the definition. Four digests moved, the four configurations with
+``purge_gap > 0`` and ``embargo_pct > 0`` outside ``PurgedWalkForward``; the
+other 16 are byte-identical. Old digest, new digest, and the first training row
+after the second fold's last test block (it moves from ``purge_gap`` to
+``purge_gap + ceil(embargo_pct * n)`` rows past the block):
+
+====================================================== === ================ ================ ==========
+configuration                                          n   2.4.1            2.5.0            first row
+====================================================== === ================ ================ ==========
+PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02) 120 af09f50f394ac38c 278cd06e3284e861 65 -> 68
+PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02) 257 d51a243b03e803f7 7648aca11770e7f6 135 -> 140
+CombinatorialPurgedCV(n_splits=6, n_test_splits=2,     120 438e602540f8da22 4cfecb241ecab213 63 -> 65
+purge_gap=3)
+CombinatorialPurgedCV(n_splits=6, n_test_splits=2,     257 4c9dd91f40d09bf6 731658da932801d8 132 -> 135
+purge_gap=3)
+====================================================== === ================ ================ ==========
+
+``CombinatorialPurgedCV``'s default ``embargo_pct`` is 0.01.
 """
 
 from __future__ import annotations
@@ -35,12 +57,14 @@ from temporalcv.cv_financial import (
 
 # (constructor expression, n_samples, sha256[:16] of concatenated index bytes)
 # Baseline main @ 3ae04fb (#25 realign); embargo_pct>0 digests regenerated at
-# the #38 one-sided per-run embargo fix (v2.2.0) — see module docstring.
+# the #38 one-sided per-run embargo fix (v2.2.0), and the four with purge_gap>0
+# and embargo_pct>0 again at v2.5.0 (embargo after the purge band) — see module
+# docstring.
 PARITY_GRID: list[tuple[str, int, str]] = [
     ("PurgedKFold(n_splits=5)", 120, "45cf8260bde9d87f"),
     ("PurgedKFold(n_splits=5)", 257, "8410c26c2f38f0d0"),
-    ("PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02)", 120, "af09f50f394ac38c"),
-    ("PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02)", 257, "d51a243b03e803f7"),
+    ("PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02)", 120, "278cd06e3284e861"),
+    ("PurgedKFold(n_splits=4, purge_gap=5, embargo_pct=0.02)", 257, "7648aca11770e7f6"),
     ("PurgedKFold(n_splits=3, purge_gap=10, embargo_pct=0.0)", 120, "bf19711573cdf00f"),
     ("PurgedKFold(n_splits=3, purge_gap=10, embargo_pct=0.0)", 257, "3887856d80cb8590"),
     # purge_gap=0: embargo is unmasked, so this digest moves with PKF embargo (#38).
@@ -51,12 +75,12 @@ PARITY_GRID: list[tuple[str, int, str]] = [
     (
         "CombinatorialPurgedCV(n_splits=6, n_test_splits=2, purge_gap=3)",
         120,
-        "438e602540f8da22",
+        "4cfecb241ecab213",
     ),
     (
         "CombinatorialPurgedCV(n_splits=6, n_test_splits=2, purge_gap=3)",
         257,
-        "4c9dd91f40d09bf6",
+        "731658da932801d8",
     ),
     (
         "CombinatorialPurgedCV(n_splits=4, n_test_splits=1, embargo_pct=0.05)",

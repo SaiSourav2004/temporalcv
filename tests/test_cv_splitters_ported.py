@@ -54,6 +54,11 @@ def _dmlts_tscv_reference(
 
     Mirrors ``_get_fold_indices`` with ``min_train_size`` defaulting to
     ``n // (n_splits + 1)`` (the dml_ts default when unset).
+
+    The ``expanding=False`` branch is the dml_ts formula as ported: a window of
+    ``min_train + fold_idx * test_size`` rows, which grows by ``test_size`` per
+    fold while the start stays put. temporalcv followed it through 2.4.1 and
+    departs from it in 2.5.0 (issue #62); see ``TestSlidingWindow``.
     """
     ts = test_size if test_size is not None else n // (n_splits + 1)
     min_train = n // (n_splits + 1)
@@ -70,6 +75,35 @@ def _dmlts_tscv_reference(
         if train_end - train_start < min_train:
             train_start = max(0, train_end - min_train)
         folds.append((np.arange(train_start, train_end), np.arange(test_start, test_end)))
+    return folds
+
+
+def _sliding_reference(
+    n: int,
+    n_splits: int,
+    gap: int,
+    purge_length: int,
+    test_size: int | None,
+    min_train_size: int | None,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Fold indices of a sliding window, written from the definition.
+
+    Test windows are tiled back from the last row. Every training window has the
+    same length and ends ``gap + purge_length`` rows before its test window. The
+    length is ``min_train_size``; without one it is ``n // (n_splits + 1)``, or
+    the rows before the first test window's gap if those are fewer.
+    """
+    ts = test_size if test_size is not None else n // (n_splits + 1)
+    first_train_rows = n - n_splits * ts - gap - purge_length
+    window = (
+        min_train_size if min_train_size is not None else min(n // (n_splits + 1), first_train_rows)
+    )
+    folds: list[tuple[np.ndarray, np.ndarray]] = []
+    for fold_idx in range(n_splits):
+        test_end = n - (n_splits - 1 - fold_idx) * ts
+        test_start = test_end - ts
+        train_end = test_start - gap - purge_length
+        folds.append((np.arange(train_end - window, train_end), np.arange(test_start, test_end)))
     return folds
 
 
@@ -144,12 +178,42 @@ class TestGoldenParity:
     def test_tscv_matches_dmlts(
         self, n_splits: int, gap: int, purge: int, expanding: bool, test_size: int | None
     ) -> None:
+        """Expanding folds equal dml_ts's. Sliding folds equal the sliding definition."""
         X = np.arange(_N).reshape(-1, 1)
         cv = TimeSeriesCrossValidator(
             n_splits=n_splits, gap=gap, purge_length=purge, expanding=expanding, test_size=test_size
         )
-        ref = _dmlts_tscv_reference(_N, n_splits, gap, purge, expanding, test_size)
+        if expanding:
+            ref = _dmlts_tscv_reference(_N, n_splits, gap, purge, expanding, test_size)
+        else:
+            ref = _sliding_reference(_N, n_splits, gap, purge, test_size, None)
         assert _as_lists(list(cv.split(X))) == _as_lists(ref)
+
+    @pytest.mark.parametrize(
+        "n_splits,gap,purge,test_size",
+        [(k, g, p, ts) for k, g, p, e, ts in _TSCV_GRID if not e],
+    )
+    def test_sliding_departs_from_dmlts_after_the_first_fold(
+        self, n_splits: int, gap: int, purge: int, test_size: int | None
+    ) -> None:
+        """Through 2.4.1 the sliding folds equalled dml_ts's, whose window grows (#62).
+
+        The first fold and every test window are unchanged. Each later training
+        window ends where dml_ts's ends and is ``fold_idx * test_size`` rows shorter.
+        """
+        X = np.arange(_N).reshape(-1, 1)
+        cv = TimeSeriesCrossValidator(
+            n_splits=n_splits, gap=gap, purge_length=purge, expanding=False, test_size=test_size
+        )
+        new = list(cv.split(X))
+        old = _dmlts_tscv_reference(_N, n_splits, gap, purge, False, test_size)
+        ts = test_size if test_size is not None else _N // (n_splits + 1)
+
+        assert _as_lists(new[:1]) == _as_lists(old[:1])
+        for fold_idx, ((tr_new, te_new), (tr_old, te_old)) in enumerate(zip(new, old, strict=True)):
+            assert te_new.tolist() == te_old.tolist()
+            assert tr_new[-1] == tr_old[-1]
+            assert len(tr_old) - len(tr_new) == fold_idx * ts
 
     @pytest.mark.parametrize("n_splits,block_size,gap_blocks", _BLOCKED_GRID)
     def test_blocked_matches_dmlts_or_fails_loud(
@@ -234,14 +298,24 @@ class TestFailLoud:
         with pytest.raises(ValueError, match=r"Fold 0 test window .* is invalid"):
             list(cv.split(X))
 
-    def test_tscv_raises_on_empty_train_window(self) -> None:
+    @pytest.mark.parametrize("expanding", [True, False])
+    def test_tscv_raises_on_empty_train_window(self, expanding: bool) -> None:
         # F2: a large gap collapses an early fold's train window to empty; raise, don't yield
         # an empty training fold silently.
         X = np.arange(40).reshape(-1, 1)
-        cv = TimeSeriesCrossValidator(
-            n_splits=5, gap=30, test_size=2, min_train_size=2, expanding=False
-        )
+        cv = TimeSeriesCrossValidator(n_splits=5, gap=30, test_size=2, expanding=expanding)
         with pytest.raises(ValueError, match=r"Fold 0 has an empty train window"):
+            list(cv.split(X))
+
+    @pytest.mark.parametrize("expanding", [True, False])
+    def test_tscv_raises_when_fold_0_is_shorter_than_min_train_size(self, expanding: bool) -> None:
+        # The same geometry with a stated minimum: the message names the fold, the rows it
+        # would hold, and the minimum.
+        X = np.arange(40).reshape(-1, 1)
+        cv = TimeSeriesCrossValidator(
+            n_splits=5, gap=30, test_size=2, min_train_size=2, expanding=expanding
+        )
+        with pytest.raises(ValueError, match=r"Fold 0 can train on only 0 samples.*=2"):
             list(cv.split(X))
 
     def test_tscv_degenerate_propagates_through_get_split_info(self) -> None:
@@ -309,10 +383,8 @@ class TestBehavioral:
         for (tr0, _), (tr1, _) in zip(no, yes, strict=True):
             assert len(tr0) - len(tr1) == purge
 
-    def test_sliding_window_bounded_and_distinct_from_expanding(self) -> None:
-        # The sliding branch only diverges from expanding once min_train_size bites (otherwise
-        # the min-train clamp pulls train_start back to 0). Pick a config where it does, so this
-        # actually exercises window_size = min_train_size + fold_idx * test_size.
+    def test_sliding_window_has_fixed_length_and_moves(self) -> None:
+        """The pinned example of issue #62, with its 2.4.1 values."""
         X = np.arange(300).reshape(-1, 1)
         exp = list(
             TimeSeriesCrossValidator(
@@ -324,15 +396,37 @@ class TestBehavioral:
                 n_splits=5, test_size=20, min_train_size=10, expanding=False
             ).split(X)
         )
-        exp_lens = [len(tr) for tr, _ in exp]
-        slid_lens = [len(tr) for tr, _ in slid]
-        # expanding starts at 0 and grows to (almost) the whole series; sliding is a rolling
-        # window anchored away from 0 with strictly smaller, bounded train sets.
-        assert int(exp[0][0][0]) == 0
-        assert int(slid[0][0][0]) > 0
-        assert exp_lens != slid_lens  # the two modes genuinely diverge here
-        assert max(slid_lens) < max(exp_lens)
-        assert slid_lens == [10, 30, 50, 70, 90]  # rolling window grows by test_size per fold
+        bounds = [(int(tr[0]), int(tr[-1]), len(tr)) for tr, _ in slid]
+
+        # 2.4.1: [(190, 199, 10), (190, 219, 30), (190, 239, 50), (190, 259, 70), (190, 279, 90)]
+        # — the start never moved and the window grew by test_size per fold.
+        assert bounds == [
+            (190, 199, 10),
+            (210, 219, 10),
+            (230, 239, 10),
+            (250, 259, 10),
+            (270, 279, 10),
+        ]
+        assert [(int(tr[0]), len(tr)) for tr, _ in exp] == [
+            (0, 200),
+            (0, 220),
+            (0, 240),
+            (0, 260),
+            (0, 280),
+        ]
+        # The test windows are those of the expanding splitter.
+        assert [te.tolist() for _, te in slid] == [te.tolist() for _, te in exp]
+
+    def test_blocked_leaves_the_rows_past_the_last_whole_block_unused(self) -> None:
+        """The docstring's example: 110 rows in blocks of 20 leave rows 100..109 in no fold."""
+        folds = list(BlockedTimeSeriesCV(n_splits=3, block_size=20).split(np.arange(110)))
+        used = set().union(*(set(tr.tolist()) | set(te.tolist()) for tr, te in folds))
+        assert max(used) == 99
+        assert [(int(tr[0]), int(tr[-1]), int(te[0]), int(te[-1])) for tr, te in folds] == [
+            (0, 19, 40, 59),
+            (0, 39, 60, 79),
+            (0, 59, 80, 99),
+        ]
 
     def test_expanding_window_grows(self) -> None:
         X = np.arange(150).reshape(-1, 1)

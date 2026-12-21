@@ -24,10 +24,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import LinearRegression, Ridge
 
 import temporalcv
-from temporalcv import metrics, persistence
+from temporalcv import cv, metrics, persistence
 from temporalcv import statistical_tests as st
 from temporalcv.bagging import MovingBlockBootstrap, TimeSeriesBagger
 from temporalcv.benchmarks import create_synthetic_dataset
@@ -42,6 +42,7 @@ _E1 = _RNG.standard_normal(80)
 _E2 = _RNG.standard_normal(80)
 _Y = _RNG.standard_normal(80)
 _MODELS = {"a": _E1, "b": _E2}
+_X = _RNG.standard_normal((80, 2))
 _VOLATILITY = np.abs(_E2) + 0.5
 _PROBABILITY = np.linspace(0.05, 0.95, 80)
 _DIRECTION = (_Y > 0).astype(float)
@@ -49,6 +50,17 @@ _DATASET = create_synthetic_dataset()
 
 # (module, callable, parameter) -> a call that passes ``value`` for that parameter.
 CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
+    ("temporalcv.cv", "WalkForwardCV.__init__", "window_type"): lambda v: cv.WalkForwardCV(
+        window_type=v, window_size=20
+    ),
+    ("temporalcv.cv", "NestedWalkForwardCV.__init__", "window_type"): lambda v: (
+        cv.NestedWalkForwardCV(
+            estimator=Ridge(), param_grid={"alpha": [1.0]}, window_type=v, window_size=20
+        )
+    ),
+    ("temporalcv.cv", "walk_forward_evaluate", "window_type"): lambda v: cv.walk_forward_evaluate(
+        Ridge(), _X, _Y, window_type=v, window_size=20
+    ),
     ("temporalcv.statistical_tests", "dm_test", "alternative"): lambda v: st.dm_test(
         _E1, _E2, alternative=v
     ),
@@ -153,7 +165,6 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
 # Modules whose ``Literal`` parameters are not yet in ``CALLS``, with the 2.5.0 group that
 # adds them (docs/plans/active/2026-12-21_program_to_3.0.0.md, stage 2).
 PENDING_MODULES: dict[str, str] = {
-    "temporalcv.cv": "group 4, splitters",
     "temporalcv.gates": "group 5, gates, regimes and changepoints",
     "temporalcv.regimes": "group 5, gates, regimes and changepoints",
     "temporalcv.changepoint": "group 5, gates, regimes and changepoints",
