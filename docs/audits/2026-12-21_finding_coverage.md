@@ -30,11 +30,11 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 
 | State | Findings |
 |---|---|
-| fixed in a release | 4 |
-| scheduled | 9 |
+| fixed in a release | 14 |
+| scheduled | 19 |
 | decided not to act | 0 |
-| no coverage | 4 |
-| **all** | **17** |
+| no coverage | 6 |
+| **all** | **39** |
 
 ## 03 · Code quality, API design and safe defaults (`03_code_quality_and_api.md`)
 
@@ -57,3 +57,30 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 | CODE-16 | Benchmark checkpoints are keyed by dataset name only, so a new run returns old models | fix-recommended | **no coverage** | Still so on `main`: `compare/runner.py:396` and `compare/results.py:307` build the key from the dataset name alone |
 | CODE-17 | Silent clamps and suppressed warnings (`max_lag`, bandwidth, KPSS bounds, GARCH, failed bootstrap draws) | fix-recommended | **no coverage** | Still so on `main` for the three parts checked: `select_lag_aic(max_lag=10**6)` on 60 rows uses 29 without a warning; `long_run_covariance(bandwidth=10**6)` returns without one; `volatility_weighted.py:243` ignores every warning |
 | CODE-19 | The API test snapshots names only; 33 of 44 wide signatures have no keyword-only marker | fix-recommended | scheduled | 14 §2 3.0.0 "Keyword-only array arguments"; #117 (2.6.0). A signature snapshot has no row |
+
+## 04 · Methodology: the statistical core (`04_methodology_statistical_core.md`)
+
+| Finding | What it says | Severity | State | Where |
+|---|---|---|---|---|
+| STAT-01 | Self-normalized DM and CW: the statistic lacks √n and the critical values are wrong | blocker | fixed in 2.5.0 | #107 (issue #78) |
+| STAT-02 | `pt_test` adds V(P*) where the paper subtracts it | blocker | fixed in 2.5.0 | #107 (issue #79), for 2 classes. The 3-class variance is 14 §2 2.4.0 "`pt_test` with 3 classes", and on the Known issues page |
+| STAT-03 | `gw_test` demeans the loss differential, so it has no power against an unconditional difference | blocker | fixed in 2.5.0 | #107 (issue #80), at h = 1. h > 1 is 14 §2 2.4.0 "`gw_test` gains `h`", and on the Known issues page |
+| STAT-04 | `spa_test` recentres in the wrong direction; its p-value labels are swapped | blocker | scheduled | 14 §2 2.4.0 "SPA, Reality Check, StepM and MCS become wrappers over arch"; #81 (2.6.0); on the Known issues page |
+| STAT-05 | `forecast_encompassing_test` at h > 1 is not scale-invariant | blocker | fixed in 2.5.0 | #107 (issue #82) |
+| STAT-06 | `wild_cluster_bootstrap`: the interval is centred at 0 and the Webb weights have variance 7/6 | blocker | fixed in 2.5.0 | #108 (issue #83) |
+| STAT-07 | DM at h > 1: Bartlett weights at bandwidth h−1 over-reject | fix-recommended | scheduled | 14 §2 2.4.0 "`dm_test` at h > 1 uses the rectangular window"; on the Known issues page; no issue |
+| STAT-08 | `compare_horizons` runs DM on the same errors at every h | fix-recommended | scheduled | #118 (2.6.0), filed on 2026-12-21. It had no roadmap row and no issue before that day |
+| STAT-09 | Reality Check and SPA report statistics inflated by √n, floor the standard error at 1e-10 silently, and the Reality Check is not White's | fix-recommended | scheduled | The arch wrappers of 14 §2 2.4.0 replace both functions (#81, 2.6.0). The row and the issue cite STAT-04 and do not name these defects, which are still on `main` (`statistical_tests.py:3445-3446`) |
+| STAT-10 | #59: `floor(n^(1/3))` is one short at perfect cubes, at six sites | fix-recommended | fixed in 2.4.0 | CHANGELOG 2.4.0: the exact floor at the bandwidth, both block-length rules, and the block sizes of `reality_check_test` and `spa_test` (#59, #60, #61) |
+| STAT-11 | PR #60 corrects two of the six sites | fix-recommended | fixed in 2.4.0 | The follow-up #61, same CHANGELOG entry |
+| STAT-12 | #55: `AdaptiveConformalPredictor` adapts in the units of y; Bellman shares the defect | fix-recommended; blocker by 16 §8 | scheduled | 14 §2 2.4.0 "α-space ACI"; #55 (2.6.0); on the Known issues page |
+| STAT-13 | `BellmanConformalPredictor` is not Bellman conformal inference | fix-recommended | scheduled | 14 §2 2.4.0 "`BellmanConformalPredictor` is written from the paper" (the row cites STAT-12); on the Known issues page; no issue |
+| STAT-14 | Split conformal uses the (k+1)-th order statistic, and a finite interval when k > n | fix-recommended; blocker by 16 §8 | fixed in 2.5.0 | #108 (issues #76, #86). The two adaptive predictors still start from the old cutoff; the Known issues page of PR #120 says so |
+| STAT-15 | The conformal documentation promises coverage under "stationary" data: 0.80 at φ = 0.98 for a 0.90 target | fix-recommended | **no coverage** | Still so on `main`: `docs/api/conformal.md:5` says to "expect coverage to be within ±5% of nominal", and its table gives "Stationary data" a "coverage guarantee" (`:31`) |
+| STAT-16 | The QS kernel's sum stops at the bandwidth, so the covariance can fail to be PSD | fix-recommended | scheduled | 14 §2 2.4.0 row; #89 (2.6.0); on the Known issues page |
+| STAT-17 | Two HAC implementations with different divisors, bandwidth rules and floors | fix-recommended | scheduled | `compute_hac_variance` warns from 2.5.0 (#115); removal in 14 §2 3.0.0 "One HAC implementation". Until then `dm_test` and `cw_test` keep the old estimator (CHANGELOG 2.5.0) |
+| STAT-18 | #52: a constant series gives finite, arbitrary criteria and a lag | fix-recommended | fixed in 2.4.1 | CHANGELOG 2.4.1: lag selection refuses a series that is constant to numerical precision (#52). Lag 0: 2.5.0, #112 |
+| STAT-19 | #56: no fixed-b or EWC; HAC t-tests with an automatic bandwidth reject 8–15% at a nominal 5% | fix-recommended | scheduled | 14 §2 2.4.0 "EWC and fixed-b as options"; #56 (2.6.0) |
+| STAT-20 | `pp_test` is Dickey–Fuller with zero lags | fix-recommended; blocker by 16 §8 | scheduled | 14 §2 2.4.0 row; #93 (2.6.0); on the Known issues page |
+| STAT-21 | The n^(1/3) block rule is tagged "[T1] optimal"; the moving-block interval covers 62% at φ = 0.9 | fix-recommended | **no coverage** | Still so on `main`: `inference/block_bootstrap_ci.py:10` reads "[T1] Optimal block length n^(1/3)", and `:108` "asymptotically optimal". The coverage was not re-measured |
+| STAT-23 | `cw_test(loss="absolute")` depends on the units of y | minor-observation; blocker by 16 §8 | fixed in 2.5.0 | #107 (issue #97): the option raises. The finding's other two parts (the two-sided default, the "CW = DM" sentence) stay minor and are not tracked here |
