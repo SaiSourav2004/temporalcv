@@ -176,17 +176,26 @@ P(Y_{n+1} ∈ Ĉ(X_{n+1})) ≥ 1 - α
 
 This holds for any distribution (no parametric assumptions needed).
 
-### 4.2 Quantile Formula
+### 4.2 Cutoff
 
-The critical step uses the ceiling function:
+Sort the n calibration scores, s_(1) ≤ ... ≤ s_(n). The cutoff q̂ is the k-th smallest:
 
 ```
-q = ceil((n + 1) × (1 - α)) / n
+k = ceil((n + 1) × (1 - α))
+
+q̂ = s_(k)    if k ≤ n
+q̂ = +∞       if k > n
 ```
 
-**Why ceiling?**
+**Why n + 1, and why the ceiling?**
 
-The (n+1)(1-α) quantile of n nonconformity scores gives exact coverage. The ceiling ensures we round up, guaranteeing at least (1-α) coverage.
+If the n calibration scores and the score of the new point are exchangeable, the new score is equally likely to take each of the n + 1 ranks among them. It is at most s_(k) with probability at least k / (n + 1), and exactly that when ties have probability zero. k is the smallest rank with k / (n + 1) ≥ 1 - α, so coverage is at least 1 - α and less than 1 - α + 1 / (n + 1) (Lei et al. 2018, Theorem 2.2).
+
+**Why +∞?**
+
+k exceeds n when n < (1 - α) / α. The largest of n scores is then exceeded with probability 1 / (n + 1), which is more than α, so no finite cutoff taken from the scores reaches 1 - α. The interval is the whole line, and `SplitConformalPredictor.calibrate` warns. A finite interval needs n ≥ ceil((1 - α) / α): 19 at α = 0.05, 9 at α = 0.10.
+
+**Before 2.5.0** the cutoff was `np.quantile(scores, min(k / n, 1), method="higher")`: the (k + 1)-th smallest score when k < n, and the largest score otherwise. With n = 19 and α = 0.1 that was the 19th score, not the 18th; with n = 10 and α = 0.05 it was the 10th score, which covers 10/11 = 90.9% against a 95% target. `AdaptiveConformalPredictor` and `BellmanConformalPredictor` still take that cutoff as their first one (issue #76).
 
 ### 4.3 Nonconformity Score
 
@@ -202,7 +211,7 @@ The prediction interval is:
 Ĉ(x) = [ŷ(x) - q̂, ŷ(x) + q̂]
 ```
 
-Where q̂ is the empirical quantile of calibration scores.
+Where q̂ is the cutoff of 4.2. When q̂ = +∞ the interval is (-∞, +∞).
 
 ### 4.4 Adaptive Conformal Inference [T1]
 
