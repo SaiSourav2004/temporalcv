@@ -178,9 +178,9 @@ V_hat(d_bar) = (1/n) * [gamma_0 + 2 * sum_{j=1}^{bandwidth} w(j) * gamma_j]
 
 **Reference**: Newey & West (1987). *HAC covariance matrix*. Econometrica 55(3).
 
-### 3.4 Self-Normalized Variance [T1]
+### 3.4 Self-Normalized Statistic [T1]
 
-Alternative to HAC that eliminates bandwidth selection and cannot produce negative variance.
+Alternative to HAC that eliminates bandwidth selection and cannot produce a negative normalizer.
 
 | Parameter | Default | Justification |
 |-----------|---------|---------------|
@@ -191,26 +191,40 @@ Alternative to HAC that eliminates bandwidth selection and cannot produce negati
 d_demeaned = d_t - d_bar
 S_k = sum_{t=1}^{k} d_demeaned_t    (partial sums, k = 1,...,n)
 V_n^SN = (1/n²) * sum_{k=1}^{n} S_k²
+t_SN   = sqrt(n) * d_bar / sqrt(V_n^SN)
 ```
 
-**Critical Values** [T2] (non-standard limiting distribution):
+`V_n^SN` is of the order of the long-run variance, not of the variance of the mean, so the
+statistic carries the factor `sqrt(n)`.
+
+**Critical Values** [T1] (non-standard limiting distribution):
 | α | Two-sided | One-sided |
 |---|-----------|-----------|
-| 0.01 | 3.24 | 2.70 |
-| 0.05 | 2.22 | 1.95 |
-| 0.10 | 1.82 | 1.60 |
+| 0.01 | 9.988 | 8.572 |
+| 0.05 | 6.738 | 5.331 |
+| 0.10 | 5.321 | 3.876 |
 
-**Note**: Critical values are NOT from N(0,1). The limiting distribution is a functional of Brownian motion: W(1)² / ∫₀¹ W(r)² dr.
+**Note**: Critical values are NOT from N(0,1). The limit of `t_SN` is W(1) / sqrt(∫₀¹ B(r)² dr),
+with W a Brownian motion and B its bridge. The two-sided values are the square roots of
+Lobato's (2001, Table 1) 28.31, 45.40 and 99.76. The one-sided values come from a recorded
+simulation of 400,000 paths of 2,000 steps
+(`docs/audits/2026-12-08/evidence/resolve/r3_sn_critical_values.py`).
+
+**P-values**: interpolated linearly between points of the tail. Each alternative uses its own
+column above, the other column at the matching level (a one-sided value at α is a two-sided point
+at 2α), and three further two-sided points from a simulation of 4,000,000 paths of 2,000 steps:
+11.42, 13.25 and 14.62 at 0.005, 0.002 and 0.001. The p-value is exact at the tabulated values
+and an upper bound elsewhere, since the tail is convex. A two-sided p-value is never reported
+below 0.001, nor a one-sided one below 0.0005.
 
 **Trade-offs vs HAC**:
 - ✓ No bandwidth selection required
-- ✓ Cannot produce negative variance
-- ✓ Better size control in small samples
-- ✗ Slightly lower power than well-tuned HAC
+- ✓ Cannot produce a negative normalizer
+- ✓ Less size distortion under strong autocorrelation
+- ✗ Lower power than a well-chosen HAC bandwidth (Shao 2010)
 
 **When to Use**:
 - Uncertain about bandwidth selection
-- Small samples (n < 50)
 - Long forecast horizons where HAC may be unreliable
 
 **Reference**: Shao (2010). *Self-normalized CI construction*. JRSSB 72(3). Lobato (2001). JASA 96(455), 1066-1076.
@@ -219,9 +233,16 @@ V_n^SN = (1/n²) * sum_{k=1}^{n} S_k²
 
 **2-Class Mode** (academically validated):
 ```
-p_star = p_y * p_x + (1 - p_y) * (1 - p_x)
-PT = (p_hat - p_star) / sqrt(V(p_hat) + V(p_star))
+p_star    = p_y * p_x + (1 - p_y) * (1 - p_x)
+V(p_hat)  = p_star * (1 - p_star) / n
+V(p_star) = (2 p_y - 1)² p_x (1 - p_x) / n + (2 p_x - 1)² p_y (1 - p_y) / n
+            + 4 p_y p_x (1 - p_y)(1 - p_x) / n²
+PT = (p_hat - p_star) / sqrt(V(p_hat) - V(p_star))
 ```
+
+`V(p_star)` is subtracted, because `p_star` is estimated from the same sample. If the
+predicted or the actual direction never changes the difference is zero: the test warns and
+returns a p-value of 1.
 
 **3-Class Mode** [T3] (ad-hoc extension, not published):
 ```
@@ -256,11 +277,16 @@ Tests *conditional* predictive ability: can past loss differentials predict whic
 ```
 1. Compute loss differential: d_t = L(e1_t) - L(e2_t)
 2. Construct instrument matrix: X = [1, d_{t-1}, ..., d_{t-τ}]
-3. Demean loss differential: Z_t = d_t - d̄
-4. Regress 1 on (Z × X) via OLS
-5. Compute GW = T × R²
+3. Form Z_t = X_t × d_t (the loss differential is not demeaned)
+4. Regress 1 on Z via OLS
+5. Compute GW = T × R², with the uncentered R²
 6. P-value from χ²(q) where q = 1 + τ
 ```
+
+The constant in X carries the unconditional moment E[d_t] = 0, so a difference in average
+loss alone also rejects. The statistic is a Wald test and has no direction; the one-sided
+alternatives are a heuristic that halves the p-value when the mean loss differential has
+the stated sign. The test is valid for one-step forecasts only.
 
 **Interpretation Table**:
 | DM Result | GW Result | Interpretation |
@@ -587,6 +613,9 @@ ci_upper = percentile(bootstrap_metrics, (1 - alpha/2) * 100)
 | 2025-12-23 | 1.2, 5.2, 6 | Sync spec to match code: n_shuffles=5, DM min=30, block_len=n^(1/3) | Codex audit resolution - spec drift |
 | 2025-12-31 | 9 | Add Block Bootstrap CI Parameters section | ROADMAP v1.1.0 feature |
 | 2026-12-21 | 8 | Remove the CLI exit codes | No CLI exists (2026-12-08 audit) |
+| 2026-12-21 | 3.4 | Self-normalized statistic: factor sqrt(n); critical values from Lobato (2001) | The test rejected 0% under the null (2026-12-08 audit, STAT-01; #78) |
+| 2026-12-21 | 3.5 | Two-class PT: V(p_star) is subtracted and its third term carries n⁻² | Size was about 1% at a nominal 5% (STAT-02; #79) |
+| 2026-12-21 | 3.6 | GW: the loss differential is not demeaned | The unconditional moment was removed from the test (STAT-03; #80) |
 
 ---
 

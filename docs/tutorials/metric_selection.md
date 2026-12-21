@@ -279,7 +279,7 @@ from temporalcv import compare_multiple_models
 # forecast_errors: dict of model name -> error array (actuals - predictions)
 result = compare_multiple_models(
     {"AR": errors_ar, "Ridge": errors_ridge, "RF": errors_rf},
-)  # Bonferroni-corrected pairwise DM tests
+)  # two-sided pairwise DM tests with Holm's correction
 
 for (model_a, model_b), dm in result.pairwise_results.items():
     print(f"{model_a} vs {model_b}: p={dm.pvalue:.4f}")
