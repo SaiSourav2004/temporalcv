@@ -350,19 +350,26 @@ class TestComputeHitRate:
         hr = compute_hit_rate(predicted, actual)
         assert hr == 0.5
 
-    def test_zero_prediction_counts_as_hit(self):
-        """Zero prediction (no direction) counts as hit."""
+    def test_zero_prediction_is_not_a_hit_when_the_actual_moved(self):
+        """Predicting no change for a period that moved is a miss (was 1.0 in 2.4.1)."""
         predicted = np.array([0.0, 0.0, 0.0])
         actual = np.array([0.5, -0.3, 0.2])
         hr = compute_hit_rate(predicted, actual)
-        assert hr == 1.0
+        assert hr == 0.0
 
-    def test_zero_actual_counts_as_hit(self):
-        """Zero actual (no move) counts as hit."""
+    def test_direction_called_for_a_flat_period_is_a_miss(self):
+        """Predicting a move for a period that did not move is a miss (was 1.0 in 2.4.1)."""
         predicted = np.array([1.0, -1.0, 1.0])
         actual = np.array([0.0, 0.0, 0.0])
         hr = compute_hit_rate(predicted, actual)
-        assert hr == 1.0
+        assert hr == 0.0
+
+    def test_zero_prediction_for_a_flat_period_is_a_hit(self):
+        """No change predicted and no change realised agree."""
+        predicted = np.array([0.0, 0.0, 1.0, -1.0])
+        actual = np.array([0.0, 0.5, 0.0, -0.2])
+        hr = compute_hit_rate(predicted, actual)
+        assert hr == 0.5
 
     def test_magnitude_doesnt_matter(self):
         """Magnitude of predictions doesn't affect hit rate."""

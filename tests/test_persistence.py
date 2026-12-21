@@ -231,11 +231,9 @@ class TestMoveConditionalMetrics:
         assert mc_few.is_reliable is False
 
     def test_empty_arrays(self) -> None:
-        """Should handle empty arrays."""
-        mc = compute_move_conditional_metrics(np.array([]), np.array([]))
-
-        assert np.isnan(mc.skill_score)
-        assert mc.n_total == 0
+        """Should refuse empty arrays (a NaN result object in 2.4.1)."""
+        with pytest.raises(ValueError, match="cannot be empty"):
+            compute_move_conditional_metrics(np.array([]), np.array([]))
 
     def test_length_mismatch_raises(self) -> None:
         """Should raise if arrays have different lengths."""
@@ -328,9 +326,9 @@ class TestDirectionAccuracy:
         assert acc == pytest.approx(0.5)  # 1/2
 
     def test_empty_arrays(self) -> None:
-        """Should return 0 for empty arrays."""
-        acc = compute_direction_accuracy(np.array([]), np.array([]))
-        assert acc == 0.0
+        """Should refuse empty arrays (0.0 in 2.4.1, which reads as "always wrong")."""
+        with pytest.raises(ValueError, match="cannot be empty"):
+            compute_direction_accuracy(np.array([]), np.array([]))
 
     def test_length_mismatch_raises(self) -> None:
         """Should raise if arrays differ in length."""
@@ -402,10 +400,10 @@ class TestPersistenceMAE:
         # Only UP and DOWN: mean(|0.1| + |-0.1|) / 2 = 0.1
         assert mae == pytest.approx(0.1)
 
-    def test_empty_returns_nan(self) -> None:
-        """Should return NaN for empty array."""
-        mae = compute_persistence_mae(np.array([]))
-        assert np.isnan(mae)
+    def test_empty_raises(self) -> None:
+        """Should refuse an empty array (NaN in 2.4.1)."""
+        with pytest.raises(ValueError, match="cannot be empty"):
+            compute_persistence_mae(np.array([]))
 
     def test_all_flat_with_threshold_returns_nan(self) -> None:
         """All FLAT with threshold should return NaN."""

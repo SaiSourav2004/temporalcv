@@ -90,6 +90,58 @@ in `docs/audits/2026-12-08/evidence/`.
   intervals one array would give, because the random values reach the predictions in another order;
   on the design above the two cover alike (93.74% and 93.68% at 400 draws, 300 replications, paired
   standard error 0.07 points).
+- **Every metric refuses an input it cannot score**
+  ([#98](https://github.com/brandon-behring/temporalcv/issues/98)). The functions of
+  `temporalcv.metrics` and `temporalcv.persistence`, and `compute_comparison_metrics`, convert their
+  arrays with one shared check and raise `ValueError`, naming the argument, when an array is not
+  one-dimensional, is empty, or contains NaN. `temporalcv.metrics.core` did so already (#103); the
+  other modules checked the length at most. `tests/test_metric_input_validation.py` applies five
+  bad inputs (empty, NaN, two columns, a column against a flat array, unequal lengths) to 56 public
+  calls, 256 cases in all. Before this change 115 of them returned a value or raised another error;
+  6 still return, each a documented value (below). What some of them returned in 2.4.1:
+  - A column against a flat array broadcast to an n × n matrix.
+    `compute_hit_rate([[1], [-1]], [1, -1])` gave 0.5 for two correct calls,
+    `compute_huber_loss([[0], [2]], [0, 2])` gave 0.75 for a forecast without error,
+    `compute_pinball_loss([0, 2], [[0], [2]], tau=0.5)` gave 0.5, and
+    `mc_skill_score([1, -1], [[1], [-1]], threshold=0.5)` gave 0.0 for a perfect forecast.
+  - A NaN compared as false. `compute_hit_rate([nan, 1], [1, 1])` and
+    `compute_direction_accuracy([nan, 1], [1, 1])` gave 0.5,
+    `compute_directional_loss([nan, 1], [1, 1])` gave 0.0, `classify_moves([nan, 1], 0.5)` labelled
+    the NaN `flat`, and `compute_max_drawdown(returns=[0.1, nan, -0.5])` gave 0.0 beside a loss of
+    50%. The other functions returned NaN.
+  - An empty input gave a value: `compute_direction_accuracy([], [])` 0.0,
+    `compute_persistence_mae([])` NaN, and `compute_move_conditional_metrics`,
+    `compute_direction_brier` and `compute_calibrated_direction_brier` results whose fields were
+    NaN. `compute_pr_auc([], [])` gave 0.0 with a warning.
+  - Functions that return one value per element still return an empty array for an empty input:
+    `compute_local_volatility`, `RollingVolatility.estimate`, `EWMAVolatility.estimate`,
+    `classify_moves` and `convert_predictions_to_direction_probs`. The last still returns NaN at
+    the position of a NaN prediction (#105). All five refuse an input that is not
+    one-dimensional, and the first four refuse NaN.
+  - `compute_crps` refuses NaN and infinite values; a NaN gave a NaN score.
+  - `run_comparison` raises `ValueError` naming the model whose predictions cannot be scored. A
+    NaN prediction gave that model a NaN `mae` and `rmse`, and a `mape` and a direction accuracy
+    computed from the other rows.
+  - `compute_pr_auc` refuses labels other than 0 and 1; `[0, 2, 1]` gave 1.0.
+  - `dm_test`, `gw_test`, `cw_test`, `pt_test`, `compare_horizons` and
+    `forecast_encompassing_test` refuse arrays that are not one-dimensional. With two 50 × 2
+    arrays `dm_test` returned a statistic and `pt_test` reported n = 100. Their other checks are
+    unchanged.
+- **A misspelled option raises `ValueError` in the metrics, the persistence metrics and the
+  comparison runner** ([#94](https://github.com/brandon-behring/temporalcv/issues/94)), with the
+  message of the forecast tests above. What an unknown value did in 2.4.1:
+  - `compute_move_threshold(..., target_mode="levels")` and `compute_move_conditional_metrics`
+    computed as for `"change"`: only the exact string `"level"` reached the refusal of level data.
+  - `run_comparison(..., aggregation_mode="per_series_avg")` and `run_benchmark_suite` took the
+    median over series, the last branch.
+  - `compute_direction_brier(..., n_classes=4)` scored three classes and reported
+    `n_classes=4`.
+  - `compute_naive_error`, `compute_forecast_correlation`, `compute_local_volatility`,
+    `compute_volatility_weighted_mae` and `StatsforecastAdapter` raised already; their messages
+    have the common form now. `StatsforecastAdapter` checks the model name before it looks for
+    statsforecast, so a misspelled name is reported as one when the package is absent.
+  - `compute_volatility_stratified_metrics` passes `method` to `compute_local_volatility`, which
+    accepts `"garch"`; its signature and documentation now list `"garch"` too.
 
 ### Fixed
 
@@ -181,6 +233,49 @@ in `docs/audits/2026-12-08/evidence/`.
   `random_state` parameter that is `None` set from its child seed (scikit-learn parameter protocol,
   nested parameters included), and the two fits agree exactly. A `random_state` set on the base
   model is kept, and results with a deterministic base model are unchanged.
+- **The comparison runner ranks direction accuracy higher-is-better.** `ComparisonResult.best_model`,
+  `get_ranking`, the model the Diebold-Mariano tests are compared against, and
+  `compare_to_baseline` took the smallest value of any metric as the best. With
+  `primary_metric="direction_accuracy"` (`claims_codex/x02_rank_direction.py`):
+  - Predictions with accuracy 1.0 and 0.0: `best_model` goes from the model with 0.0 to the one
+    with 1.0.
+  - A random walk with 60 held-out points, accuracies 57/59 and 0/59: `best_model` goes from `bad`
+    to `good`, `get_ranking()` from `[bad, good]` to `[good, bad]` (the best model is first for
+    every metric), and the DM tests are anchored on `good`.
+  - `compare_to_baseline` for 57/59 against a baseline of 39/59: `improvement_pct` goes from −46.15
+    to +46.15 and `model_is_better` from `False` to `True`. Against the baseline of 0/59 the pair
+    was `inf` and `False`; it is `inf` and `True`.
+  - `improvement_pct` is now positive exactly when `model_is_better` is true. For an error metric
+    that changes one case: a baseline error of 0 with a model error above 0 gives `-inf`, not
+    `inf`.
+  - `mae`, `rmse`, `mape` and any metric the runner does not know are ranked lower-is-better, as
+    before.
+- **`compute_pr_auc` does not depend on the order of tied probabilities.** The curve had one point
+  per row in the order the sort returned, so equal probabilities gave different areas in different
+  row orders. Rows with equal probabilities now enter together: a run of ties with k positives adds
+  k points, with the run's false positives spread evenly over them
+  (`claims_codex/x06_pr_auc_ties.py`).
+  - Four probabilities of 0.5: labels `[1, 1, 0, 0]` gave 0.875 and `[0, 0, 1, 1]` gave 0.2917;
+    both give 0.5, which is scikit-learn's `average_precision_score`. `precision_at_50_recall`
+    was 1 and 1/3; it is 0.5.
+  - 40 rows with 9 distinct probabilities, permuted jointly 500 times: 289 values from 0.4741 to
+    0.6080 become one value, 0.5244.
+  - Probabilities without ties, and ties within one class, give the values of 2.4.1. The area is
+    still the trapezoidal integral from (recall 0, precision = baseline), so it still differs from
+    average precision in general: 0.5244 against 0.5979 on the 40 rows.
+- **`compute_hit_rate` counts a zero prediction as a hit only when the actual change is zero.** It
+  counted a pair as a hit when either side was zero, which the docstring called conservative
+  (`claims_gemini/g03_g04_financial.py`). On 1,000 standard normal changes: a forecaster that always
+  predicts 0 goes from 1.000 to 0.000, and a coin flip with 30% of its calls set to 0 from 0.632
+  to 0.325; a coin flip without zeros stays at 0.468. A prediction with a sign for a period that
+  did not move is a miss too; it was a hit. The value is now `mean(sign(predicted) == sign(actual))`,
+  the formula the docstring gave.
+- **`compute_max_drawdown(returns=...)` counts a loss in the first period.** The wealth path started
+  at `1 + r₁`, so the first period was the first peak. It starts at 1. Returns `[-0.2, 0, 0]` go
+  from 0.0 to 0.2, `[-0.5, 0.1]` from 0.0 to 0.5, and `[-0.1, -0.1]` from 0.1 to 0.19; a series
+  whose worst decline starts later is unchanged, and so is `cumulative_returns=`.
+  `compute_calmar_ratio` divides by this drawdown: for `[-0.2, 0, 0]` with `annualization=3` it
+  goes from `-inf` to −1.
 
 ---
 

@@ -59,6 +59,7 @@ from numpy.typing import NDArray
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import as_vector, check_option, require_same_length
 
 # =============================================================================
 # Volatility Estimator Protocol
@@ -113,8 +114,12 @@ class RollingVolatility:
         self.min_periods = min_periods if min_periods is not None else window // 2
 
     def estimate(self, values: ArrayLike) -> NDArray[np.float64]:
-        """Compute rolling standard deviation."""
-        values = np.asarray(values, dtype=np.float64)
+        """Compute rolling standard deviation.
+
+        One value per observation; an empty input returns an empty array.
+        Raises ``ValueError`` if values is not one-dimensional or contains NaN.
+        """
+        values = as_vector(values, "values", allow_empty=True)
         n = len(values)
 
         if n == 0:
@@ -159,8 +164,12 @@ class EWMAVolatility:
         self.alpha = 2.0 / (span + 1)
 
     def estimate(self, values: ArrayLike) -> NDArray[np.float64]:
-        """Compute EWMA volatility (of squared deviations from mean)."""
-        values = np.asarray(values, dtype=np.float64)
+        """Compute EWMA volatility (of squared deviations from mean).
+
+        One value per observation; an empty input returns an empty array.
+        Raises ``ValueError`` if values is not one-dimensional or contains NaN.
+        """
+        values = as_vector(values, "values", allow_empty=True)
         n = len(values)
 
         if n == 0:
@@ -214,7 +223,7 @@ class GARCHVolatility:
         """Estimate GARCH volatility using the arch package."""
         from arch import arch_model
 
-        values = np.asarray(values, dtype=np.float64)
+        values = as_vector(values, "values", allow_empty=True)
         n = len(values)
 
         if n < 10:
@@ -268,12 +277,14 @@ def compute_local_volatility(
     Returns
     -------
     ndarray
-        Local volatility estimates, same length as input.
+        Local volatility estimates, same length as input (empty for an empty
+        input).
 
     Raises
     ------
     ValueError
-        If invalid method or insufficient data for GARCH.
+        If the method is not one of the three, values is not one-dimensional
+        or contains NaN, or there is insufficient data for GARCH.
     ImportError
         If method="garch" and arch package not installed.
 
@@ -293,7 +304,8 @@ def compute_local_volatility(
     EWMAVolatility : Class-based EWMA estimator.
     GARCHVolatility : Class-based GARCH estimator.
     """
-    values = np.asarray(values, dtype=np.float64)
+    check_option("method", method, ("rolling_std", "ewm", "garch"))
+    values = as_vector(values, "values", allow_empty=True)
 
     if len(values) == 0:
         return np.array([], dtype=np.float64)
@@ -303,10 +315,8 @@ def compute_local_volatility(
         estimator = RollingVolatility(window=window)
     elif method == "ewm":
         estimator = EWMAVolatility(span=window)
-    elif method == "garch":
-        estimator = GARCHVolatility(p=1, q=1)
     else:
-        raise ValueError(f"Unknown method '{method}'. Use 'rolling_std', 'ewm', or 'garch'")
+        estimator = GARCHVolatility(p=1, q=1)
 
     return estimator.estimate(values)
 
@@ -347,7 +357,8 @@ def compute_volatility_normalized_mae(
     Raises
     ------
     ValueError
-        If array lengths don't match or arrays are empty.
+        If an array is not one-dimensional, is empty or contains NaN, or if
+        the arrays differ in length.
 
     Notes
     -----
@@ -370,18 +381,10 @@ def compute_volatility_normalized_mae(
     compute_volatility_weighted_mae : Weight by volatility instead of normalize.
     compute_local_volatility : Compute volatility estimates.
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
-    volatility = np.asarray(volatility, dtype=np.float64)
-
-    if len(predictions) != len(actuals) or len(predictions) != len(volatility):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, "
-            f"actuals={len(actuals)}, volatility={len(volatility)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
+    volatility = as_vector(volatility, "volatility")
+    require_same_length(predictions=predictions, actuals=actuals, volatility=volatility)
 
     abs_errors = np.abs(predictions - actuals)
     normalized_errors = abs_errors / (volatility + epsilon)
@@ -422,7 +425,8 @@ def compute_volatility_weighted_mae(
     Raises
     ------
     ValueError
-        If array lengths don't match, arrays are empty, or invalid weighting.
+        If an array is not one-dimensional, is empty or contains NaN, if the
+        arrays differ in length, or if the weighting is not one of the two.
 
     Notes
     -----
@@ -448,21 +452,11 @@ def compute_volatility_weighted_mae(
     --------
     compute_volatility_normalized_mae : Normalize instead of weight.
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
-    volatility = np.asarray(volatility, dtype=np.float64)
-
-    if len(predictions) != len(actuals) or len(predictions) != len(volatility):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, "
-            f"actuals={len(actuals)}, volatility={len(volatility)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
-
-    if weighting not in ("inverse", "importance"):
-        raise ValueError(f"weighting must be 'inverse' or 'importance', got '{weighting}'")
+    check_option("weighting", weighting, ("inverse", "importance"))
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
+    volatility = as_vector(volatility, "volatility")
+    require_same_length(predictions=predictions, actuals=actuals, volatility=volatility)
 
     abs_errors = np.abs(predictions - actuals)
 
@@ -549,7 +543,7 @@ def compute_volatility_stratified_metrics(
     actuals: ArrayLike,
     volatility: ArrayLike | None = None,
     window: int = 13,
-    method: Literal["rolling_std", "ewm"] = "rolling_std",
+    method: Literal["rolling_std", "ewm", "garch"] = "rolling_std",
 ) -> VolatilityStratifiedResult:
     """
     Compute MAE stratified by volatility terciles.
@@ -565,8 +559,9 @@ def compute_volatility_stratified_metrics(
         computed from actuals using the specified method.
     window : int, default 13
         Window size for volatility estimation (if volatility not provided).
-    method : {"rolling_std", "ewm"}, default "rolling_std"
-        Volatility estimation method (if volatility not provided).
+    method : {"rolling_std", "ewm", "garch"}, default "rolling_std"
+        Volatility estimation method (if volatility not provided), as in
+        :func:`compute_local_volatility`.
 
     Returns
     -------
@@ -576,7 +571,8 @@ def compute_volatility_stratified_metrics(
     Raises
     ------
     ValueError
-        If array lengths don't match or arrays are empty.
+        If an array is not one-dimensional, is empty or contains NaN, or if
+        the arrays differ in length.
 
     Notes
     -----
@@ -600,22 +596,16 @@ def compute_volatility_stratified_metrics(
     compute_volatility_normalized_mae : Overall normalized metric.
     compute_local_volatility : Volatility estimation.
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
-
-    if len(predictions) != len(actuals):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, actuals={len(actuals)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
+    check_option("method", method, ("rolling_std", "ewm", "garch"))
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
+    require_same_length(predictions=predictions, actuals=actuals)
 
     # Compute volatility if not provided
     if volatility is None:
         volatility = compute_local_volatility(actuals, window=window, method=method)
     else:
-        volatility = np.asarray(volatility, dtype=np.float64)
+        volatility = as_vector(volatility, "volatility")
         if len(volatility) != len(predictions):
             raise ValueError(
                 f"volatility length must match. Got {len(volatility)}, expected {len(predictions)}"

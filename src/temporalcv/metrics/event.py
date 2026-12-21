@@ -47,6 +47,7 @@ from typing import ClassVar, Literal
 import numpy as np
 
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import as_vector, require_finite
 
 
 class UndefinedMetricWarning(UserWarning):
@@ -302,7 +303,8 @@ def compute_direction_brier(
     Raises
     ------
     ValueError
-        If arrays have mismatched shapes or invalid values
+        If ``n_classes`` is not 2 or 3, if the arrays have mismatched shapes,
+        are empty or contain NaN, or if the probabilities are invalid.
 
     Notes
     -----
@@ -330,19 +332,13 @@ def compute_direction_brier(
     >>> result_3.n_classes
     3
     """
-    pred_probs = np.asarray(pred_probs, dtype=np.float64)
-    actual_directions = np.asarray(actual_directions)
+    is_integer = isinstance(n_classes, (int, np.integer)) and not isinstance(n_classes, bool)
+    if not is_integer or n_classes not in (2, 3):
+        raise ValueError(f"n_classes must be one of 2, 3; got {n_classes!r}.")
 
+    pred_probs = np.asarray(pred_probs, dtype=np.float64)
+    actual_directions = as_vector(actual_directions, "actual_directions")
     n = len(actual_directions)
-    if n == 0:
-        return BrierScoreResult(
-            brier_score=float("nan"),
-            reliability=float("nan"),
-            resolution=float("nan"),
-            uncertainty=float("nan"),
-            n_samples=0,
-            n_classes=n_classes,
-        )
 
     if n_classes == 2:
         # Binary Brier score
@@ -351,6 +347,7 @@ def compute_direction_brier(
                 f"For n_classes=2, pred_probs should be 1D (P(positive)). "
                 f"Got shape {pred_probs.shape}"
             )
+        pred_probs = as_vector(pred_probs, "pred_probs")
 
         if len(pred_probs) != n:
             raise ValueError(
@@ -361,8 +358,7 @@ def compute_direction_brier(
         if np.any(pred_probs < 0) or np.any(pred_probs > 1):
             raise ValueError("Probabilities must be in [0, 1]")
 
-        # Convert to float for Brier calculation
-        actual_onehot: np.ndarray = actual_directions.astype(np.float64)
+        actual_onehot: np.ndarray = actual_directions
         brier = float(np.mean((pred_probs - actual_onehot) ** 2))
 
         # Decomposition (Murphy 1973)
@@ -386,6 +382,7 @@ def compute_direction_brier(
                 f"Length mismatch: pred_probs has {pred_probs.shape[0]} samples, "
                 f"actual_directions has {n}"
             )
+        require_finite(pred_probs=pred_probs)
 
         # Validate probability sums
         prob_sums = np.sum(pred_probs, axis=1)
@@ -456,7 +453,8 @@ def compute_pr_auc(
     Raises
     ------
     ValueError
-        If arrays have different lengths or invalid values
+        If an array is not one-dimensional, is empty or contains NaN, if the
+        arrays have different lengths, or if a label is neither 0 nor 1.
 
     Notes
     -----
@@ -466,12 +464,25 @@ def compute_pr_auc(
 
     Baseline PR-AUC equals the positive class rate (random classifier).
 
+    **How the curve is built and integrated.** The observations are taken in
+    order of decreasing probability, and each adds a point (recall, precision).
+    Observations with equal probabilities are all selected by the same
+    threshold, so they enter together: a run of tied probabilities with k
+    positives adds k points, one per true positive, with the run's false
+    positives spread evenly over them; a run with no positives adds one point.
+    The result therefore does not depend on the order of the rows. The area is
+    the trapezoidal integral of precision over recall, starting from the point
+    (recall 0, precision = baseline). ``precision_at_50_recall`` is the
+    precision at the point whose recall is closest to 0.5; of two equally close
+    points, the one with the lower recall.
+
     **Difference from sklearn.metrics.average_precision_score**:
-    This implementation uses trapezoidal integration, which can give
-    slightly different values from sklearn's average_precision_score
-    (which uses step function integration). For jagged PR curves,
-    differences can be up to a few percentage points. For
-    sklearn-compatible behavior, use:
+    scikit-learn has one point per distinct probability and sums the
+    precision at each point times the step in recall, with no starting point.
+    The two agree when every probability is the same (both return the
+    baseline). In general they differ: a perfect ranking scores 1.0 there and
+    less than 1.0 here, because of the starting point. For scikit-learn's
+    number, use:
 
         from sklearn.metrics import average_precision_score
         ap = average_precision_score(actual_binary, pred_probs)
@@ -490,14 +501,17 @@ def compute_pr_auc(
     compute_direction_brier : Brier score for probabilistic forecasts.
     compute_move_conditional_metrics : MC-SS for high-persistence series.
     """
-    pred_probs = np.asarray(pred_probs, dtype=np.float64)
-    actual_binary = np.asarray(actual_binary)
+    pred_probs = as_vector(pred_probs, "pred_probs")
+    actual_binary = as_vector(actual_binary, "actual_binary")
 
     if len(pred_probs) != len(actual_binary):
         raise ValueError(
             f"Length mismatch: pred_probs has {len(pred_probs)}, "
             f"actual_binary has {len(actual_binary)}"
         )
+
+    if not np.isin(actual_binary, (0.0, 1.0)).all():
+        raise ValueError("actual_binary must contain only 0 and 1")
 
     n_positive = int(np.sum(actual_binary))
     n_negative = len(actual_binary) - n_positive
@@ -531,16 +545,33 @@ def compute_pr_auc(
             n_negative=0,
         )
 
-    # Sort by predicted probability descending
-    sorted_idx = np.argsort(-pred_probs)
-    sorted_actuals = actual_binary[sorted_idx]
+    # One run per distinct probability, highest first. The observations of a
+    # run are all selected by the same threshold, so no order among them is
+    # realizable: the curve may depend only on how many of each class it holds.
+    order = np.argsort(-pred_probs, kind="stable")
+    ranked = pred_probs[order]
+    starts = np.flatnonzero(np.append(True, ranked[1:] != ranked[:-1]))
+    run_size = np.diff(np.append(starts, len(order)))
+    run_pos = np.add.reduceat(actual_binary[order], starts)
+    run_neg = run_size - run_pos
+    tp_before = np.cumsum(run_pos) - run_pos
+    fp_before = np.cumsum(run_neg) - run_neg
 
-    # Compute precision-recall curve
-    tp_cumsum = np.cumsum(sorted_actuals)
-    n_pred_positive = np.arange(1, len(sorted_actuals) + 1)
+    # A run with k positives gives k points, one per true positive, with the
+    # run's false positives spread evenly over them. A run without positives
+    # gives one point: precision falls and recall stays. For a run of one
+    # observation these are the points of the untied curve.
+    n_points = np.where(run_pos > 0, run_pos, 1).astype(np.intp)
+    run = np.repeat(np.arange(len(starts)), n_points)
+    step = np.arange(len(run)) - np.repeat(np.cumsum(n_points) - n_points, n_points) + 1
+    has_pos = run_pos[run] > 0
+    true_positives = tp_before[run] + np.where(has_pos, step, 0)
+    false_positives = fp_before[run] + run_neg[run] * np.where(
+        has_pos, step / np.maximum(run_pos[run], 1), 1.0
+    )
 
-    precision = tp_cumsum / n_pred_positive
-    recall = tp_cumsum / n_positive
+    precision = true_positives / (true_positives + false_positives)
+    recall = true_positives / n_positive
 
     # Baseline is positive class rate (random classifier precision)
     baseline = n_positive / (n_positive + n_negative)
@@ -558,7 +589,7 @@ def compute_pr_auc(
     trapezoid = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # type: ignore[attr-defined]
     pr_auc = float(trapezoid(precision_extended, recall_extended))
 
-    # Precision at 50% recall
+    # Precision at the threshold whose recall is closest to 50%
     recall_50_idx = np.argmin(np.abs(recall - 0.5))
     precision_at_50 = float(precision[recall_50_idx])
 
@@ -600,7 +631,8 @@ def compute_calibrated_direction_brier(
     Raises
     ------
     ValueError
-        If arrays have different lengths or invalid values
+        If an array is not one-dimensional, is empty or contains NaN, if the
+        arrays have different lengths, or if ``n_bins`` is less than 1.
 
     Notes
     -----
@@ -628,8 +660,8 @@ def compute_calibrated_direction_brier(
     >>> _ = plt.plot(bin_means, bin_fracs, 'o-')
     >>> _ = plt.plot([0, 1], [0, 1], 'k--')  # perfect calibration
     """
-    pred_probs = np.asarray(pred_probs, dtype=np.float64)
-    actual_directions = np.asarray(actual_directions, dtype=np.float64)
+    pred_probs = as_vector(pred_probs, "pred_probs")
+    actual_directions = as_vector(actual_directions, "actual_directions")
 
     if len(pred_probs) != len(actual_directions):
         raise ValueError(
@@ -639,9 +671,6 @@ def compute_calibrated_direction_brier(
 
     if n_bins < 1:
         raise ValueError(f"n_bins must be >= 1, got {n_bins}")
-
-    if len(pred_probs) == 0:
-        return float("nan"), np.array([]), np.array([])
 
     # Compute Brier score
     brier = float(np.mean((pred_probs - actual_directions) ** 2))
@@ -688,12 +717,15 @@ def convert_predictions_to_direction_probs(
     Returns
     -------
     np.ndarray
-        Probability of UP direction (value > threshold)
+        Probability of UP direction (value > threshold), one per prediction.
+        An empty input returns an empty array, and a NaN prediction or
+        standard deviation gives NaN at the same position.
 
     Raises
     ------
     ValueError
-        If arrays have different lengths or negative std values
+        If an array is not one-dimensional, if the arrays have different
+        lengths, or if a standard deviation is negative.
 
     Notes
     -----
@@ -715,8 +747,12 @@ def convert_predictions_to_direction_probs(
     """
     from scipy import stats
 
-    point_predictions = np.asarray(point_predictions, dtype=np.float64)
-    prediction_std = np.asarray(prediction_std, dtype=np.float64)
+    # One probability per prediction: an empty input has an empty answer, and
+    # a missing prediction stays missing at its position.
+    point_predictions = as_vector(
+        point_predictions, "point_predictions", allow_empty=True, allow_nan=True
+    )
+    prediction_std = as_vector(prediction_std, "prediction_std", allow_empty=True, allow_nan=True)
 
     if len(point_predictions) != len(prediction_std):
         raise ValueError(

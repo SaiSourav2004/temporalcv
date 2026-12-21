@@ -109,22 +109,20 @@ class TestMinimumSizeArrays:
             pass  # OK if it rejects very small input
 
     def test_mc_metrics_empty_arrays(self) -> None:
-        """MC metrics should handle empty arrays gracefully."""
+        """MC metrics refuse empty arrays (a NaN result object in 2.4.1)."""
         preds = np.array([])
         actuals = np.array([])
 
-        result = compute_move_conditional_metrics(preds, actuals, threshold=0.5)
-
-        assert result.n_total == 0
-        assert np.isnan(result.skill_score)
+        with pytest.raises(ValueError, match="cannot be empty"):
+            compute_move_conditional_metrics(preds, actuals, threshold=0.5)
 
     def test_direction_accuracy_empty(self) -> None:
-        """Direction accuracy should handle empty arrays."""
+        """Direction accuracy refuses empty arrays (0.0 in 2.4.1)."""
         preds = np.array([])
         actuals = np.array([])
 
-        acc = compute_direction_accuracy(preds, actuals)
-        assert acc == 0.0
+        with pytest.raises(ValueError, match="cannot be empty"):
+            compute_direction_accuracy(preds, actuals)
 
 
 # =============================================================================

@@ -29,14 +29,18 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+from temporalcv._validation import check_option
 from temporalcv.compare.base import (
     ComparisonReport,
     ComparisonResult,
     ModelResult,
     _best_model_by_metric,
+    _higher_is_better,
     compute_comparison_metrics,
 )
 from temporalcv.protocols import SupportsForecast
+
+_AGGREGATION_MODES = ("flatten", "per_series_mean", "per_series_median")
 
 # =============================================================================
 # Dataset Protocol (for type checking)
@@ -66,6 +70,14 @@ class Dataset(Protocol):
 # =============================================================================
 
 
+def _score(model_name: str, predictions: np.ndarray, actuals: np.ndarray) -> dict[str, float]:
+    """Return one model's comparison metrics; an input error names the model."""
+    try:
+        return compute_comparison_metrics(predictions, actuals)
+    except ValueError as exc:
+        raise ValueError(f"{model_name} cannot be scored: {exc}") from exc
+
+
 def run_comparison(
     dataset: Dataset,
     adapters: list[SupportsForecast],
@@ -83,7 +95,8 @@ def run_comparison(
     adapters : list[SupportsForecast]
         Model adapters to compare
     primary_metric : str, default="mae"
-        Metric to use for ranking models
+        Metric to use for ranking models: one of ``mae``, ``rmse``, ``mape``
+        (lower is better) or ``direction_accuracy`` (higher is better)
     include_dm_test : bool, default=True
         Whether to run Diebold-Mariano test between best and other models
     aggregation_mode : {"flatten", "per_series_mean", "per_series_median"}, default="flatten"
@@ -103,7 +116,9 @@ def run_comparison(
     Raises
     ------
     ValueError
-        If adapters list is empty or dataset cannot be split
+        If adapters list is empty, the dataset cannot be split, or a model's
+        predictions cannot be scored against the test set (wrong shape or
+        length, empty, or NaN on either side); the message names the model
 
     Example
     -------
@@ -114,6 +129,7 @@ def run_comparison(
     >>> print(f"Best model: {result.best_model}")
     Best model: Naive
     """
+    check_option("aggregation_mode", aggregation_mode, _AGGREGATION_MODES)
     if not adapters:
         raise ValueError("adapters list cannot be empty")
 
@@ -151,13 +167,13 @@ def run_comparison(
                     f"Check adapter implementation."
                 )
 
-            metrics = compute_comparison_metrics(pred_flat, test_flat)
+            metrics = _score(adapter.model_name, pred_flat, test_flat)
 
         else:
             # Per-series aggregation
             if test.ndim == 1:
                 # Single series - just compute directly
-                metrics = compute_comparison_metrics(predictions, test)
+                metrics = _score(adapter.model_name, predictions, test)
             else:
                 # Multi-series: compute per series, then aggregate
                 n_series = test.shape[0]
@@ -172,7 +188,7 @@ def run_comparison(
                 # Compute metrics for each series
                 series_metrics: list[dict[str, float]] = []
                 for i in range(n_series):
-                    series_metrics.append(compute_comparison_metrics(predictions[i], test[i]))
+                    series_metrics.append(_score(adapter.model_name, predictions[i], test[i]))
 
                 # Aggregate across series
                 agg_func = np.mean if aggregation_mode == "per_series_mean" else np.median
@@ -357,6 +373,7 @@ def run_benchmark_suite(
     [2/3] Completed synthetic_ar1
     [3/3] Completed synthetic_ar1
     """
+    check_option("aggregation_mode", aggregation_mode, _AGGREGATION_MODES)
     if not datasets:
         raise ValueError("datasets list cannot be empty")
     if not adapters:
@@ -433,12 +450,18 @@ def compare_to_baseline(
     baseline_adapter : SupportsForecast, optional
         Baseline to compare against. Default: NaiveAdapter
     primary_metric : str, default="mae"
-        Metric to use for comparison
+        Metric to use for comparison. ``direction_accuracy`` is read as
+        higher-is-better; every other metric as an error, where lower is
+        better.
 
     Returns
     -------
     dict
-        Comparison results with improvement percentage
+        Comparison results. ``improvement_pct`` is the model's gain over the
+        baseline as a percentage of the size of the baseline's value, and is
+        positive exactly when ``model_is_better`` is true: a lower error, or
+        a higher direction accuracy. When the baseline's value is 0 it is 0
+        for an equal model and plus or minus infinity otherwise.
 
     Example
     -------
@@ -480,11 +503,19 @@ def compare_to_baseline(
     baseline_metric = baseline_result.get_metric(primary_metric)
     model_metric = model_result.get_metric(primary_metric)
 
-    # Compute improvement (negative is better for error metrics)
-    if baseline_metric != 0:
-        improvement_pct = (baseline_metric - model_metric) / baseline_metric * 100
+    # The gain is positive when the model is the better one: a lower error,
+    # or a higher value of a metric where higher is better.
+    if _higher_is_better(primary_metric):
+        gain = model_metric - baseline_metric
     else:
-        improvement_pct = 0.0 if model_metric == 0 else float("inf")
+        gain = baseline_metric - model_metric
+
+    if baseline_metric != 0:
+        improvement_pct = gain / abs(baseline_metric) * 100
+    elif gain == 0:
+        improvement_pct = 0.0
+    else:
+        improvement_pct = float("inf") if gain > 0 else float("-inf")
 
     return {
         "model_name": adapter.model_name,
@@ -492,7 +523,7 @@ def compare_to_baseline(
         f"model_{primary_metric}": model_metric,
         f"baseline_{primary_metric}": baseline_metric,
         "improvement_pct": improvement_pct,
-        "model_is_better": model_metric < baseline_metric,
+        "model_is_better": gain > 0,
         "statistical_tests": comparison.statistical_tests,
     }
 

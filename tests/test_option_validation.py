@@ -27,8 +27,12 @@ import pytest
 from sklearn.linear_model import LinearRegression
 
 import temporalcv
+from temporalcv import metrics, persistence
 from temporalcv import statistical_tests as st
 from temporalcv.bagging import MovingBlockBootstrap, TimeSeriesBagger
+from temporalcv.benchmarks import create_synthetic_dataset
+from temporalcv.compare import NaiveAdapter, run_benchmark_suite, run_comparison
+from temporalcv.compare.adapters import StatsforecastAdapter
 from temporalcv.inference import wild_cluster_bootstrap
 
 BOGUS = "two_sided"  # the misspelling of the issue; not a member of any option list
@@ -38,6 +42,10 @@ _E1 = _RNG.standard_normal(80)
 _E2 = _RNG.standard_normal(80)
 _Y = _RNG.standard_normal(80)
 _MODELS = {"a": _E1, "b": _E2}
+_VOLATILITY = np.abs(_E2) + 0.5
+_PROBABILITY = np.linspace(0.05, 0.95, 80)
+_DIRECTION = (_Y > 0).astype(float)
+_DATASET = create_synthetic_dataset()
 
 # (module, callable, parameter) -> a call that passes ``value`` for that parameter.
 CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
@@ -99,17 +107,52 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
         "wild_cluster_bootstrap",
         "weight_type",
     ): lambda v: wild_cluster_bootstrap(_E1[:8], weight_type=v, n_bootstrap=20, random_state=0),
+    ("temporalcv.metrics.core", "compute_naive_error", "method"): lambda v: (
+        metrics.compute_naive_error(_Y, method=v)
+    ),
+    ("temporalcv.metrics.core", "compute_forecast_correlation", "method"): lambda v: (
+        metrics.compute_forecast_correlation(_E1, _Y, method=v)
+    ),
+    ("temporalcv.metrics.event", "compute_direction_brier", "n_classes"): lambda v: (
+        metrics.compute_direction_brier(_PROBABILITY, _DIRECTION, n_classes=v)
+    ),
+    ("temporalcv.metrics.volatility_weighted", "compute_local_volatility", "method"): lambda v: (
+        metrics.compute_local_volatility(_Y, method=v)
+    ),
+    (
+        "temporalcv.metrics.volatility_weighted",
+        "compute_volatility_weighted_mae",
+        "weighting",
+    ): lambda v: metrics.compute_volatility_weighted_mae(_E1, _Y, _VOLATILITY, weighting=v),
+    (
+        "temporalcv.metrics.volatility_weighted",
+        "compute_volatility_stratified_metrics",
+        "method",
+    ): lambda v: metrics.compute_volatility_stratified_metrics(_E1, _Y, method=v),
+    ("temporalcv.persistence", "compute_move_threshold", "target_mode"): lambda v: (
+        persistence.compute_move_threshold(_Y, target_mode=v)
+    ),
+    ("temporalcv.persistence", "compute_move_conditional_metrics", "target_mode"): lambda v: (
+        persistence.compute_move_conditional_metrics(_E1, _Y, target_mode=v)
+    ),
+    ("temporalcv.compare.runner", "run_comparison", "aggregation_mode"): lambda v: run_comparison(
+        _DATASET, [NaiveAdapter()], aggregation_mode=v
+    ),
+    ("temporalcv.compare.runner", "run_benchmark_suite", "aggregation_mode"): lambda v: (
+        run_benchmark_suite([_DATASET], [NaiveAdapter()], aggregation_mode=v)
+    ),
+    # The name is checked before the import of statsforecast, so this entry does not
+    # need the optional dependency.
+    (
+        "temporalcv.compare.adapters.statsforecast_adapter",
+        "StatsforecastAdapter.__init__",
+        "model",
+    ): lambda v: StatsforecastAdapter(model=v),
 }
 
 # Modules whose ``Literal`` parameters are not yet in ``CALLS``, with the 2.5.0 group that
 # adds them (docs/plans/active/2026-12-21_program_to_3.0.0.md, stage 2).
 PENDING_MODULES: dict[str, str] = {
-    "temporalcv.metrics.core": "group 3, metrics",
-    "temporalcv.metrics.event": "group 3, metrics",
-    "temporalcv.metrics.volatility_weighted": "group 3, metrics",
-    "temporalcv.compare.runner": "group 3, metrics",
-    "temporalcv.compare.adapters.statsforecast_adapter": "group 3, metrics",
-    "temporalcv.persistence": "group 3, metrics",
     "temporalcv.cv": "group 4, splitters",
     "temporalcv.gates": "group 5, gates, regimes and changepoints",
     "temporalcv.regimes": "group 5, gates, regimes and changepoints",

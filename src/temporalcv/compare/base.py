@@ -24,6 +24,7 @@ from typing import Any, ClassVar, cast
 import numpy as np
 
 from temporalcv._serialization import result_to_dict
+from temporalcv._validation import as_vector
 
 # =============================================================================
 # Result Dataclasses
@@ -110,19 +111,33 @@ class ModelResult:
         }
 
 
+# Metrics of ``compute_comparison_metrics`` for which a larger value is better.
+# Every other metric name is read as an error: the smaller value wins.
+_HIGHER_IS_BETTER = frozenset({"direction_accuracy"})
+
+
+def _higher_is_better(metric: str) -> bool:
+    """Whether a larger value of ``metric`` is the better one (names are case-insensitive)."""
+    return metric.lower() in _HIGHER_IS_BETTER
+
+
 def _best_model_by_metric(models: list[ModelResult], primary_metric: str) -> str:
-    """Return the name of the model with the lowest ``primary_metric`` value.
+    """Return the name of the model with the best ``primary_metric`` value.
+
+    The best value is the highest for a metric where higher is better
+    (``direction_accuracy``) and the lowest for every other metric.
 
     Raises
     ------
     ValueError
         If no model carries ``primary_metric``.
     """
+    sign = -1.0 if _higher_is_better(primary_metric) else 1.0
     best_value = float("inf")
     best_name = ""
     for model in models:
         try:
-            value = model.get_metric(primary_metric)
+            value = sign * model.get_metric(primary_metric)
         except KeyError:
             continue
         if value < best_value:
@@ -146,7 +161,9 @@ class ComparisonResult:
     models : list[ModelResult]
         Results from each model
     primary_metric : str
-        Metric used for ranking (e.g., "mae")
+        Metric used for ranking (e.g., "mae"). ``direction_accuracy`` is
+        ranked higher-is-better; every other metric is read as an error,
+        where lower is better.
     best_model : str
         Name of the best model by primary metric
     statistical_tests : dict, optional
@@ -173,7 +190,7 @@ class ComparisonResult:
 
     def get_ranking(self, metric: str | None = None) -> list[tuple[str, float]]:
         """
-        Get models ranked by metric (ascending).
+        Get models ranked by metric, best first.
 
         Parameters
         ----------
@@ -183,7 +200,8 @@ class ComparisonResult:
         Returns
         -------
         list[tuple[str, float]]
-            List of (model_name, metric_value) sorted ascending
+            List of (model_name, metric_value), best first: descending for
+            ``direction_accuracy``, ascending for every other metric.
         """
         metric = metric or self.primary_metric
         results: list[tuple[str, float]] = []
@@ -193,7 +211,7 @@ class ComparisonResult:
                 results.append((model.model_name, value))
             except KeyError:
                 continue
-        return sorted(results, key=lambda x: x[1])
+        return sorted(results, key=lambda x: x[1], reverse=_higher_is_better(metric))
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -532,8 +550,17 @@ def compute_comparison_metrics(
     Returns
     -------
     dict[str, float]
-        Dictionary with mae, rmse, mape, direction_accuracy
+        Dictionary with mae, rmse, mape, direction_accuracy. Lower is better
+        for the first three and higher is better for direction_accuracy.
+
+    Raises
+    ------
+    ValueError
+        If an array is not one-dimensional, is empty or contains NaN, or if
+        the arrays have different lengths.
     """
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
     if len(predictions) != len(actuals):
         raise ValueError(f"Length mismatch: predictions={len(predictions)}, actuals={len(actuals)}")
 
