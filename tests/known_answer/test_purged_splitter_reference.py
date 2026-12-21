@@ -23,6 +23,7 @@ from __future__ import annotations
 import itertools
 import math
 from decimal import ROUND_CEILING, Decimal
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -95,6 +96,11 @@ class TestEmbargoRows:
             (1e-05, 100_000, 1),  # written with an exponent
             (0.1 + 0.2, 100, 31),  # 0.30000000000000004 is above 0.3
             (np.float64(0.07), 100, 7),
+            (np.float32(0.07), 100, 7),  # read in its own type, not as 0.07000000029802322
+            (np.float16(0.07), 100, 7),
+            (Decimal("0.07"), 100, 7),
+            (Fraction(7, 100), 100, 7),
+            (0.07, np.int64(100), 7),
             (0, 100, 0),  # an int
         ],
     )
@@ -199,6 +205,15 @@ class TestEmbargoFollowsThePurge:
             later = train[train > last]
             if len(later):
                 assert int(later[0]) - last - 1 == 4 + 6
+
+    def test_bands_that_leave_no_training_row_raise(self) -> None:
+        """Ten rows, purge 3, embargo 2: nothing is left beside the test block 0..4.
+
+        2.4.1 kept rows 8 and 9, because the embargo lay inside the purge band.
+        """
+        cv = PurgedKFold(n_splits=2, purge_gap=3, embargo_pct=0.2)
+        with pytest.raises(ValueError, match="PurgedKFold fold 0: purge/embargo removal emptied"):
+            list(cv.split(_rows(10)))
 
     def test_purged_walk_forward_is_unaffected(self) -> None:
         """Its training window precedes the test window, so no embargo row is in it."""

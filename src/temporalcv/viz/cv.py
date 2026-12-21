@@ -143,7 +143,7 @@ class CVFoldsDisplay(BaseDisplay):
         >>> from temporalcv import WalkForwardCV
         >>> X = np.random.default_rng(0).standard_normal((100, 5))
         >>> y = np.random.default_rng(1).standard_normal(100)
-        >>> cv = WalkForwardCV(n_splits=5, test_size=20)
+        >>> cv = WalkForwardCV(n_splits=4, test_size=20)
         >>> display = CVFoldsDisplay.from_cv(cv, X, y)
         """
         trains = []
@@ -203,7 +203,7 @@ class CVFoldsDisplay(BaseDisplay):
         >>> from temporalcv import WalkForwardCV
         >>> X = np.random.default_rng(0).standard_normal((100, 5))
         >>> y = np.random.default_rng(1).standard_normal(100)
-        >>> cv = WalkForwardCV(n_splits=5, test_size=20)
+        >>> cv = WalkForwardCV(n_splits=4, test_size=20)
         >>> splits = list(cv.split(X, y))
         >>> display = CVFoldsDisplay.from_splits(splits, n_samples=len(X))
         """

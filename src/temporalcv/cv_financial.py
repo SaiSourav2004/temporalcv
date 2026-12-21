@@ -70,6 +70,14 @@ class PurgedSplit:
         Number of samples purged from training.
     n_embargoed : int
         Number of samples embargoed after the contiguous test run(s).
+
+    Notes
+    -----
+    .. versionchanged:: 2.5.0
+       The embargo follows the purge band, so an embargoed row is no longer
+       one of the purged rows and ``n_purged`` counts every purged row.
+       Through 2.4.1 the embargoed rows lay inside the purge band and were
+       left out of ``n_purged``.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -187,15 +195,21 @@ def _embargo_rows(embargo_pct: float, n_samples: int) -> int:
     """
     Number of embargoed rows: ``ceil(embargo_pct * n_samples)`` in exact arithmetic.
 
-    The fraction is read as the decimal it was written as. In floating point
-    ``0.07 * 100`` is 7.000000000000001, whose ceiling is 8.
+    The fraction is read as the decimal it was written as: the shortest decimal
+    that identifies the value in its own type, which is what ``str`` prints for
+    a Python float and for a NumPy ``float32`` or ``float64``. In floating
+    point ``0.07 * 100`` is 7.000000000000001, whose ceiling is 8.
 
     Examples
     --------
     >>> _embargo_rows(0.07, 100), _embargo_rows(0.01, 250), _embargo_rows(0.0, 100)
     (7, 3, 0)
     """
-    return math.ceil(Fraction(str(float(embargo_pct))) * n_samples)
+    try:
+        fraction = Fraction(str(embargo_pct))
+    except ValueError:  # a type whose str() is not a number: go through float
+        fraction = Fraction(str(float(embargo_pct)))
+    return math.ceil(fraction * int(n_samples))
 
 
 def _apply_purge_and_embargo(
@@ -679,7 +693,9 @@ class PurgedWalkForward(BaseCrossValidator):  # type: ignore[misc]
         ``(n_samples - train - extra_gap) // n_splits``, where ``train`` is
         ``train_size`` or, for an expanding window, ``n_samples // (n_splits + 1)``.
         Where that leaves the first fold without room for its train window,
-        ``purge_gap`` is reserved as well. At least 1.
+        ``purge_gap`` is reserved as well. At least 1. The expanding share
+        ``n_samples // (n_splits + 1)`` sizes the test windows; it is not a
+        minimum on the first training window, which can be shorter.
     purge_gap : int
         Remove training samples within this distance of test samples.
     embargo_pct : float

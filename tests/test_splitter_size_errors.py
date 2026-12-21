@@ -14,9 +14,12 @@ import warnings
 
 import numpy as np
 import pytest
+from sklearn.linear_model import Ridge
 from sklearn.model_selection import TimeSeriesSplit
 
 from temporalcv import TimeSeriesCrossValidator, WalkForwardCV
+from temporalcv.cv import NestedWalkForwardCV
+from temporalcv.diagnostics import gap_sensitivity_analysis
 
 Folds = list[tuple[np.ndarray, np.ndarray]]
 
@@ -202,6 +205,22 @@ class TestTimeSeriesCrossValidatorMinimum:
             (85, 99, 15),
         ]
 
+    @pytest.mark.parametrize("expanding", [True, False])
+    def test_without_a_minimum_the_original_size_check_still_applies(self, expanding: bool) -> None:
+        """``min_train_size=None`` keeps the check on n // (n_splits + 1) rows, gap and one test.
+
+        100 samples, three one-row test windows and a gap of 90 leave fold 0 seven
+        rows, but the check asks for 25 + 90 + 1 = 116 samples. A stated minimum
+        replaces it with the check on fold 0.
+        """
+        kwargs = {"n_splits": 3, "test_size": 1, "gap": 90, "expanding": expanding}
+        with pytest.raises(ValueError, match="Need at least 116 samples"):
+            _split(TimeSeriesCrossValidator(**kwargs), 100)  # type: ignore[arg-type]
+
+        folds = _split(TimeSeriesCrossValidator(min_train_size=5, **kwargs), 100)  # type: ignore[arg-type]
+        expected = [(0, 7), (0, 8), (0, 9)] if expanding else [(2, 5), (3, 5), (4, 5)]
+        assert [(int(train[0]), len(train)) for train, _ in folds] == expected
+
     @pytest.mark.parametrize("value", [0, -3])
     def test_min_train_size_below_one_is_refused(self, value: int) -> None:
         with pytest.raises(ValueError, match="min_train_size must be >= 1"):
@@ -364,3 +383,110 @@ class TestWalkForwardCV:
             assert [(tr.tolist(), te.tolist()) for tr, te in _split(cv, n)] == expected, repr(cv)
             same += 1
         assert (same, both_raise) == (145, 107)
+
+    def test_numpy_integer_parameters_give_the_same_folds(self) -> None:
+        """Narrow NumPy integers do not wrap in the size arithmetic."""
+        plain = WalkForwardCV(n_splits=3, test_size=5, extra_gap=2, window_size=10)
+        typed = WalkForwardCV(
+            n_splits=np.int16(3),  # type: ignore[arg-type]
+            test_size=np.int64(5),  # type: ignore[arg-type]
+            extra_gap=np.int8(2),  # type: ignore[arg-type]
+            window_size=np.int32(10),  # type: ignore[arg-type]
+        )
+        as_lists = [
+            [(tr.tolist(), te.tolist()) for tr, te in _split(cv, 60)] for cv in (plain, typed)
+        ]
+        assert as_lists[0] == as_lists[1]
+
+        # 200 * 200 is 40,000, which is -25,536 in int16. The message states the true need.
+        wrapping = WalkForwardCV(n_splits=np.int16(200), test_size=np.int16(200))  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="Need at least 40001 samples"):
+            _split(wrapping, 1000)
+
+
+# =============================================================================
+# Callers of WalkForwardCV inside the package
+# =============================================================================
+
+
+def _regression(n: int) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(n, 2))
+    return X, X[:, 0] + rng.normal(size=n)
+
+
+def _nested(**kwargs: object) -> NestedWalkForwardCV:
+    return NestedWalkForwardCV(
+        estimator=Ridge(),
+        param_grid={"alpha": [0.01, 100.0]},
+        n_outer_splits=3,
+        n_inner_splits=5,
+        horizon=1,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def _inner_cv_warnings(model: NestedWalkForwardCV, n: int) -> list[str]:
+    X, y = _regression(n)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit(X, y)
+    return [str(w.message) for w in caught if str(w.message).startswith("Inner CV")]
+
+
+class TestNestedInnerSearch:
+    """The inner search asks ``WalkForwardCV`` for the folds that fit, and says how many."""
+
+    def test_inner_search_runs_on_the_folds_that_fit(self) -> None:
+        """Ten samples: the first outer fold trains on 6 rows, which hold 4 inner folds.
+
+        2.4.1 searched on those 4 folds without saying so. A ``WalkForwardCV`` that
+        raises for 5 would turn the search into the first-combination fallback.
+        """
+        model = _nested()
+        messages = _inner_cv_warnings(model, 10)
+
+        assert [m.split(":")[0] for m in messages] == ["Inner CV uses 4 of the 5 folds requested"]
+        assert "6 samples" in messages[0]
+        assert all("warning" not in details for details in model._inner_cv_results or [])
+
+    def test_inner_folds_respect_the_window_size_minimum(self) -> None:
+        """``window_size=100`` with 107 samples: 2, 3 and 4 inner folds of at least 100 rows.
+
+        2.4.1 ran five inner folds on each outer fold, some training on fewer than
+        the 100 rows stated as the minimum.
+        """
+        model = _nested(window_size=100)
+        messages = _inner_cv_warnings(model, 107)
+
+        assert [m.split(" folds")[0] for m in messages] == [
+            "Inner CV uses 2 of the 5",
+            "Inner CV uses 3 of the 5",
+            "Inner CV uses 4 of the 5",
+        ]
+        assert all("warning" not in details for details in model._inner_cv_results or [])
+
+    def test_enough_data_is_silent(self) -> None:
+        assert _inner_cv_warnings(_nested(), 200) == []
+
+    def test_fewer_than_two_inner_folds_falls_back_as_before(self) -> None:
+        """A sliding outer fold holds ``window_size`` rows, which fit no inner fold."""
+        model = _nested(window_type="sliding", window_size=50)
+        messages = _inner_cv_warnings(model, 200)
+
+        assert set(messages) == {
+            "Inner CV has only 0 splits. Returning first parameter combination."
+        }
+        assert [d.get("warning") for d in model._inner_cv_results or []] == [
+            "insufficient_inner_splits"
+        ] * 3
+
+
+class TestGapSensitivity:
+    def test_a_gap_that_holds_fewer_folds_is_not_scored(self) -> None:
+        """60 samples, 5 folds: a gap of 56 holds 3 folds. 2.4.1 scored those 3 (MAE 1.0096)."""
+        X, y = _regression(60)
+        result = gap_sensitivity_analysis(Ridge(), X, y, gap_range=[0, 54, 56], n_splits=5)
+
+        assert np.round(result.metrics[:2], 4).tolist() == [0.8717, 1.1974]
+        assert np.isnan(result.metrics[2])

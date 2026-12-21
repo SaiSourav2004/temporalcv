@@ -108,6 +108,14 @@ in `docs/audits/2026-12-08/evidence/`.
     now, and 998 more configurations raise (7,840 → 8,838). Expanding folds without a `window_size`
     equal those of scikit-learn's `TimeSeriesSplit(n_splits, test_size=..., gap=...)`, which
     raises on the same configurations.
+  - Two callers inside the package used the folds that fitted, and behave as follows now.
+    `NestedWalkForwardCV` asks its inner `WalkForwardCV` for the folds an outer training fold
+    holds and warns with the count ("Inner CV uses 4 of the 5 folds requested"); it used them
+    without saying so. With an expanding `window_size` the inner folds no longer train on fewer
+    rows than that: 107 samples with `window_size=100` gave five inner folds per outer fold, and
+    give 2, 3 and 4. `gap_sensitivity_analysis` returns NaN for a gap that holds fewer than
+    `n_splits` folds, where it scored the folds that fitted: with 60 samples and 5 folds, a gap
+    of 56 held 3 folds and scored an MAE of 1.0096 on them.
 - **`TimeSeriesCrossValidator` raises `ValueError` when its first fold would train on fewer than
   `min_train_size` rows** ([#62](https://github.com/brandon-behring/temporalcv/issues/62)), in both
   window modes. `TimeSeriesCrossValidator(n_splits=5, min_train_size=30)` on 120 samples trained on
@@ -213,6 +221,9 @@ in `docs/audits/2026-12-08/evidence/`.
     ceiling is now taken exactly, reading `embargo_pct` as the decimal it was written as: 7 rows.
     This affected 141 of the 99,000 pairs with `embargo_pct` from 0.01 to 0.99 and `n` from 1 to
     1,000.
+  - The two bands together can leave no training row where their overlap left some. Such a fold
+    raises `ValueError`, as an emptied fold already did: `PurgedKFold(n_splits=2, purge_gap=3,
+    embargo_pct=0.2)` on 10 samples trained its first fold on rows 8 and 9, and now raises.
   - Configurations with `purge_gap = 0` or `embargo_pct = 0` are unchanged apart from the size.
     Of the 20 golden digests in `tests/test_purged_base_class_parity.py`, 4 moved (old and new
     values are in that file). `PurgedWalkForward` is unchanged: no training row follows its test
