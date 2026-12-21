@@ -9,8 +9,8 @@ authors:
 repository-code: "https://github.com/brandon-behring/temporalcv"
 url: "https://brandon-behring.github.io/temporalcv/"
 license: MIT
-version: "2.4.0"
-date-released: "2026-12-17"
+version: "2.4.1"
+date-released: "2026-12-21"
 keywords:
   - time-series
   - cross-validation

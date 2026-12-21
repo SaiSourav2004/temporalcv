@@ -7,13 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+No unreleased changes.
+
+---
+
+## [2.4.1] - 2026-12-21
+
+No statistic changes. This release says which functions still return wrong numbers and what to do
+until they are fixed, and it corrects documentation that misstated what the code does. Lag selection
+now refuses a constant series instead of returning an arbitrary lag.
+
+### Added
+
+- **A Known issues page** (`docs/known_issues.md`, and a section of the README) names every public
+  function that returns a wrong number in this release: what is wrong, what to do until it is fixed,
+  and the release that fixes it: 29 entries for 2.5.0 and 11 for 2.6.0. Each workaround was run
+  against the code. The list comes from the audit of 2026-12-08.
+- **A Provenance page** says what the `myga-forecasting` citations refer to: the maintainer's earlier
+  forecasting projects, which are not public, and which claims rest on them alone.
+- **A CI job at the dependency floors** installs the lowest version that each requirement allows, on
+  Python 3.10, and runs the test suite.
+
+### Changed
+
+- **Lag selection refuses a series that is constant to numerical precision** (#52).
+  `select_lag_aic`, `select_lag_bic` and `select_lag_pacf`, and through them `auto_select_lag` and
+  `suggest_cv_gap`, raise `ValueError` when the series' standard deviation is at most √ε ≈ 1.5e-8
+  times its largest absolute value. 2.4.0 raised only when no lag had a finite score, which caught
+  the all-zero series. Constant series of 1, 5 and 1e6 still returned lags 6, 3 and 4 under BIC, and
+  5 plus noise of size 1e-12 returned lag 3. A varying series at any scale is unaffected.
+- **Dependency floors** are raised to what the code needs: `numpy>=1.22` (at 1.21, 32 of 78 conformal
+  tests fail) and `statsmodels>=0.14` (0.13 does not import with pandas 2). The test dependencies move
+  to a `test` extra, which `dev` includes, with `hypothesis>=6.16`, the first release with `DrawFn`.
+- The source distribution ships `CHANGELOG.md`, and takes `README.md` and `LICENSE` from the
+  repository root only. Its tests pass when unpacked; the four that compare version strings with files
+  the sdist does not ship skip.
+- Development: mypy is no longer pinned to Python 3.10 (CI passes each matrix version), and the dev
+  requirement allows mypy `<3.0` (#6). The GARCH weighting passes `vol="garch"`, the spelling arch
+  documents; the fitted volatilities are identical.
+
 ### Fixed
 
+- **`NestedCVResult.to_dict()` returns Python types.** It returned numpy integers inside
+  `inner_cv_results`, so `json.dumps` raised on the result of `NestedWalkForwardCV.fit`.
+- **The PDF documentation builds** (#73). Sphinx used pdfLaTeX, which cannot set the Greek letters,
+  mathematical symbols, box drawing and emoji the pages use: 803 errors per pass. It now uses XeLaTeX
+  with GNU FreeFont and Noto Emoji, and the build has no errors and no missing characters.
 - **The documentation's EPUB build passes.** `docs/conf.py` set `release` and left `version` empty,
   and Sphinx's EPUB3 builder warns about an empty `version`. Read the Docs builds EPUB with warnings
   as errors, and its build of 2026-09-08 failed on that warning alone. `version` is now derived from
   `release`, and CI builds the EPUB as well as the HTML. Read the Docs publishes again once its
   project is linked to this repository and a build succeeds. The installed package is unchanged.
+- **`CITATION.cff` validates** with `cffconvert --validate`. Its reference to conformalized quantile
+  regression had an invalid `conference` field, and temporalcv does not implement that method. It now
+  cites Lei et al. (2018), the source of split conformal, and gives Pesaran and Timmermann's DOI.
+- **Citations corrected.** Split conformal is cited to Lei et al. (2018) in `conformal.py`, the
+  mathematical foundations, example 15 and notebook 11, not to "Romano, Sesia, Candès (2019)", which
+  named a wrong co-author and a different method. Bellman conformal inference's first author is
+  Zitong Yang, not "R. Yang".
+- **`4(T/100)^(2/9)` is named for what it is** (#90): Newey and West's (1994) pilot lag, which
+  temporalcv, like statsmodels, uses directly as the lag count. The documentation called it a bandwidth
+  rule and attributed it to Andrews (1991).
+- **`CrossFitCV` and `cross_fit_residualize` no longer claim to remove regularization bias** (#58).
+  Forward-only cross-fitting removes own-observation (overfitting) bias. Regularization bias is
+  handled in Double ML by a Neyman-orthogonal score, which these functions do not provide.
+- `docs/api/lag_selection.md` and `docs/api/stationarity.md` documented functions that do not exist
+  (`select_lag_order`, `run_adf_test`), and none of their code blocks ran. Both pages are rewritten
+  around the real functions, and their code blocks run.
+- `select_lag_pacf`'s docstring states its rule: the last lag of the run of significant partial
+  autocorrelations that starts at lag 1, or 0 if lag 1 is not significant.
+- `cv_financial` notes that eval-toolkit's copy of its purged splitter predates #38 and still
+  truncates the embargo.
+- `benchmarks/scripts/benchmark_comparison.py` runs again, and `SPECIFICATION.md` §8, which listed the
+  exit codes of a command-line interface that does not exist, is removed.
+- The documentation links in the README, `CITATION.cff` and the package metadata point to GitHub
+  Pages, https://brandon-behring.github.io/temporalcv/. Codecov receives its report through `files:`,
+  the input that replaced `file:`.
 
 ---
 
