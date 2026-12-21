@@ -11,6 +11,39 @@ Numbers change in this release. Each entry gives the old and the new value on a 
 the reference the new value is tested against. Rejection rates are at the 5% level; the scripts are
 in `docs/audits/2026-12-08/evidence/`.
 
+### Added
+
+- **`predictive_signal_test` and `SignalTestResult`: the shuffled-target test as a finding**
+  (audit of 2026-12-08, C09 CLAR-02, option B). `gate_signal_verification` reports signal as HALT,
+  so a report that contains it is HALT for every model that works. The new function runs the same
+  computation with the same arguments and returns `has_signal`, the p-value, the improvement ratio
+  and both MAEs. `result.to_gate()` gives the gate `predictive_signal`: PASS when the model has
+  signal, WARN when it has none; `to_gate(on_signal="halt")` gives exactly the gate of
+  `gate_signal_verification`.
+  - On an AR(1) series with coefficient 0.95, a regression on two lags and the same regression with
+    a leaking feature both have signal (p = 0.01). With `to_gate()` and
+    `gate_suspicious_improvement` against persistence, the first report is PASS and the second
+    HALT. With `gate_signal_verification` in the report, both are HALT.
+  - `gate_signal_verification` is unchanged in its statuses, messages and numbers. Its `details`
+    gain two keys: `signal_detected` (a boolean) and `interpretation` (what the finding means and
+    what to check next).
+  - Everything after `y` is keyword-only in the new function.
+
+### Deprecated
+
+- **`compute_hac_variance` warns with `FutureWarning` and will be removed in 3.0.0** (C03 CODE-07;
+  decision D2: two minor releases of warning before a removal). Use
+  `long_run_covariance(d, bandwidth=m)[0, 0] / len(d)`.
+  - The two are not equal. The old function divides the lag-`j` autocovariance by `n − j` and can
+    be negative (621 of 24,000 white-noise series of 8 to 40 rows with 2 to 6 lags); the
+    replacement divides by `n` and cannot. On one MA(1) series of 200 rows with 3 lags:
+    0.012220 against 0.012187. Their default numbers of lags differ.
+  - `dm_test`, `cw_test`, `reality_check_test`, `spa_test` and `compute_dm_influence` still use the
+    old estimator internally and raise no warning; their numbers do not change in this release.
+- **`PurgedKFold(shuffle=True)` warns with `FutureWarning`** (C03 CODE-19). Since 2.2.0 it warned
+  with `DeprecationWarning`, which Python shows only for code run in `__main__`: a library or a
+  notebook helper that built the splitter saw nothing. The removal stays planned for 3.0.0.
+
 ### Changed
 
 - **A misspelled option raises `ValueError`**

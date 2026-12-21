@@ -167,7 +167,7 @@ Standard notation used throughout temporalcv documentation and code.
 ```python
 # DM Test
 d_bar = np.mean(d)           # d̄
-var_d = compute_hac_variance(d)  # V̂(d̄)
+var_d = long_run_covariance(d, bandwidth=h - 1)[0, 0] / len(d)  # V̂(d̄)
 dm_stat = d_bar / np.sqrt(var_d)  # DM
 
 # PT Test
