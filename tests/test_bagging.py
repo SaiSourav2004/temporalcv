@@ -6,6 +6,10 @@ Tests for time-series-aware bootstrap aggregation strategies.
 
 import numpy as np
 import pytest
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 from temporalcv.bagging import (
     FeatureBagging,
@@ -533,6 +537,297 @@ class TestFeatureBaggingIntegration:
         # Predictions should work (verifies transform_for_predict is called)
         predictions = bagger.predict(X)
         assert predictions.shape == (len(X),)
+
+
+class TestSharedStrategy:
+    """A strategy object shared by two baggers (2026-12-08 audit, 16 X5).
+
+    Before 2.5.0, ``predict`` read the feature subsets from the shared
+    FeatureBagging object, so fitting a second bagger changed the first one's
+    predictions: by up to 15.1852 on the data of the first test below.
+    """
+
+    @staticmethod
+    def _x5_data() -> tuple[np.ndarray, np.ndarray]:
+        X = np.random.default_rng(55).normal(size=(100, 4))
+        return X, X[:, 0] + 10 * X[:, 1]
+
+    def test_second_fit_leaves_first_bagger_unchanged(self) -> None:
+        """Fitting a second bagger with the same FeatureBagging object changes nothing."""
+        X, y = self._x5_data()
+        strategy = FeatureBagging(0.5)
+        first = TimeSeriesBagger(LinearRegression(), strategy, n_estimators=3, random_state=1)
+        first.fit(X, y)
+        before = first.predict(X)
+        mean_before, std_before = first.predict_with_uncertainty(X)
+        interval_before = first.predict_interval(X)
+
+        second = TimeSeriesBagger(LinearRegression(), strategy, n_estimators=3, random_state=2)
+        second.fit(X, y)
+
+        np.testing.assert_array_equal(first.predict(X), before)
+        mean_after, std_after = first.predict_with_uncertainty(X)
+        np.testing.assert_array_equal(mean_after, mean_before)
+        np.testing.assert_array_equal(std_after, std_before)
+        for after, expected in zip(first.predict_interval(X), interval_before):
+            np.testing.assert_array_equal(after, expected)
+        # The two baggers did draw different feature subsets, so the old code moved.
+        assert not np.array_equal(second.predict(X), before)
+
+    def test_shared_strategy_matches_separate_strategies(self) -> None:
+        """A shared object gives each bagger the predictions it gets with its own object."""
+        X, y = self._x5_data()
+        shared = FeatureBagging(0.5)
+        with_shared = [
+            TimeSeriesBagger(LinearRegression(), shared, n_estimators=3, random_state=seed).fit(
+                X, y
+            )
+            for seed in (1, 2)
+        ]
+        with_own = [
+            TimeSeriesBagger(
+                LinearRegression(), FeatureBagging(0.5), n_estimators=3, random_state=seed
+            ).fit(X, y)
+            for seed in (1, 2)
+        ]
+
+        for a, b in zip(with_shared, with_own):
+            np.testing.assert_array_equal(a.predict(X), b.predict(X))
+
+    def test_bagger_keeps_its_own_copy_of_the_strategy(self, linear_data) -> None:
+        """strategy_ is a copy taken at fit time; the caller's object still holds its indices."""
+        X, y = linear_data
+        strategy = FeatureBagging(max_features=0.6)
+        bagger = TimeSeriesBagger(SimpleModel(), strategy, n_estimators=4, random_state=0)
+        assert bagger.strategy_ is None
+
+        bagger.fit(X, y)
+
+        assert isinstance(bagger.strategy_, FeatureBagging)
+        assert bagger.strategy_ is not strategy
+        assert bagger.strategy is strategy
+        assert len(bagger.strategy_.feature_indices_) == 4
+        for own, shared in zip(bagger.strategy_.feature_indices_, strategy.feature_indices_):
+            np.testing.assert_array_equal(own, shared)
+
+        # Regenerating samples on the caller's object does not reach the bagger's copy.
+        kept = [idx.copy() for idx in bagger.strategy_.feature_indices_]
+        strategy.generate_samples(X, y, n_samples=2, rng=np.random.default_rng(99))
+        assert len(strategy.feature_indices_) == 2
+        assert len(bagger.strategy_.feature_indices_) == 4
+        for own, expected in zip(bagger.strategy_.feature_indices_, kept):
+            np.testing.assert_array_equal(own, expected)
+
+    def test_refit_replaces_the_copy(self, linear_data) -> None:
+        """A second fit of the same bagger predicts from the second fit's feature subsets."""
+        X, y = linear_data
+        bagger = TimeSeriesBagger(
+            SimpleModel(), FeatureBagging(max_features=0.6), n_estimators=4, random_state=0
+        )
+        first = bagger.fit(X, y).predict(X)
+        first_copy = bagger.strategy_
+
+        second = bagger.fit(X, y).predict(X)
+
+        assert bagger.strategy_ is not first_copy
+        np.testing.assert_array_equal(second, first)
+
+    def test_strategy_that_cannot_be_copied_raises(self, linear_data) -> None:
+        """A strategy that cannot be deep-copied fails at fit with a TypeError naming it."""
+
+        class Uncopyable(MovingBlockBootstrap):
+            def __deepcopy__(self, memo: dict) -> "Uncopyable":
+                raise RuntimeError("holds an open handle")
+
+        X, y = linear_data
+        bagger = TimeSeriesBagger(SimpleModel(), Uncopyable(block_length=5), n_estimators=2)
+
+        with pytest.raises(TypeError, match="Uncopyable cannot be deep-copied.*open handle"):
+            bagger.fit(X, y)
+
+        assert not bagger.is_fitted
+        assert bagger.strategy_ is None
+
+    def test_failed_refit_leaves_the_earlier_fit_intact(self, linear_data) -> None:
+        """A refit that raises keeps the estimators and the strategy copy of the first fit."""
+
+        class FailsOnSecondFit(SimpleModel):
+            calls = 0
+
+            def fit(self, X: np.ndarray, y: np.ndarray) -> "FailsOnSecondFit":
+                type(self).calls += 1
+                if type(self).calls > 3:
+                    raise RuntimeError("no more fits")
+                super().fit(X, y)
+                return self
+
+        X, y = linear_data
+        bagger = TimeSeriesBagger(
+            FailsOnSecondFit(), FeatureBagging(max_features=0.6), n_estimators=3, random_state=0
+        )
+        before = bagger.fit(X, y).predict(X)
+
+        with pytest.raises(RuntimeError, match="no more fits"):
+            bagger.fit(X, y)
+
+        assert len(bagger.estimators_) == 3
+        np.testing.assert_array_equal(bagger.predict(X), before)
+
+
+# =============================================================================
+# Per-Estimator Seeds
+# =============================================================================
+
+
+class _NoisyModel:
+    """A base model that draws noise from its ``random_state`` parameter at fit time."""
+
+    def __init__(self, random_state: int | None = None):
+        self.random_state = random_state
+        self.offset_ = 0.0
+
+    def get_params(self, deep: bool = True) -> dict:
+        return {"random_state": self.random_state}
+
+    def set_params(self, **params: object) -> "_NoisyModel":
+        for name, value in params.items():
+            setattr(self, name, value)
+        return self
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "_NoisyModel":
+        self.offset_ = float(np.mean(y) + np.random.default_rng(self.random_state).normal())
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return np.full(len(X), self.offset_)
+
+
+def _estimator_seeds(bagger: TimeSeriesBagger, name: str = "random_state") -> list:
+    """The value of the parameter ``name`` on each fitted estimator of ``bagger``."""
+    return [est.get_params()[name] for est in bagger.estimators_]  # type: ignore[attr-defined]
+
+
+class TestEstimatorSeeds:
+    """The bagger seeds each estimator from its own child seed (2026-12-08 audit, 16 G10).
+
+    Before 2.5.0 the child seeds were drawn and never used: with a stochastic base
+    model whose own random_state was None, two fits with the same bagger
+    random_state differed (by 0.034 to 0.042 at most on the data of the first test).
+    """
+
+    @staticmethod
+    def _g10_data() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        rng = np.random.default_rng(20261208)
+        X = rng.standard_normal((200, 3))
+        y = X[:, 0] + 0.1 * rng.standard_normal(200)
+        return X, y, rng.standard_normal((20, 3))
+
+    @staticmethod
+    def _forest_bagger(random_state: int | None, forest_seed: int | None) -> TimeSeriesBagger:
+        return TimeSeriesBagger(
+            RandomForestRegressor(n_estimators=20, random_state=forest_seed, n_jobs=1),
+            MovingBlockBootstrap(block_length=10),
+            n_estimators=10,
+            random_state=random_state,
+        )
+
+    def test_same_random_state_gives_identical_predictions(self) -> None:
+        """Two fits with random_state=42 and an unseeded random forest agree exactly."""
+        X, y, X_test = self._g10_data()
+
+        first = self._forest_bagger(42, None).fit(X, y)
+        second = self._forest_bagger(42, None).fit(X, y)
+
+        np.testing.assert_array_equal(first.predict(X_test), second.predict(X_test))
+
+    def test_each_estimator_gets_its_own_seed(self) -> None:
+        """The ten estimators carry ten different integer seeds, the same in both fits."""
+        X, y, _ = self._g10_data()
+
+        first = self._forest_bagger(42, None).fit(X, y)
+        second = self._forest_bagger(42, None).fit(X, y)
+        seeds = _estimator_seeds(first)
+
+        assert all(isinstance(seed, int) and 0 <= seed < 2**31 for seed in seeds)
+        assert len(set(seeds)) == 10
+        assert seeds == _estimator_seeds(second)
+        # The base model passed in is not modified.
+        assert first.base_model.get_params()["random_state"] is None
+
+    def test_different_random_state_gives_different_seeds(self) -> None:
+        """Another bagger random_state gives other estimator seeds and other predictions."""
+        X, y, X_test = self._g10_data()
+
+        first = self._forest_bagger(42, None).fit(X, y)
+        other = self._forest_bagger(43, None).fit(X, y)
+
+        assert not np.array_equal(first.predict(X_test), other.predict(X_test))
+        assert set(_estimator_seeds(first)).isdisjoint(_estimator_seeds(other))
+
+    def test_base_model_seed_is_kept(self) -> None:
+        """A random_state set on the base model is not replaced: all estimators share it."""
+        X, y, X_test = self._g10_data()
+
+        first = self._forest_bagger(42, 0).fit(X, y)
+        second = self._forest_bagger(42, 0).fit(X, y)
+
+        assert set(_estimator_seeds(first)) == {0}
+        np.testing.assert_array_equal(first.predict(X_test), second.predict(X_test))
+
+    def test_nested_random_state_is_seeded(self) -> None:
+        """A random_state inside a pipeline step is seeded as well."""
+        X, y, X_test = self._g10_data()
+
+        def make() -> TimeSeriesBagger:
+            model = Pipeline(
+                [("scale", StandardScaler()), ("forest", RandomForestRegressor(n_estimators=10))]
+            )
+            return TimeSeriesBagger(
+                model, MovingBlockBootstrap(block_length=10), n_estimators=4, random_state=7
+            )
+
+        first, second = make().fit(X, y), make().fit(X, y)
+
+        seeds = _estimator_seeds(first, "forest__random_state")
+        assert all(isinstance(seed, int) for seed in seeds)
+        assert len(set(seeds)) == 4
+        np.testing.assert_array_equal(first.predict(X_test), second.predict(X_test))
+
+    def test_custom_model_with_the_parameter_protocol_is_seeded(self, linear_data) -> None:
+        """A non-sklearn model with get_params/set_params and random_state=None is seeded."""
+        X, y = linear_data
+
+        def fit_predict(random_state: int) -> np.ndarray:
+            bagger = TimeSeriesBagger(
+                _NoisyModel(),
+                MovingBlockBootstrap(block_length=5),
+                n_estimators=6,
+                random_state=random_state,
+            )
+            return bagger.fit(X, y).predict(X[:5])
+
+        np.testing.assert_array_equal(fit_predict(3), fit_predict(3))
+        assert not np.array_equal(fit_predict(3), fit_predict(4))
+
+    def test_deterministic_base_model_predictions_do_not_depend_on_seeding(
+        self, linear_data
+    ) -> None:
+        """Ridge has a random_state parameter that its default solver ignores.
+
+        The bagger's predictions equal those of unseeded Ridge models fitted on the
+        same bootstrap samples, which is what 2.4.1 computed.
+        """
+        X, y = linear_data
+        strategy = MovingBlockBootstrap(block_length=10)
+        bagger = TimeSeriesBagger(Ridge(alpha=1.0), strategy, n_estimators=5, random_state=42)
+
+        predictions = bagger.fit(X, y).predict(X[:3])
+
+        sample_rng = np.random.default_rng(np.random.SeedSequence(42).spawn(6)[0])
+        samples = strategy.generate_samples(X, y, 5, sample_rng)
+        unseeded = [Ridge(alpha=1.0).fit(X_b, y_b).predict(X[:3]) for X_b, y_b in samples]
+        np.testing.assert_allclose(predictions, np.mean(unseeded, axis=0), rtol=0, atol=1e-12)
+        assert all(isinstance(seed, int) for seed in _estimator_seeds(bagger))
 
 
 # =============================================================================
