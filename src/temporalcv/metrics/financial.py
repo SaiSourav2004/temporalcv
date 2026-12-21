@@ -56,6 +56,8 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike
 
+from temporalcv._validation import as_vector, require_same_length
+
 
 def compute_sharpe_ratio(
     returns: ArrayLike,
@@ -87,7 +89,8 @@ def compute_sharpe_ratio(
     Raises
     ------
     ValueError
-        If returns array is empty or has insufficient data.
+        If returns is not one-dimensional, contains NaN, or holds fewer than
+        2 observations.
 
     Notes
     -----
@@ -113,10 +116,7 @@ def compute_sharpe_ratio(
     compute_information_ratio : Measures active return relative to tracking error.
     compute_max_drawdown : Risk metric measuring largest decline.
     """
-    returns = np.asarray(returns, dtype=np.float64)
-
-    if len(returns) == 0:
-        raise ValueError("Returns array cannot be empty")
+    returns = as_vector(returns, "returns")
 
     if len(returns) < 2:
         raise ValueError("Need at least 2 return observations for Sharpe ratio")
@@ -166,7 +166,8 @@ def compute_max_drawdown(
     Raises
     ------
     ValueError
-        If neither input is provided or arrays are empty.
+        If neither input is provided, or the input is not one-dimensional,
+        is empty or contains NaN.
 
     Notes
     -----
@@ -179,6 +180,12 @@ def compute_max_drawdown(
     Drawdown is always reported as a positive number (the magnitude of
     the decline). A 30% drawdown means the strategy lost 30% from its peak.
 
+    With ``returns``, the wealth path starts at 1 before the first return:
+    1, (1 + r_1), (1 + r_1)(1 + r_2), ... A loss in the first period is
+    therefore a decline from the starting wealth: returns of -20%, 0%, 0%
+    give a drawdown of 0.20. With ``cumulative_returns``, the first value
+    of the curve is the first peak.
+
     Examples
     --------
     >>> import numpy as np
@@ -187,10 +194,10 @@ def compute_max_drawdown(
     >>> f"Max drawdown: {mdd:.1%}"  # From 120 to 108 = 10%
     'Max drawdown: 10.0%'
 
-    >>> returns = np.array([0.10, -0.05, 0.15, -0.10, 0.16])
+    >>> returns = np.array([-0.20, 0.0, 0.0])  # the loss comes first
     >>> mdd = compute_max_drawdown(returns=returns)
-    >>> bool(0.0 <= mdd <= 1.0)
-    True
+    >>> f"Max drawdown: {mdd:.1%}"
+    'Max drawdown: 20.0%'
 
     See Also
     --------
@@ -201,16 +208,12 @@ def compute_max_drawdown(
         raise ValueError("Must provide either cumulative_returns or returns")
 
     if cumulative_returns is not None:
-        curve = np.asarray(cumulative_returns, dtype=np.float64)
+        curve = as_vector(cumulative_returns, "cumulative_returns")
     else:
-        returns = np.asarray(returns, dtype=np.float64)
-        if len(returns) == 0:
-            raise ValueError("Returns array cannot be empty")
-        # Convert to cumulative returns (1 + r cumulative product)
-        curve = np.cumprod(1 + returns)
-
-    if len(curve) == 0:
-        raise ValueError("Input array cannot be empty")
+        # The wealth path starts at 1 before the first return. Without that
+        # point the first period is the first peak, and a loss in it is not
+        # a decline from anything.
+        curve = np.concatenate(([1.0], np.cumprod(1 + as_vector(returns, "returns"))))
 
     # Running maximum
     running_max = np.maximum.accumulate(curve)
@@ -247,7 +250,8 @@ def compute_cumulative_return(
     Raises
     ------
     ValueError
-        If returns array is empty or invalid method specified.
+        If returns is not one-dimensional, is empty or contains NaN, or if
+        the method is not one of the two.
 
     Notes
     -----
@@ -268,10 +272,7 @@ def compute_cumulative_return(
     compute_max_drawdown : Largest decline from peak.
     compute_sharpe_ratio : Risk-adjusted return metric.
     """
-    returns = np.asarray(returns, dtype=np.float64)
-
-    if len(returns) == 0:
-        raise ValueError("Returns array cannot be empty")
+    returns = as_vector(returns, "returns")
 
     if method == "geometric":
         cumulative = np.prod(1 + returns) - 1
@@ -312,7 +313,8 @@ def compute_information_ratio(
     Raises
     ------
     ValueError
-        If arrays are empty, have different lengths, or insufficient data.
+        If an array is not one-dimensional, is empty or contains NaN, if the
+        arrays differ in length, or if there are fewer than 2 observations.
 
     Notes
     -----
@@ -338,17 +340,9 @@ def compute_information_ratio(
     --------
     compute_sharpe_ratio : Similar metric for absolute returns.
     """
-    portfolio_returns = np.asarray(portfolio_returns, dtype=np.float64)
-    benchmark_returns = np.asarray(benchmark_returns, dtype=np.float64)
-
-    if len(portfolio_returns) == 0 or len(benchmark_returns) == 0:
-        raise ValueError("Return arrays cannot be empty")
-
-    if len(portfolio_returns) != len(benchmark_returns):
-        raise ValueError(
-            f"Array lengths must match. "
-            f"Got portfolio={len(portfolio_returns)}, benchmark={len(benchmark_returns)}"
-        )
+    portfolio_returns = as_vector(portfolio_returns, "portfolio_returns")
+    benchmark_returns = as_vector(benchmark_returns, "benchmark_returns")
+    require_same_length(portfolio_returns=portfolio_returns, benchmark_returns=benchmark_returns)
 
     if len(portfolio_returns) < 2:
         raise ValueError("Need at least 2 observations for information ratio")
@@ -396,7 +390,8 @@ def compute_hit_rate(
     Raises
     ------
     ValueError
-        If arrays are empty or have different lengths.
+        If an array is not one-dimensional, is empty or contains NaN, or if
+        the arrays have different lengths.
 
     Notes
     -----
@@ -404,7 +399,10 @@ def compute_hit_rate(
 
         hit_rate = mean( sign(pred) == sign(actual) )
 
-    where sign(0) = 0 is treated as matching any sign (conservative).
+    with sign(0) = 0. A zero prediction is a hit only when the actual change
+    is exactly zero. A forecaster that always predicts "no change" therefore
+    scores the share of periods that did not move, and 0 when every period
+    moved.
 
     A hit rate above 0.5 indicates directional skill (better than random).
     For financial applications, hit rates of 0.52-0.55 can be valuable.
@@ -422,23 +420,12 @@ def compute_hit_rate(
     --------
     compute_profit_factor : Weights directional accuracy by magnitude.
     """
-    predicted = np.asarray(predicted_changes, dtype=np.float64)
-    actual = np.asarray(actual_changes, dtype=np.float64)
+    predicted = as_vector(predicted_changes, "predicted_changes")
+    actual = as_vector(actual_changes, "actual_changes")
+    require_same_length(predicted_changes=predicted, actual_changes=actual)
 
-    if len(predicted) == 0 or len(actual) == 0:
-        raise ValueError("Arrays cannot be empty")
-
-    if len(predicted) != len(actual):
-        raise ValueError(
-            f"Array lengths must match. Got predicted={len(predicted)}, actual={len(actual)}"
-        )
-
-    # Compare signs: both positive, both negative, or either is zero
-    pred_sign = np.sign(predicted)
-    actual_sign = np.sign(actual)
-
-    # Match if: same sign, or either is zero (no clear direction)
-    hits = (pred_sign == actual_sign) | (pred_sign == 0) | (actual_sign == 0)
+    # A zero is a direction of its own: it matches a zero and nothing else.
+    hits = np.sign(predicted) == np.sign(actual)
 
     return float(np.mean(hits))
 
@@ -473,7 +460,8 @@ def compute_profit_factor(
     Raises
     ------
     ValueError
-        If arrays are empty or have different lengths.
+        If an array is not one-dimensional, is empty or contains NaN, or if
+        the arrays differ in length.
 
     Notes
     -----
@@ -503,18 +491,15 @@ def compute_profit_factor(
     compute_hit_rate : Simple directional accuracy (unweighted).
     compute_cumulative_return : Total return without trading logic.
     """
-    predicted = np.asarray(predicted_changes, dtype=np.float64)
-    actual = np.asarray(actual_changes, dtype=np.float64)
+    predicted = as_vector(predicted_changes, "predicted_changes")
+    actual = as_vector(actual_changes, "actual_changes")
+    require_same_length(predicted_changes=predicted, actual_changes=actual)
 
-    returns = np.asarray(returns, dtype=np.float64) if returns is not None else actual
-
-    if len(predicted) == 0 or len(actual) == 0:
-        raise ValueError("Arrays cannot be empty")
-
-    if len(predicted) != len(returns):
-        raise ValueError(
-            f"Array lengths must match. Got predicted={len(predicted)}, returns={len(returns)}"
-        )
+    if returns is None:
+        returns = actual
+    else:
+        returns = as_vector(returns, "returns")
+        require_same_length(predicted_changes=predicted, returns=returns)
 
     # Compute P&L based on predicted direction
     pred_sign = np.sign(predicted)
@@ -557,7 +542,7 @@ def compute_calmar_ratio(
     Raises
     ------
     ValueError
-        If returns array is empty.
+        If returns is not one-dimensional, is empty or contains NaN.
 
     Notes
     -----
@@ -567,6 +552,9 @@ def compute_calmar_ratio(
 
     It measures how much return is generated per unit of worst-case risk.
     Useful for evaluating strategies where drawdowns are a key concern.
+
+    The drawdown is that of :func:`compute_max_drawdown` with ``returns``:
+    the wealth path starts at 1, so a loss in the first period counts.
 
     Examples
     --------
@@ -578,10 +566,7 @@ def compute_calmar_ratio(
     compute_sharpe_ratio : Uses volatility instead of drawdown.
     compute_max_drawdown : The denominator in Calmar ratio.
     """
-    returns = np.asarray(returns, dtype=np.float64)
-
-    if len(returns) == 0:
-        raise ValueError("Returns array cannot be empty")
+    returns = as_vector(returns, "returns")
 
     # Annualized return
     cumulative = np.prod(1 + returns)

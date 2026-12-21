@@ -2,6 +2,26 @@
 
 Comprehensive metrics for time series forecast evaluation.
 
+## Input checks
+
+Every function on this page takes one-dimensional arrays, one value per observation, and
+raises `ValueError` when an array:
+
+- has another shape. A column of `n` predictions against `n` flat actuals would broadcast to
+  an `n` × `n` matrix: `compute_mae([[0], [2]], [0, 2])` raises, and does not return 1.0;
+- is empty;
+- contains NaN;
+- differs in length from the array it is paired with.
+
+Three kinds of function return one value per element, and so return an empty array for an empty
+input: the volatility estimators (`compute_local_volatility`, `RollingVolatility.estimate`,
+`EWMAVolatility.estimate`), and `convert_predictions_to_direction_probs`, which also returns
+NaN at the position of a NaN prediction. `compute_crps` takes its forecast samples as a
+two-dimensional array and refuses NaN and infinite values.
+
+An option given as a string (`method`, `weighting`) must be one of the listed values; any other
+value raises `ValueError` naming the accepted ones.
+
 ---
 
 ## Core Metrics
@@ -462,7 +482,18 @@ def compute_pr_auc(
 **Notes**:
 - Preferred over ROC-AUC for imbalanced classification
 - Baseline equals positive class rate (random classifier)
-- Uses **trapezoidal integration**, which differs from sklearn's `average_precision_score` (step integration). Differences can be a few percentage points for jagged curves.
+- The curve has one point per observation, taken in order of decreasing probability.
+  Observations with equal probabilities are selected by the same threshold and enter together:
+  a run of ties with `k` positives adds `k` points, with the run's false positives spread evenly
+  over them. The result does not depend on the order of the rows.
+- The area is the **trapezoidal integral** of precision over recall, starting from the point
+  (recall 0, precision = baseline).
+- `precision_at_50_recall` is the precision at the point whose recall is closest to 0.5.
+- This differs from sklearn's `average_precision_score`, which sums precision times the step in
+  recall and has no starting point. The two agree when every probability is the same (both
+  return the baseline). A perfect ranking scores 1.0 there and
+  1 − (1 − baseline) / (2 × number of positives) here.
+- Labels other than 0 and 1 raise `ValueError`.
 
 > **sklearn compatibility**: For sklearn-equivalent results, use:
 > ```python
@@ -594,7 +625,7 @@ result = compute_direction_brier(p_up, actual_up, n_classes=2)
 |---------|----------------|
 | = baseline | Random classifier |
 | > baseline | Some skill |
-| = 1.0 | Perfect separation |
+| = 1 − (1 − baseline) / (2 × positives) | Perfect separation (below 1.0: the curve starts at the baseline) |
 
 ---
 
@@ -837,6 +868,10 @@ Compute maximum drawdown from peak to trough.
 
 **Returns**: `float` - Maximum drawdown as positive fraction (0.20 = 20%)
 
+**Notes**: With `returns`, the wealth path starts at 1 before the first return, so a loss in the
+first period counts: returns of −20%, 0%, 0% give 0.20. With `cumulative_returns`, the first value
+of the curve is the first peak.
+
 **Example**:
 
 ```python
@@ -924,7 +959,10 @@ Compute directional hit rate.
 
 **Returns**: `float` - Hit rate in [0, 1]
 
-**Notes**: Hit rate = fraction where sign(pred) == sign(actual). Above 0.5 indicates directional skill.
+**Notes**: Hit rate = fraction where sign(pred) == sign(actual), with sign(0) = 0. A zero
+prediction is a hit only when the actual change is exactly zero, so a forecaster that always
+predicts "no change" scores the share of periods that did not move. Above 0.5 indicates
+directional skill.
 
 **Example**:
 
@@ -991,6 +1029,7 @@ Compute Calmar ratio (annualized return / max drawdown).
 **Returns**: `float` - Calmar ratio (higher is better)
 
 **Notes**: Measures return relative to worst-case decline. Useful when drawdowns are a key concern.
+The drawdown is that of `compute_max_drawdown(returns=...)`: a loss in the first period counts.
 
 ---
 

@@ -51,6 +51,8 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike
 
+from temporalcv._validation import as_vector, require_same_length
+
 
 def compute_linex_loss(
     predictions: ArrayLike,
@@ -86,7 +88,8 @@ def compute_linex_loss(
     Raises
     ------
     ValueError
-        If a == 0, b <= 0, or array lengths don't match.
+        If a == 0 or b <= 0, if an array is not one-dimensional, is
+        empty or contains NaN, or if the arrays differ in length.
 
     Notes
     -----
@@ -120,8 +123,8 @@ def compute_linex_loss(
     compute_asymmetric_mape : Percentage-based asymmetric loss.
     compute_directional_loss : Directional prediction penalties.
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
     if a == 0:
         raise ValueError("a cannot be 0 (would make loss symmetric)")
@@ -129,13 +132,7 @@ def compute_linex_loss(
     if b <= 0:
         raise ValueError(f"b must be > 0, got {b}")
 
-    if len(predictions) != len(actuals):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, actuals={len(actuals)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(predictions=predictions, actuals=actuals)
 
     # Error: actual - prediction
     # Positive error = under-prediction (pred < actual)
@@ -184,7 +181,8 @@ def compute_asymmetric_mape(
     Raises
     ------
     ValueError
-        If alpha not in [0, 1] or array lengths don't match.
+        If alpha is not in [0, 1], if an array is not one-dimensional, is
+        empty or contains NaN, or if the arrays differ in length.
 
     Notes
     -----
@@ -213,19 +211,13 @@ def compute_asymmetric_mape(
     compute_linex_loss : Continuous asymmetric loss.
     compute_mape : Standard symmetric MAPE.
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
     if not (0 <= alpha <= 1):
         raise ValueError(f"alpha must be in [0, 1], got {alpha}")
 
-    if len(predictions) != len(actuals):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, actuals={len(actuals)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(predictions=predictions, actuals=actuals)
 
     errors = actuals - predictions
     abs_errors = np.abs(errors)
@@ -275,7 +267,8 @@ def compute_directional_loss(
     Raises
     ------
     ValueError
-        If weights are negative or array lengths don't match.
+        If a weight is negative, if an array is not one-dimensional, is
+        empty or contains NaN, or if the arrays differ in length.
 
     Notes
     -----
@@ -287,7 +280,9 @@ def compute_directional_loss(
     - miss_up: predicted direction is non-positive but actual is positive
     - miss_down: predicted direction is non-negative but actual is negative
 
-    Correct predictions (same direction or either is zero) incur zero loss.
+    A prediction with the sign of the actual change incurs no loss, and neither
+    does any prediction when the actual change is zero. A zero prediction
+    misses every move.
 
     Use cases:
     - Trading: Missing a rally may be more costly than missing a decline
@@ -320,23 +315,17 @@ def compute_directional_loss(
     compute_hit_rate : Simple directional accuracy (unweighted).
     compute_linex_loss : Continuous asymmetric loss on magnitude.
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
     if up_miss_weight < 0 or down_miss_weight < 0:
         raise ValueError("Weights must be non-negative")
 
-    if len(predictions) != len(actuals):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, actuals={len(actuals)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(predictions=predictions, actuals=actuals)
 
     # Compute changes if previous_actuals provided
     if previous_actuals is not None:
-        previous = np.asarray(previous_actuals, dtype=np.float64)
+        previous = as_vector(previous_actuals, "previous_actuals")
         if len(previous) != len(predictions):
             raise ValueError(
                 f"previous_actuals length must match. "
@@ -392,7 +381,8 @@ def compute_squared_log_error(
     Raises
     ------
     ValueError
-        If negative values present or array lengths don't match.
+        If a value is negative, if an array is not one-dimensional, is
+        empty or contains NaN, or if the arrays differ in length.
 
     Notes
     -----
@@ -418,16 +408,10 @@ def compute_squared_log_error(
     compute_linex_loss : Explicit asymmetry parameter.
     compute_mape : Percentage error without log transformation.
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
-    if len(predictions) != len(actuals):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, actuals={len(actuals)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(predictions=predictions, actuals=actuals)
 
     if np.any(predictions < 0) or np.any(actuals < 0):
         raise ValueError("MSLE requires non-negative values")
@@ -468,7 +452,8 @@ def compute_huber_loss(
     Raises
     ------
     ValueError
-        If delta <= 0 or array lengths don't match.
+        If delta <= 0, if an array is not one-dimensional, is
+        empty or contains NaN, or if the arrays differ in length.
 
     Notes
     -----
@@ -498,19 +483,13 @@ def compute_huber_loss(
     compute_linex_loss : Asymmetric loss.
     compute_mae : Standard MAE (L1 loss).
     """
-    predictions = np.asarray(predictions, dtype=np.float64)
-    actuals = np.asarray(actuals, dtype=np.float64)
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
     if delta <= 0:
         raise ValueError(f"delta must be > 0, got {delta}")
 
-    if len(predictions) != len(actuals):
-        raise ValueError(
-            f"Array lengths must match. Got predictions={len(predictions)}, actuals={len(actuals)}"
-        )
-
-    if len(predictions) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(predictions=predictions, actuals=actuals)
 
     errors = actuals - predictions
     abs_errors = np.abs(errors)

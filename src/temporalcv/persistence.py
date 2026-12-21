@@ -65,6 +65,7 @@ from typing import ClassVar, Literal
 import numpy as np
 
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import as_vector, check_option
 
 # Type alias for target mode
 TargetMode = Literal["change", "level"]
@@ -194,7 +195,8 @@ def compute_move_threshold(
     Raises
     ------
     ValueError
-        If actuals is empty, percentile invalid, or target_mode="level"
+        If actuals is not one-dimensional, is empty or contains NaN, if the
+        percentile is invalid, or if target_mode is "level" or unknown
 
     Notes
     -----
@@ -223,6 +225,7 @@ def compute_move_threshold(
     compute_move_conditional_metrics : Main MC-SS computation using threshold.
     classify_moves : Classify values into UP/DOWN/FLAT using threshold.
     """
+    check_option("target_mode", target_mode, ("change", "level"))
     if target_mode == "level":
         raise ValueError(
             "target_mode='level' not supported for persistence metrics. "
@@ -230,10 +233,7 @@ def compute_move_threshold(
             "Convert levels to changes first: changes = np.diff(levels)"
         )
 
-    actuals = np.asarray(actuals)
-
-    if len(actuals) == 0:
-        raise ValueError("Cannot compute threshold from empty array")
+    actuals = as_vector(actuals, "actuals")
 
     if not 0 < percentile <= 100:
         raise ValueError(f"percentile must be in (0, 100], got {percentile}")
@@ -258,12 +258,13 @@ def classify_moves(
     Returns
     -------
     np.ndarray
-        Array of MoveDirection enums
+        Array of MoveDirection enums, one per value (empty for an empty input)
 
     Raises
     ------
     ValueError
-        If threshold is negative
+        If threshold is negative, or if values is not one-dimensional or
+        contains NaN
 
     Examples
     --------
@@ -273,7 +274,9 @@ def classify_moves(
     >>> [m.value for m in moves]
     ['up', 'down', 'flat', 'flat', 'flat']
     """
-    values = np.asarray(values)
+    # One label per value, so an empty input has an empty answer. A NaN is
+    # neither above nor below the threshold and would be labelled FLAT.
+    values = as_vector(values, "values", allow_empty=True)
 
     if threshold < 0:
         raise ValueError(f"threshold must be non-negative, got {threshold}")
@@ -362,7 +365,8 @@ def compute_move_conditional_metrics(
     Raises
     ------
     ValueError
-        If arrays have different lengths, contain NaN, or target_mode="level"
+        If an array is not one-dimensional, is empty or contains NaN, if the
+        arrays have different lengths, or if target_mode is "level" or unknown
 
     Notes
     -----
@@ -399,6 +403,7 @@ def compute_move_conditional_metrics(
     >>> mc.n_moves == mc.n_up + mc.n_down
     True
     """
+    check_option("target_mode", target_mode, ("change", "level"))
     if target_mode == "level":
         raise ValueError(
             "target_mode='level' not supported for persistence metrics. "
@@ -406,37 +411,13 @@ def compute_move_conditional_metrics(
             "Convert levels to changes first: changes = np.diff(levels)"
         )
 
-    predictions = np.asarray(predictions)
-    actuals = np.asarray(actuals)
-
-    # Validate no NaN values
-    if np.any(np.isnan(predictions)):
-        raise ValueError(
-            "predictions contains NaN values. Clean data before processing. "
-            "Use np.nan_to_num() or dropna() to handle missing values."
-        )
-    if np.any(np.isnan(actuals)):
-        raise ValueError(
-            "actuals contains NaN values. Clean data before processing. "
-            "Use np.nan_to_num() or dropna() to handle missing values."
-        )
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
     if len(predictions) != len(actuals):
         raise ValueError(
             f"Arrays must have same length. "
             f"predictions: {len(predictions)}, actuals: {len(actuals)}"
-        )
-
-    if len(predictions) == 0:
-        return MoveConditionalResult(
-            mae_up=float("nan"),
-            mae_down=float("nan"),
-            mae_flat=float("nan"),
-            n_up=0,
-            n_down=0,
-            n_flat=0,
-            skill_score=float("nan"),
-            move_threshold=0.0,
         )
 
     # Compute or use provided threshold
@@ -563,6 +544,12 @@ def compute_direction_accuracy(
     float
         Direction accuracy as fraction (0-1)
 
+    Raises
+    ------
+    ValueError
+        If an array is not one-dimensional, is empty or contains NaN, or if
+        the arrays have different lengths
+
     Notes
     -----
     **Without threshold (2-class)**:
@@ -605,17 +592,14 @@ def compute_direction_accuracy(
     pt_test : Statistical test for directional accuracy significance.
     compute_move_conditional_metrics : Full move-conditional evaluation.
     """
-    predictions = np.asarray(predictions)
-    actuals = np.asarray(actuals)
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
     if len(predictions) != len(actuals):
         raise ValueError(
             f"Arrays must have same length. "
             f"predictions: {len(predictions)}, actuals: {len(actuals)}"
         )
-
-    if len(predictions) == 0:
-        return 0.0
 
     if move_threshold is not None:
         # 3-class comparison
@@ -659,7 +643,14 @@ def compute_move_only_mae(
     Returns
     -------
     tuple
-        (mae, n_moves) - MAE on moves and count of moves
+        (mae, n_moves) - MAE on moves and count of moves. When no actual
+        exceeds the threshold the result is ``(nan, 0)``.
+
+    Raises
+    ------
+    ValueError
+        If an array is not one-dimensional, is empty or contains NaN, if the
+        arrays have different lengths, or if threshold is negative
 
     Notes
     -----
@@ -678,8 +669,8 @@ def compute_move_only_mae(
     >>> bool(mae > 0)
     True
     """
-    predictions = np.asarray(predictions)
-    actuals = np.asarray(actuals)
+    predictions = as_vector(predictions, "predictions")
+    actuals = as_vector(actuals, "actuals")
 
     if threshold < 0:
         raise ValueError(f"threshold must be non-negative, got {threshold}")
@@ -720,7 +711,13 @@ def compute_persistence_mae(
     Returns
     -------
     float
-        Persistence baseline MAE
+        Persistence baseline MAE. NaN when a threshold is given and no actual
+        exceeds it.
+
+    Raises
+    ------
+    ValueError
+        If actuals is not one-dimensional, is empty or contains NaN
 
     Examples
     --------
@@ -731,10 +728,7 @@ def compute_persistence_mae(
     >>> float(round(compute_persistence_mae(actuals, threshold=0.05), 4))
     0.1
     """
-    actuals = np.asarray(actuals)
-
-    if len(actuals) == 0:
-        return float("nan")
+    actuals = as_vector(actuals, "actuals")
 
     if threshold is not None:
         move_mask = np.abs(actuals) > threshold

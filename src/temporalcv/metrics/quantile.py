@@ -53,6 +53,8 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike
 
+from temporalcv._validation import as_vector, require_finite, require_same_length
+
 
 def compute_pinball_loss(
     actuals: ArrayLike,
@@ -83,7 +85,8 @@ def compute_pinball_loss(
     Raises
     ------
     ValueError
-        If tau is not in (0, 1) or if array lengths don't match.
+        If tau is not in (0, 1), if an array is not one-dimensional, is
+        empty or contains NaN, or if the arrays differ in length.
 
     Notes
     -----
@@ -112,20 +115,13 @@ def compute_pinball_loss(
     compute_crps : More comprehensive probabilistic forecast metric.
     compute_interval_score : Score for prediction intervals.
     """
-    actuals = np.asarray(actuals, dtype=np.float64)
-    quantile_preds = np.asarray(quantile_preds, dtype=np.float64)
+    actuals = as_vector(actuals, "actuals")
+    quantile_preds = as_vector(quantile_preds, "quantile_preds")
 
     if not (0 < tau < 1):
         raise ValueError(f"tau must be in (0, 1), got {tau}")
 
-    if len(actuals) != len(quantile_preds):
-        raise ValueError(
-            f"Array lengths must match. "
-            f"Got actuals={len(actuals)}, quantile_preds={len(quantile_preds)}"
-        )
-
-    if len(actuals) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(actuals=actuals, quantile_preds=quantile_preds)
 
     # Compute pinball loss
     errors = actuals - quantile_preds
@@ -164,7 +160,9 @@ def compute_crps(
     Raises
     ------
     ValueError
-        If array dimensions don't match.
+        If actuals is not one-dimensional, forecast_samples is not
+        two-dimensional with one row per actual, either is empty, or either
+        holds a NaN or an infinite value.
 
     Notes
     -----
@@ -219,6 +217,8 @@ def compute_crps(
     if n_obs == 0 or n_samples == 0:
         raise ValueError("Arrays cannot be empty")
 
+    require_finite(actuals=actuals, forecast_samples=forecast_samples)
+
     # CRPS is twice the integral of pinball loss over quantile levels.
     # The empirical quantile is constant on each interval of width 1/m,
     # so the loss is linear there and midpoint integration is exact.
@@ -264,7 +264,8 @@ def compute_interval_score(
     Raises
     ------
     ValueError
-        If alpha is not in (0, 1), if array lengths don't match, or if
+        If alpha is not in (0, 1), if an array is not one-dimensional, is
+        empty or contains NaN, if the arrays differ in length, or if
         lower > upper for any observation.
 
     Notes
@@ -293,21 +294,14 @@ def compute_interval_score(
     compute_quantile_coverage : Empirical coverage of intervals.
     compute_pinball_loss : Related metric for quantile forecasts.
     """
-    actuals = np.asarray(actuals, dtype=np.float64)
-    lower = np.asarray(lower, dtype=np.float64)
-    upper = np.asarray(upper, dtype=np.float64)
+    actuals = as_vector(actuals, "actuals")
+    lower = as_vector(lower, "lower")
+    upper = as_vector(upper, "upper")
 
     if not (0 < alpha < 1):
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
 
-    if len(actuals) != len(lower) or len(actuals) != len(upper):
-        raise ValueError(
-            f"Array lengths must match. "
-            f"Got actuals={len(actuals)}, lower={len(lower)}, upper={len(upper)}"
-        )
-
-    if len(actuals) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(actuals=actuals, lower=lower, upper=upper)
 
     # Check that lower <= upper
     if np.any(lower > upper):
@@ -362,7 +356,8 @@ def compute_quantile_coverage(
     Raises
     ------
     ValueError
-        If array lengths don't match or arrays are empty.
+        If an array is not one-dimensional, is empty or contains NaN, or if
+        the arrays differ in length.
 
     Notes
     -----
@@ -387,18 +382,11 @@ def compute_quantile_coverage(
     --------
     compute_interval_score : Proper scoring rule for intervals.
     """
-    actuals = np.asarray(actuals, dtype=np.float64)
-    lower = np.asarray(lower, dtype=np.float64)
-    upper = np.asarray(upper, dtype=np.float64)
+    actuals = as_vector(actuals, "actuals")
+    lower = as_vector(lower, "lower")
+    upper = as_vector(upper, "upper")
 
-    if len(actuals) != len(lower) or len(actuals) != len(upper):
-        raise ValueError(
-            f"Array lengths must match. "
-            f"Got actuals={len(actuals)}, lower={len(lower)}, upper={len(upper)}"
-        )
-
-    if len(actuals) == 0:
-        raise ValueError("Arrays cannot be empty")
+    require_same_length(actuals=actuals, lower=lower, upper=upper)
 
     # Compute coverage
     covered = (actuals >= lower) & (actuals <= upper)

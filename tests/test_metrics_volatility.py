@@ -190,7 +190,7 @@ class TestComputeLocalVolatility:
 
     def test_invalid_method(self):
         """Invalid method raises ValueError."""
-        with pytest.raises(ValueError, match="Unknown method"):
+        with pytest.raises(ValueError, match="method must be one of"):
             compute_local_volatility(np.array([1, 2, 3]), method="invalid")
 
     def test_empty_array(self):

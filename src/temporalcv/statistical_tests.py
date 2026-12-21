@@ -82,6 +82,7 @@ from scipy import stats
 from temporalcv._integer import floor_cuberoot
 from temporalcv._serialization import _jsonify, result_to_dict
 from temporalcv._typing import ArrayLike, as_array
+from temporalcv._validation import as_vector
 from temporalcv._validation import check_option as _check_option
 
 # =============================================================================
@@ -779,7 +780,8 @@ def dm_test(
     Raises
     ------
     ValueError
-        If inputs are invalid (different lengths, too few observations)
+        If inputs are invalid (not one-dimensional, different lengths, NaN,
+        too few observations)
 
     Notes
     -----
@@ -859,8 +861,8 @@ def dm_test(
     _check_option("loss", loss, _LOSSES)
     _check_option("variance_method", variance_method, _VARIANCE_METHODS)
 
-    errors_1 = np.asarray(errors_1, dtype=np.float64)
-    errors_2 = np.asarray(errors_2, dtype=np.float64)
+    errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
+    errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
 
     # Validate no NaN values
     if np.any(np.isnan(errors_1)):
@@ -1076,8 +1078,8 @@ def gw_test(
     Raises
     ------
     ValueError
-        If inputs are invalid (different lengths, too few observations,
-        invalid n_lags)
+        If inputs are invalid (not one-dimensional, different lengths, NaN,
+        too few observations, invalid n_lags)
 
     Notes
     -----
@@ -1158,8 +1160,8 @@ def gw_test(
     _check_option("loss", loss, _LOSSES)
 
     # Convert to numpy arrays
-    errors_1 = np.asarray(errors_1, dtype=np.float64)
-    errors_2 = np.asarray(errors_2, dtype=np.float64)
+    errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
+    errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
 
     # Validate no NaN values
     if np.any(np.isnan(errors_1)):
@@ -1382,7 +1384,8 @@ def cw_test(
     Raises
     ------
     ValueError
-        If array lengths don't match, contain NaN, or n < 30.
+        If an array is not one-dimensional or contains NaN, if the array
+        lengths don't match, or if n < 30.
 
     Notes
     -----
@@ -1465,10 +1468,18 @@ def cw_test(
     _check_option("loss", loss, ("squared",))
 
     # Convert to numpy arrays
-    errors_unrestricted = np.asarray(errors_unrestricted, dtype=np.float64)
-    errors_restricted = np.asarray(errors_restricted, dtype=np.float64)
-    predictions_unrestricted = np.asarray(predictions_unrestricted, dtype=np.float64)
-    predictions_restricted = np.asarray(predictions_restricted, dtype=np.float64)
+    errors_unrestricted = as_vector(
+        errors_unrestricted, "errors_unrestricted", allow_empty=True, allow_nan=True
+    )
+    errors_restricted = as_vector(
+        errors_restricted, "errors_restricted", allow_empty=True, allow_nan=True
+    )
+    predictions_unrestricted = as_vector(
+        predictions_unrestricted, "predictions_unrestricted", allow_empty=True, allow_nan=True
+    )
+    predictions_restricted = as_vector(
+        predictions_restricted, "predictions_restricted", allow_empty=True, allow_nan=True
+    )
 
     # Validate no NaN values
     if np.any(np.isnan(errors_unrestricted)):
@@ -1648,7 +1659,8 @@ def pt_test(
     Raises
     ------
     ValueError
-        If inputs are invalid
+        If inputs are invalid (not one-dimensional, different lengths, NaN,
+        fewer than 30 observations)
 
     Notes
     -----
@@ -1688,8 +1700,8 @@ def pt_test(
     dm_test : Complementary test for predictive accuracy (magnitude).
     compute_direction_accuracy : Simpler direction accuracy metric.
     """
-    actual = np.asarray(actual, dtype=np.float64)
-    predicted = np.asarray(predicted, dtype=np.float64)
+    actual = as_vector(actual, "actual", allow_empty=True, allow_nan=True)
+    predicted = as_vector(predicted, "predicted", allow_empty=True, allow_nan=True)
 
     # Validate no NaN values
     if np.any(np.isnan(actual)):
@@ -2548,8 +2560,8 @@ def compare_horizons(
     _check_option("loss", loss, _LOSSES)
     _check_option("variance_method", variance_method, _VARIANCE_METHODS)
 
-    errors_1 = np.asarray(errors_1, dtype=np.float64)
-    errors_2 = np.asarray(errors_2, dtype=np.float64)
+    errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
+    errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
 
     # Validate horizons
     horizons_tuple = tuple(horizons)
@@ -2923,9 +2935,9 @@ def forecast_encompassing_test(
     _check_option("alternative", alternative, ("two-sided", "a-encompasses-b"))
 
     # float64 before any arithmetic: integer inputs overflow in the products below
-    actual = np.asarray(actual, dtype=np.float64)
-    forecast_a = np.asarray(forecast_a, dtype=np.float64)
-    forecast_b = np.asarray(forecast_b, dtype=np.float64)
+    actual = as_vector(actual, "actual", allow_empty=True, allow_nan=True)
+    forecast_a = as_vector(forecast_a, "forecast_a", allow_empty=True, allow_nan=True)
+    forecast_b = as_vector(forecast_b, "forecast_b", allow_empty=True, allow_nan=True)
 
     n = len(actual)
     if n < 20:

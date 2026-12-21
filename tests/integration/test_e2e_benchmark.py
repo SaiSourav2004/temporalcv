@@ -573,5 +573,5 @@ class TestE2EWithStatsforecast:
         """Invalid model name should raise clear error."""
         from temporalcv.compare.adapters import StatsforecastAdapter
 
-        with pytest.raises(ValueError, match="Unknown model"):
+        with pytest.raises(ValueError, match="model must be one of"):
             StatsforecastAdapter("NonExistentModel")

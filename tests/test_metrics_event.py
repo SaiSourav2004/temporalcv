@@ -169,11 +169,9 @@ class TestBrierScore:
         assert result.brier_score > 1.5
 
     def test_empty_input(self) -> None:
-        """Empty input should return NaN."""
-        result = compute_direction_brier(np.array([]), np.array([]), n_classes=2)
-
-        assert np.isnan(result.brier_score)
-        assert result.n_samples == 0
+        """Empty input is refused (a NaN result object in 2.4.1)."""
+        with pytest.raises(ValueError, match="cannot be empty"):
+            compute_direction_brier(np.array([]), np.array([]), n_classes=2)
 
     def test_shape_validation_binary(self) -> None:
         """Should reject 2D probs for binary classification."""
@@ -441,14 +439,9 @@ class TestCalibratedBrier:
         assert np.isnan(bin_fracs[2])
 
     def test_empty_input(self) -> None:
-        """Empty input should return NaN brier and empty arrays."""
-        brier, bin_means, bin_fracs = compute_calibrated_direction_brier(
-            np.array([]), np.array([]), n_bins=5
-        )
-
-        assert np.isnan(brier)
-        assert len(bin_means) == 0
-        assert len(bin_fracs) == 0
+        """Empty input is refused (NaN and two empty arrays in 2.4.1)."""
+        with pytest.raises(ValueError, match="cannot be empty"):
+            compute_calibrated_direction_brier(np.array([]), np.array([]), n_bins=5)
 
     def test_invalid_n_bins(self) -> None:
         """Should reject n_bins < 1."""

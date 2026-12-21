@@ -200,6 +200,10 @@ The CW test adjusts the DM test for the bias caused by estimating extra paramete
 
 ## Functions
 
+`dm_test`, `gw_test`, `cw_test`, `pt_test`, `compare_horizons` and `forecast_encompassing_test`
+take one-dimensional arrays, one value per observation. An array of another shape raises
+`ValueError`: two columns are not two tests, and a column against a flat array would broadcast.
+
 ### `dm_test`
 
 Diebold-Mariano test for equal predictive accuracy.

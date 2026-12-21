@@ -49,20 +49,10 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
+from temporalcv._validation import as_vector, check_option
+
 # Type alias for numeric arrays
 NumericArray = np.ndarray | list[float] | tuple[float, ...]
-
-
-def _as_vector(values: ArrayLike, name: str) -> np.ndarray:
-    """Require one non-empty series before any elementwise arithmetic."""
-    vector = np.asarray(values, dtype=np.float64)
-    if vector.ndim != 1:
-        raise ValueError(f"{name} must be one-dimensional, got shape {vector.shape}")
-    if vector.size == 0:
-        raise ValueError(f"{name} must not be empty")
-    if np.any(np.isnan(vector)):
-        raise ValueError(f"{name} contain NaN values")
-    return vector
 
 
 def _validate_inputs(
@@ -92,8 +82,8 @@ def _validate_inputs(
     ValueError
         If inputs are not non-empty 1-D arrays of equal length or contain NaN.
     """
-    preds = _as_vector(predictions, f"{name}: predictions")
-    acts = _as_vector(actuals, f"{name}: actuals")
+    preds = as_vector(predictions, f"{name}: predictions")
+    acts = as_vector(actuals, f"{name}: actuals")
 
     if len(preds) != len(acts):
         raise ValueError(
@@ -318,7 +308,8 @@ def compute_naive_error(
 
     Knowledge Tier: [T1] Hyndman & Koehler (2006).
     """
-    vals = _as_vector(values, "values")
+    check_option("method", method, ("persistence", "mean"))
+    vals = as_vector(values, "values")
 
     if len(vals) < 2:
         raise ValueError("compute_naive_error requires at least 2 values")
@@ -326,11 +317,8 @@ def compute_naive_error(
     if method == "persistence":
         # y[t] - y[t-1] for t >= 1
         return float(np.mean(np.abs(np.diff(vals))))
-    elif method == "mean":
-        mean_val = np.mean(vals)
-        return float(np.mean(np.abs(vals - mean_val)))
-    else:
-        raise ValueError(f"method must be 'persistence' or 'mean', got {method}")
+    mean_val = np.mean(vals)
+    return float(np.mean(np.abs(vals - mean_val)))
 
 
 def compute_mase(
@@ -411,7 +399,7 @@ def compute_mrae(
     Knowledge Tier: [T1] Standard relative error metric.
     """
     preds, acts = _validate_inputs(predictions, actuals, "compute_mrae")
-    naive = _as_vector(naive_predictions, "naive_predictions")
+    naive = as_vector(naive_predictions, "naive_predictions")
 
     if len(naive) != len(preds):
         raise ValueError("naive_predictions must have same length as predictions")
@@ -471,7 +459,7 @@ def compute_theils_u(
         preds = preds[1:]
         acts = acts[1:]
     else:
-        naive = _as_vector(naive_predictions, "naive_predictions")
+        naive = as_vector(naive_predictions, "naive_predictions")
         if len(naive) != len(preds):
             raise ValueError("naive_predictions must have same length as predictions")
 
@@ -518,23 +506,20 @@ def compute_forecast_correlation(
 
     Knowledge Tier: [T1] Standard statistical measures.
     """
+    check_option("method", method, ("pearson", "spearman"))
     preds, acts = _validate_inputs(predictions, actuals, "compute_forecast_correlation")
 
     if len(preds) < 2:
         return float("nan")
 
     if method == "pearson":
-        # Pearson correlation
         corr_matrix = np.corrcoef(preds, acts)
         return float(corr_matrix[0, 1])
-    elif method == "spearman":
-        # Spearman rank correlation
-        from scipy.stats import spearmanr
+    # Spearman rank correlation
+    from scipy.stats import spearmanr
 
-        corr, _ = spearmanr(preds, acts)
-        return float(corr)
-    else:
-        raise ValueError(f"method must be 'pearson' or 'spearman', got {method}")
+    corr, _ = spearmanr(preds, acts)
+    return float(corr)
 
 
 def compute_r_squared(predictions: ArrayLike, actuals: ArrayLike) -> float:

@@ -44,8 +44,15 @@ Result from comparing models on a single dataset:
 class ComparisonResult:
     dataset_name: str
     models: List[ModelResult]
-    best_model: str  # By MAE
+    best_model: str  # best by the primary metric (MAE by default)
 ```
+
+`best_model`, `get_ranking()` and `compare_to_baseline` read `direction_accuracy` as
+higher-is-better and every other metric (`mae`, `rmse`, `mape`, or a metric of your own) as an
+error, where lower is better. `get_ranking()` lists the best model first. In
+`compare_to_baseline`, `improvement_pct` is positive exactly when `model_is_better` is true.
+A model whose predictions cannot be scored (wrong shape or length, empty, or NaN) makes
+`run_comparison` raise `ValueError` naming the model.
 
 ### `ForecastAdapter`
 

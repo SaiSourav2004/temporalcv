@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from temporalcv._validation import check_option
 from temporalcv.compare.base import ForecastAdapter
 
 
@@ -63,7 +64,8 @@ class StatsforecastAdapter(ForecastAdapter):
     ----------
     model : str
         Model name. Options: AutoARIMA, AutoETS, Naive, SeasonalNaive,
-        HistoricAverage, WindowAverage, AutoTheta
+        HistoricAverage, WindowAverage, AutoTheta, CrostonClassic, ADIDA,
+        IMAPA. Any other name raises ``ValueError``.
     season_length : int, optional
         Seasonal period. Default: 1 (no seasonality)
     frequency : str, default="W"
@@ -102,10 +104,10 @@ class StatsforecastAdapter(ForecastAdapter):
         **model_kwargs: Any,
     ):
         """Initialize adapter."""
+        # The name is checked first, so a misspelling is reported as one
+        # whether or not statsforecast is installed.
+        check_option("model", model, tuple(MODEL_MAP))
         _check_statsforecast()
-
-        if model not in MODEL_MAP:
-            raise ValueError(f"Unknown model '{model}'. Available: {list(MODEL_MAP.keys())}")
 
         self._model_name = model
         self._season_length = season_length
