@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `compute_crps` now returns mean empirical CRPS. For a standard normal forecast at zero,
+  the score changes from about 0.684 to 0.2337. The previous energy distance could favor
+  forecasts with too little spread. Recompute stored scores before comparing models across
+  versions ([#84](https://github.com/brandon-behring/temporalcv/issues/84)).
 - **Fitting a second `TimeSeriesBagger` with the same `FeatureBagging` object no longer changes the
   first.** `predict` read the feature subsets from the strategy object, and each fit replaced them. With
   one `FeatureBagging(0.5)` shared by two baggers (`random_state` 1 and 2, three estimators, four
@@ -55,10 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`TimeSeriesBagger` uses the per-estimator seeds it draws.** It spawned one child seed for each
   estimator and passed none of them on, so with a stochastic base model whose own `random_state` was
   `None`, two fits with the same bagger `random_state` gave different predictions: by up to 0.042 in
-  one pair of fits of a random forest on 200 observations. Each cloned base model now has every `random_state`
-  parameter that is `None` set from its child seed (scikit-learn parameter protocol, nested
-  parameters included), and the two fits agree exactly. A `random_state` set on the base model is
-  kept, and results with a deterministic base model are unchanged.
+  one pair of fits of a random forest on 200 observations. Each cloned base model now has every
+  `random_state` parameter that is `None` set from its child seed (scikit-learn parameter protocol,
+  nested parameters included), and the two fits agree exactly. A `random_state` set on the base
+  model is kept, and results with a deterministic base model are unchanged.
 
 ---
 
