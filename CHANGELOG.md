@@ -342,7 +342,7 @@ pilot (#18), and a full 4-agent review for each of #20, #24, #26, #27, #28, #29,
 
 ## [1.0.1] - 2026-04-29
 
-Trust-repair patch. No API or behavioral changes — pure documentation, configuration, and metadata corrections from the 2026-04-29 audit (`docs/audits/claude-audit-2026-04-29.md`). See `docs/plans/active/remediation_2026-04-29.md` Phase 1 for per-task evidence.
+Trust-repair patch. No API or behavioral changes — pure documentation, configuration, and metadata corrections from the 2026-04-29 audit (`docs/audits/claude-audit-2026-04-29.md`). See `docs/plans/archive/remediation_2026-04-29.md` Phase 1 for per-task evidence.
 
 ### Fixed
 

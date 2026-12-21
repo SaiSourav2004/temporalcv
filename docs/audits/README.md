@@ -1,77 +1,64 @@
-# Audit Reports
+# Audit records
 
-This directory contains external audits of the temporalcv library.
+This folder keeps the audits of temporalcv. Each record is frozen as written: pre-commit excludes the
+folder, and corrections go into a later record rather than into an old one.
 
----
+## Current: the audits of 2026-12-08
 
-## Canonical Status
+[`2026-12-08/`](2026-12-08/) holds three independent audits of commit `55b87d9` and the work that merged them:
 
-| Report | Date | Auditor | Status | Verdict |
-|--------|------|---------|--------|---------|
-| `gemini-audit-report.md` | 2026-01-05 | Gemini CLI | **Superseded** | Critical concerns raised |
-| `../../../gemini_audit_report.md` | 2026-01-08 | Gemini | **Current** | Release Candidate Ready |
+- Claude's audit: [`00_index.md`](2026-12-08/00_index.md) and the files `NN_name.md` (underscore).
+- The Codex audit, run in parallel from the same prompt: [`README.md`](2026-12-08/README.md) and the files
+  `NN-name.md` (hyphen).
+- A Gemini audit, kept outside the repository.
+- [`16_cross_audit_synthesis.md`](2026-12-08/16_cross_audit_synthesis.md) settles the disagreements among
+  the three by code, experiment, primary source or owner decision.
+- [`14_roadmap.md`](2026-12-08/14_roadmap.md) is the merged roadmap, and the work order since 2026-12-08.
+- [`evidence/`](2026-12-08/evidence/README.md) holds the scripts and outputs behind every finding.
 
-**Active Audit**: The January 8, 2026 audit is the canonical version.
+The roadmap names four releases (2.3.1, 2.3.2, 2.4.0, 3.0.0). Release 2.4.0 of 2026-12-17 shipped part of
+the first, so the program plan [`../plans/active/2026-12-21_program_to_3.0.0.md`](../plans/active/2026-12-21_program_to_3.0.0.md)
+maps them to the versions 2.4.1, 2.5.0, 2.6.0 and 3.0.0, and tracks their progress.
 
----
+## Earlier records
 
-## Audit History
+Every earlier record is superseded by the 2026-12-08 audits. They stay for their history.
 
-### January 5, 2026 — Initial Audit
+| Record | Date | Auditor | Scope |
+|---|---|---|---|
+| [`claude-audit-2026-04-29.md`](claude-audit-2026-04-29.md) | 2026-04-29 | Claude | Consolidated audit; its remediation plan is [`../plans/archive/remediation_2026-04-29.md`](../plans/archive/remediation_2026-04-29.md) |
+| [`codex-comprehensive-audit-2026-04-29.md`](codex-comprehensive-audit-2026-04-29.md) | 2026-04-29 | Codex | Comprehensive audit, parallel to Claude's |
+| [`readme_audit_2026-01-09.md`](readme_audit_2026-01-09.md) | 2026-01-09 | Claude | README and visual assets |
+| [`gemini-readme-audit-2026-01-09.md`](gemini-readme-audit-2026-01-09.md) | 2026-01-09 | Gemini | README presentation (see the note below) |
+| [`gemini-audit-report.md`](gemini-audit-report.md) | 2026-01-05 | Gemini | Methodology of v1.0.0-rc1, chiefly the shuffled-target gate |
+| [`gemini-critique-declarative-dancing-quiche.md`](gemini-critique-declarative-dancing-quiche.md) | 2026-01-05 | Gemini | A documentation and release plan |
+| [`codex-audit-claude-sonnet-2026-01-05.md`](codex-audit-claude-sonnet-2026-01-05.md) | 2026-01-05 | Claude | v1.0.0-rc1 |
+| [`codex-audit-2026-01-05.md`](codex-audit-2026-01-05.md) | 2026-01-05 | Codex | Documentation and notebooks against the API |
+| [`codex-audit-2025-12-26.md`](codex-audit-2025-12-26.md) | 2025-12-26 | Codex | Comprehensive audit |
+| [`codex-audit-2025-12-23.md`](codex-audit-2025-12-23.md), [`codex-audit-2025-12-23-critique.md`](codex-audit-2025-12-23-critique.md) | 2025-12-23 | Codex | First audit and its critique |
+| [`codex-audit.md`](codex-audit.md) | 2025-12-23 | Codex | The first audit's working copy |
 
-The first Gemini audit identified a potential methodological concern with `gate_signal_verification`:
+**A note on two file names.** Until 2026-12-21 the Gemini README audit of 2026-01-09 sat at the repository
+root as `gemini-audit-report.md`. It is now `gemini-readme-audit-2026-01-09.md`. Two frozen records cite it
+by its old name: `readme_audit_2026-01-09.md` (its table of prior findings) and `claude-audit-2026-04-29.md`
+(the README section). In both, `gemini-audit-report.md` means the README audit, not this folder's
+methodology audit of 2026-01-05.
 
-> **Concern**: "If your model beats a shuffled target, features contain information about the target. This information could be leakage (bad) OR valid predictive signal (good)."
+This file previously named a Gemini audit of 2026-01-08 as current. That file was never in the repository,
+and its verdict ("Release Candidate Ready") is superseded by the 2026-12-08 audits.
 
-### Resolution
+## How to audit
 
-This concern was addressed by clarifying the gate's semantics in the docstring:
+1. Run the test suite: `pytest tests/ --ignore=tests/benchmarks/`.
+2. Run the docstring examples: `pytest --doctest-modules src/temporalcv`.
+3. Check the golden references: `pytest tests/test_golden_reference.py -v`.
+4. Read [`docs/validation_evidence.md`](../validation_evidence.md), including its Known caveats section.
+5. Look for `[T3]` tags: they mark heuristic components that no paper validates.
+6. Check a method against the acceptance lines of [`14_roadmap.md`](2026-12-08/14_roadmap.md) §2 and the
+   evidence scripts beside it.
 
-```python
-# Current interpretation (gates.py:304-313):
-# - HALT: Model has signal → investigate source (leakage vs legitimate)
-# - PASS: Model has no signal → concerning (learned nothing)
-#
-# "HALT is expected and confirms the gate is working correctly."
-```
+## Reporting issues
 
-The gate's purpose is **signal verification**, not leakage detection. A HALT result means "you have signal—now verify it's legitimate." A PASS result is actually the concerning outcome (model learned nothing).
-
-### January 8, 2026 — Follow-Up Audit
-
-After the semantic clarification, the follow-up audit concluded:
-
-> **Verdict**: "Release Candidate Ready. The code quality, type safety, and documentation are superior to many existing PyPI packages."
-
----
-
-## Other Audits
-
-| Report | Date | Focus |
-|--------|------|-------|
-| `codex-audit-2025-12-23.md` | 2025-12-23 | Initial Codex audit |
-| `codex-audit-2025-12-23-critique.md` | 2025-12-23 | Self-critique |
-| `codex-audit-2026-01-05.md` | 2026-01-05 | Pre-release Codex audit |
-| `codex-audit-claude-sonnet-2026-01-05.md` | 2026-01-05 | Claude Sonnet review |
-
----
-
-## How to Audit
-
-If you're conducting your own audit:
-
-1. **Run the test suite**: `pytest tests/ -v --cov=temporalcv`
-2. **Check golden references**: `pytest tests/test_golden_reference.py -v`
-3. **Run Monte Carlo tests**: `pytest tests/monte_carlo/ -v --run-slow`
-4. **Review validation evidence**: See `docs/validation_evidence.md`
-5. **Check for `[T3]` tags**: These indicate heuristic (non-paper-validated) components
-
----
-
-## Reporting Issues
-
-If you find issues during an audit:
-
-1. Check if already documented in [Known Caveats](../validation_evidence.md#8-known-caveats)
-2. Open a GitHub issue with [Audit] prefix
-3. Use the security advisory process for sensitive issues (see SECURITY.md)
+1. Check the roadmap and the open issues first: many known defects are already tracked.
+2. Open a GitHub issue with the prefix `[Audit]`.
+3. Report a security problem through the process in `SECURITY.md`.
