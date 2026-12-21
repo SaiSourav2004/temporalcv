@@ -17,6 +17,10 @@ Unit root and stationarity tests with one result type, and a joint ADF + KPSS in
 | `kpss_test` | Stationary | Complements ADF |
 | `pp_test` | Unit root | Not yet Phillips–Perron: see [Known issues](../known_issues.md). Use `adf_test`, or `arch.unitroot.PhillipsPerron` |
 
+Each function takes one series. An array that is not one-dimensional raises `ValueError`; through
+2.4.1 a `(n, 2)` array was flattened into one series of `2n` values. A misspelled `regression`
+raises `ValueError` naming the accepted codes.
+
 ## Joint Interpretation
 
 `check_stationarity` reads ADF and KPSS at the same `alpha`:

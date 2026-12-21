@@ -34,6 +34,14 @@ def classify_volatility_regime(
 
 **CRITICAL**: Use `basis="changes"` (default). Using `"levels"` mislabels steady drifts as volatile.
 
+**Which rows a label uses.** With `basis="changes"` the label of row `t` comes from the `window`
+changes that end with the change into row `t`. That change is also the error of the persistence
+forecast for row `t`. To compare a model with persistence within a regime, use the label of the row
+before, as `run_gates_stratified(regimes="auto")` does; otherwise each regime is selected on the
+size of the error it is then scored on. The cut-offs are percentiles over the whole series.
+
+**Raises**: `ValueError` if `basis` is not one of the two names.
+
 **Example**:
 
 ```python
@@ -70,6 +78,9 @@ def classify_direction_regime(
 - `|value| > threshold` and `value > 0` → `"UP"`
 - `|value| > threshold` and `value < 0` → `"DOWN"`
 - `|value| <= threshold` → `"FLAT"`
+
+**Raises**: `ValueError` if `values` holds a NaN, or if `threshold` is negative or NaN. A missing
+value has no direction; through 2.4.1 it was labelled `"DOWN"`.
 
 ---
 

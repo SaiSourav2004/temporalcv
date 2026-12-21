@@ -111,6 +111,10 @@ when the target is shuffled.
 
 This gate never returns WARN or SKIP.
 
+Every fit is made on a fresh copy of `model` (`sklearn.base.clone`, or `copy.deepcopy` for an object
+without `get_params`): the object you pass is not fitted. Through 2.4.1 a model that `clone` refused
+was fitted in place, 33 times for 10 shuffles.
+
 ```python
 def gate_signal_verification(
     model: SupportsFitPredict,
@@ -330,6 +334,74 @@ if report.status == "HALT":
     print(report.summary())
     for failure in report.failures:
         print(f"  - {failure.name}: {failure.recommendation}")
+```
+
+---
+
+### `run_gates_stratified`
+
+The overall report, and one comparison with persistence per regime.
+
+```python
+def run_gates_stratified(
+    overall_gates: list[GateResult],
+    actuals: ArrayLike,
+    predictions: ArrayLike,
+    regimes: np.ndarray | Literal["auto"] | None = None,
+    min_n_per_regime: int = 10,
+    volatility_window: int = 13,
+    improvement_threshold: float = 0.20,
+    warning_threshold: float = 0.10,
+) -> StratifiedValidationReport
+```
+
+For each regime the function runs `gate_suspicious_improvement` on two mean absolute errors over the
+rows of that regime: the model's, and that of the persistence forecast `actuals[t - 1]`. `actuals`
+must therefore be consecutive in time, and row 0 enters no regime. A regime with fewer than
+`min_n_per_regime` rows is listed in `masked_regimes` and not judged. The report's `status` is the
+worst of the overall report and the regimes.
+
+| `regimes` | Labels |
+|-----------|--------|
+| `None` | No stratification: the overall report only |
+| `"auto"` | The volatility regime (`"LOW"`, `"MED"`, `"HIGH"`) of each row, from the `volatility_window` changes that end one row earlier |
+| an array | One label per row. Labels chosen with a row's own outcome make the comparison conditional on that outcome |
+
+**Example**:
+
+```python
+import numpy as np
+from temporalcv.gates import run_gates_stratified
+
+rng = np.random.default_rng(0)
+y = np.zeros(601)
+for t in range(1, 601):
+    y[t] = 0.5 * y[t - 1] + rng.normal()
+actuals, predictions = y[1:], 0.5 * y[:-1]  # the conditional mean: the best forecast there is
+
+report = run_gates_stratified([], actuals, predictions, regimes="auto")
+print(report.status)  # WARN
+for regime, regime_report in report.by_regime.items():
+    gate = regime_report.gates[0]
+    print(regime, gate.status.value, round(gate.details["improvement_ratio"], 3))
+# HIGH WARN 0.185
+# LOW WARN 0.132
+# MED PASS 0.094
+```
+
+A regime is a subset of the rows, so its improvement is noisier than the overall one, and the report
+takes the worst of several: here 9% to 19%, around the 13% by which the conditional mean of this
+process improves on persistence, and the WARN threshold is 10%. Simulated on 50 such series, no
+regime reaches the 20% HALT threshold with 600 rows, and one does in 7 of the 50 with 200 rows.
+
+```{versionchanged} 2.5.0
+Three corrections. The persistence error of a regime is `|actuals[t] - actuals[t - 1]|` over its
+rows; it was the mean absolute difference between consecutive rows *of the regime*, which can be
+many periods apart. With `regimes="auto"` a row's regime comes from the changes before it; the
+window used to include the row's own change, so each regime was selected on the persistence error
+it was compared with. `gate_theoretical_bounds` is no longer run per regime: it fitted an AR(1) to
+the scattered rows of a regime. Through 2.4.1 the report was HALT for the conditional mean in 32 of
+those 50 series of 600 rows. A string other than `"auto"` raises `ValueError`.
 ```
 
 ---

@@ -40,6 +40,17 @@ Use block influence for decisions because:
 - It's theoretically justified for serially correlated data
 - Observation-level influence can be misleading with autocorrelation
 
+The blocks have `h` rows each and cover every row: where `h` does not divide the number of rows, the
+last block holds the remainder. `block_indices` lists them as `(start, end)` pairs. A block is
+flagged when the size of its influence exceeds `influence_threshold` times the standard deviation of
+the block influences, so with very few blocks (four, say) no block can be flagged.
+
+```{versionchanged} 2.5.0
+Through 2.4.1 there were `n // h` blocks and the last `n mod h` rows were in none. An outlier among
+those rows moved every block's influence by the same amount: a spike in row 49 of 50, with `h=4`,
+flagged all 12 blocks. It now flags the block of rows 48 and 49.
+```
+
 ## Gap Sensitivity Analysis
 
 How robust are your results to the gap parameter choice?
@@ -67,6 +78,19 @@ plt.xlabel("Gap")
 plt.ylabel("MAE")
 plt.title("Gap Sensitivity Analysis")
 plt.legend()
+```
+
+Each fold is fitted on a fresh copy of `model` (`sklearn.base.clone`, or `copy.deepcopy` for an
+object without `get_params`), so the object you pass is never fitted and the result does not depend
+on the order of `gap_range`. A model that can be neither cloned nor copied raises `TypeError`. A gap
+too large for the data to hold `n_splits` folds gets `NaN`; an error raised by the model itself is
+raised to you.
+
+```{versionchanged} 2.5.0
+Through 2.4.1 a model that `clone` refused was fitted in place, fold after fold and gap after gap:
+a model that predicts its own number of fits scored 2 and 5 for the gaps `[0, 2]`, and 2 and 5 again
+for `[2, 0]`. A `ValueError` raised by the model was reported as `NaN` for that gap. The same copy
+rule now holds in `walk_forward_evaluate`, `NestedWalkForwardCV` and the gates that fit a model.
 ```
 
 ### Interpreting Sensitivity Results
