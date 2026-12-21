@@ -21,6 +21,9 @@ in `docs/audits/2026-12-08/evidence/`.
   `dm_test(e1, e2, alternative="two_sided")` returned the one-sided p-value for `"greater"`. The
   message now reads `alternative must be one of 'two-sided', 'less', 'greater'; got 'two_sided'.`
   Messages that began `Unknown loss function` or `Unknown variance_method` have this form too.
+  `WalkForwardCV` and `walk_forward_evaluate` refused an unknown `window_type` already, and their
+  message has this form now. `NestedWalkForwardCV` accepted one until `fit`; it raises at
+  construction.
 - **`compare_multiple_models` tests each pair two-sided and applies Holm's step-down procedure**
   ([#96](https://github.com/brandon-behring/temporalcv/issues/96)). It tested one-sided, in the
   direction it had read from the same data, at the Bonferroni level. With 2, 3 and 5 equally good
@@ -45,6 +48,30 @@ in `docs/audits/2026-12-08/evidence/`.
   [#98](https://github.com/brandon-behring/temporalcv/issues/98)). A column vector against a flat
   vector used to broadcast to an n × n matrix and return a number, and `compute_r_squared` of two
   empty arrays returned 1.0. Both now raise `ValueError`.
+- **`WalkForwardCV` yields `n_splits` folds or raises `ValueError`**
+  ([#62](https://github.com/brandon-behring/temporalcv/issues/62)). It yielded the folds that
+  fitted, and since 2.4.0 warned. The message names the fold, the rows it would train on, and the
+  number of samples needed: `n_samples >= w + horizon + extra_gap + n_splits * test_size`, where
+  `w` is `window_size`, or 1 for an expanding window without one.
+  - Fewer folds than `n_splits`: `WalkForwardCV(n_splits=10, window_type="sliding", window_size=50,
+    test_size=10)` on 100 samples yielded 5 folds; it raises, and 150 samples give the 10.
+  - An expanding first fold shorter than `window_size`: `WalkForwardCV(n_splits=5, window_size=80,
+    test_size=10)` on 100 samples trained on 50, 60, 70, 80 and 90 rows; it raises, and 130 samples
+    give 80, 90, 100, 110 and 120.
+  - `get_n_splits(X)` returned the number of folds that fitted (5 in the first example). It raises
+    in the same cases, and `get_n_splits(X, strict=False)` returns 0 for them.
+  - Over the 13,230 configurations of the audit's grid (`splitters/e15_walkforward.py`), 828
+    yielded fewer folds than `n_splits` and 293 an expanding fold below `window_size`; none does
+    now, and 998 more configurations raise (7,840 → 8,838). Expanding folds without a `window_size`
+    equal those of scikit-learn's `TimeSeriesSplit(n_splits, test_size=..., gap=...)`, which
+    raises on the same configurations.
+- **`TimeSeriesCrossValidator` raises `ValueError` when its first fold would train on fewer than
+  `min_train_size` rows** ([#62](https://github.com/brandon-behring/temporalcv/issues/62)), in both
+  window modes. `TimeSeriesCrossValidator(n_splits=5, min_train_size=30)` on 120 samples trained on
+  20, 40, 60, 80 and 100 rows, with a warning since 2.4.0; it raises. With `test_size=20` stated,
+  the message asks for 130 samples; with the automatic test size, which grows with the sample
+  count, it names that size and asks for a `test_size`. A `min_train_size` below 1 raises at
+  construction.
 
 ### Fixed
 
@@ -108,6 +135,54 @@ in `docs/audits/2026-12-08/evidence/`.
     with a warning. Identical forecasts give p = 1 with a warning at every horizon.
   - `forecast_encompassing_bidirectional` inherits the changes, so its recommendation no longer
     depends on units.
+- **`TimeSeriesCrossValidator(expanding=False)` slides**
+  ([#62](https://github.com/brandon-behring/temporalcv/issues/62)). Its training start never moved,
+  and the window grew by `test_size` per fold: of the 1,858 valid configurations of the audit's
+  grid, the start moved in none (`resolve/r6b_sliding_grid.py`). Every fold now trains on the same
+  number of rows, and the start moves by `test_size`.
+  - With `n = 300`, `n_splits=5`, `test_size=20`, `min_train_size=10`, the training rows
+    (first, last, count) were (190, 199, 10), (190, 219, 30), (190, 239, 50), (190, 259, 70),
+    (190, 279, 90). They are (190, 199, 10), (210, 219, 10), (230, 239, 10), (250, 259, 10),
+    (270, 279, 10).
+  - The length is `min_train_size`. Without one it is `n // (n_splits + 1)`, or the rows before
+    the first test window's gap if those are fewer. With 120 samples and `n_splits=5` the folds
+    started at row 0 and held 20, 40, 60, 80 and 100 rows; each now holds 20 rows, starting at 0,
+    20, 40, 60 and 80.
+  - The first fold, every test window and the last training row of each fold are unchanged, and
+    so is `expanding=True`. The constructor no longer warns.
+  - On the same grid 1,616 configurations now yield folds, all with a fixed length and a moving
+    start; the other 242 raise, because their first fold is shorter than a stated `min_train_size`
+    (under "Changed" above).
+  - Code that selects the sliding window through another package (the `"sliding"` strategy of
+    double_ml_time_series maps to this class) gets different training sets for every fold after
+    the first.
+- **`PurgedKFold` and `CombinatorialPurgedCV`: the embargo follows the purge band and has an exact
+  size** ([#62](https://github.com/brandon-behring/temporalcv/issues/62)).
+  - Placement. The embargo began at the row after the test block, inside the purge band, so the
+    rows excluded after a block numbered max(`purge_gap`, embargo). They number `purge_gap` +
+    embargo: López de Prado applies the embargo to the test labels before purging ("The 10 Reasons
+    Most Machine Learning Funds Fail", Solution #8). With `PurgedKFold(n_splits=5, purge_gap=5,
+    embargo_pct=0.01)` on 200 samples, the fold that tests rows 40–79 resumed training at row 85
+    and now resumes at row 87; `split_detailed` reported `n_purged=8, n_embargoed=2` and reports
+    `n_purged=10, n_embargoed=2`.
+  - Size. `math.ceil(embargo_pct * n)` in floating point is one row too many where the product
+    overshoots an integer: `0.07 * 100` is 7.000000000000001, and 8 rows were embargoed. The
+    ceiling is now taken exactly, reading `embargo_pct` as the decimal it was written as: 7 rows.
+    This affected 141 of the 99,000 pairs with `embargo_pct` from 0.01 to 0.99 and `n` from 1 to
+    1,000.
+  - Configurations with `purge_gap = 0` or `embargo_pct = 0` are unchanged apart from the size.
+    Of the 20 golden digests in `tests/test_purged_base_class_parity.py`, 4 moved (old and new
+    values are in that file). `PurgedWalkForward` is unchanged: no training row follows its test
+    window.
+- **`PurgedWalkForward` sizes its test windows with `purge_gap` in view**
+  ([#62](https://github.com/brandon-behring/temporalcv/issues/62)). With `test_size=None` it
+  reserved the training window and `extra_gap` but not `purge_gap`, and then raised for a
+  configuration that a smaller window fits: `PurgedWalkForward(n_splits=5, train_size=50,
+  purge_gap=5)` on 100 samples chose 10 rows and raised "fixed train_size=50 does not fit". It now
+  chooses 9 rows and yields 5 folds. Where the earlier size fits, it is still the size: of the
+  7,560 automatic configurations compared, the 2,169 that yielded folds in 2.4.1 yield the same
+  folds, and 1,650 more yield folds. In the audit's grid (`splitters/e15_purged_walkforward.py`)
+  467 configurations raised although an explicit `test_size` fits; none does now.
 - **Small p-values are no longer rounded to zero.** `dm_test`, `cw_test`, `pt_test`, `gw_test` and
   `forecast_encompassing_test` take upper tails from the survival function, not from `1 − cdf`.
   Against R's `forecast::dm.test` on identical data, two p-values that were returned as 0 are now

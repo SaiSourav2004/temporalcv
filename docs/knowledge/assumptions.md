@@ -79,7 +79,7 @@ These assumptions apply across all modules:
 | Assumption | Required For | Violation Consequence | Validation |
 |------------|--------------|----------------------|------------|
 | gap ≥ horizon | Prevent lookahead | Information leakage | Asserted in split |
-| Sufficient data | Minimum splits | Too few splits for inference | n > window_size + n_splits × test_size |
+| Sufficient data | `n_splits` folds | `split` raises `ValueError` | n ≥ window_size + horizon + extra_gap + n_splits × test_size |
 | Temporal ordering | Valid train/test split | Training on future | Check timestamps |
 
 **Critical**: If computing CHANGE targets (y[t+h] - y[t]), ensure target is computed BEFORE train/test split to avoid leakage through target construction.

@@ -8,8 +8,9 @@ Standard CV leaks information through this overlap.
 Key Concepts
 ------------
 - **Purging**: Remove training samples within `purge_gap` of any test sample
-- **Embargo**: Additional samples removed immediately after each contiguous
-  test run (one-sided, De Prado)
+- **Embargo**: Additional samples removed after each contiguous test run
+  (one-sided, De Prado). The embargo follows the purged rows, so
+  ``purge_gap + ceil(embargo_pct * n)`` rows are excluded after a run
 - **Label overlap**: When labels use future data (e.g., forward returns)
 
 Classes
@@ -44,6 +45,7 @@ import math
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import combinations
 from typing import Any, ClassVar
 
@@ -181,6 +183,21 @@ def estimate_purge_gap(
     return math.ceil(horizon * decay_factor)
 
 
+def _embargo_rows(embargo_pct: float, n_samples: int) -> int:
+    """
+    Number of embargoed rows: ``ceil(embargo_pct * n_samples)`` in exact arithmetic.
+
+    The fraction is read as the decimal it was written as. In floating point
+    ``0.07 * 100`` is 7.000000000000001, whose ceiling is 8.
+
+    Examples
+    --------
+    >>> _embargo_rows(0.07, 100), _embargo_rows(0.01, 250), _embargo_rows(0.0, 100)
+    (7, 3, 0)
+    """
+    return math.ceil(Fraction(str(float(embargo_pct))) * n_samples)
+
+
 def _apply_purge_and_embargo(
     train_indices: np.ndarray,
     test_indices: np.ndarray,
@@ -201,8 +218,11 @@ def _apply_purge_and_embargo(
     purge_gap : int
         Remove training samples within purge_gap of test samples.
     embargo_pct : float
-        Remove ``ceil(embargo_pct * n_samples)`` training samples immediately
-        after each contiguous run of test indices (De Prado one-sided embargo).
+        Remove ``ceil(embargo_pct * n_samples)`` further training samples after
+        each contiguous run of test indices (De Prado one-sided embargo). The
+        embargo follows the purge band: after a run ending at row ``e`` the
+        purge removes rows ``e+1 .. e+purge_gap`` and the embargo the next
+        ``ceil(embargo_pct * n_samples)`` rows, so the two add.
         Applied per run, so interior boundaries of multi-block test sets are
         embargoed too. The embargo is one-sided by design: a run's leading edge
         is purging's responsibility (label overlap), not the embargo's.
@@ -212,9 +232,11 @@ def _apply_purge_and_embargo(
     purged_train : np.ndarray
         Training indices after purging and embargo.
     n_purged : int
-        Number of samples removed by purging.
+        Number of samples removed by purging alone.
     n_embargoed : int
-        Number of samples removed by embargo.
+        Number of samples removed by embargo. With a test set of several runs,
+        a row embargoed after one run can also lie in the purge band before
+        the next; it is counted here.
     """
     train_set = set(train_indices)
 
@@ -226,24 +248,26 @@ def _apply_purge_and_embargo(
             if idx in train_set:
                 purge_indices.add(idx)
 
-    # Embargo (De Prado, one-sided): remove training samples immediately AFTER
-    # each *contiguous run* of test indices. The embargo is one-sided by design
-    # — a run's leading edge is purging's job (label overlap), not the
-    # embargo's — so no pre-test embargo is applied. The span is taken
-    # from per-run maxima, NOT a single global test_max — that is what protects
-    # the interior boundaries of multi-block test sets (CombinatorialPurgedCV,
-    # shuffled PurgedKFold); a global span silently skips them. ``ceil`` rounds
-    # the leakage guard toward MORE protection, so a small nonzero embargo_pct
-    # can never truncate to zero embargoed rows.
-    n_embargo = math.ceil(embargo_pct * n_samples)
+    # Embargo (De Prado, one-sided): remove training samples AFTER each
+    # *contiguous run* of test indices, following the purge band, so that the
+    # rows excluded after a run number purge_gap + n_embargo. The embargo is
+    # one-sided by design — a run's leading edge is purging's job (label
+    # overlap), not the embargo's — so no pre-test embargo is applied. The span
+    # is taken from per-run maxima, NOT a single global test_max — that is what
+    # protects the interior boundaries of multi-block test sets
+    # (CombinatorialPurgedCV, shuffled PurgedKFold); a global span silently
+    # skips them. ``ceil`` rounds the leakage guard toward MORE protection, so
+    # a small nonzero embargo_pct can never truncate to zero embargoed rows.
+    n_embargo = _embargo_rows(embargo_pct, n_samples)
     embargo_indices: set[int] = set()
     if n_embargo > 0 and len(test_indices) > 0:
         sorted_test = np.unique(test_indices)
         # Last index of each maximal contiguous run (a gap > 1 ends a run).
         run_ends = sorted_test[np.append(np.diff(sorted_test) != 1, True)]
         for end in run_ends:
-            stop = min(int(end) + 1 + n_embargo, n_samples)
-            for i in range(int(end) + 1, stop):
+            start = int(end) + 1 + purge_gap
+            stop = min(start + n_embargo, n_samples)
+            for i in range(start, stop):
                 if i in train_set:
                     embargo_indices.add(i)
 
@@ -254,7 +278,9 @@ def _apply_purge_and_embargo(
 
     return (
         purged_train,
-        len(purge_indices - embargo_indices),  # Count purged only (not in embargo)
+        # A row in the embargo band of one run can lie in the purge band of the
+        # next run: it is counted as embargoed.
+        len(purge_indices - embargo_indices),
         len(embargo_indices),
     )
 
@@ -273,8 +299,9 @@ class PurgedKFold(BaseCrossValidator):  # type: ignore[misc]
     purge_gap : int
         Remove training samples within this distance of test samples.
     embargo_pct : float
-        Fraction of samples (``ceil``) embargoed immediately after each
-        contiguous test run.
+        Fraction of samples (``ceil``, exact) embargoed after each contiguous
+        test run, following the purge band: the rows excluded after a run
+        number ``purge_gap + ceil(embargo_pct * n_samples)``.
     shuffle : bool
         Whether to shuffle before splitting. Default False for time series.
 
@@ -481,8 +508,9 @@ class CombinatorialPurgedCV(BaseCrossValidator):  # type: ignore[misc]
     purge_gap : int
         Remove training samples within this distance of test samples.
     embargo_pct : float
-        Fraction of samples (``ceil``) embargoed immediately after each
-        contiguous test run.
+        Fraction of samples (``ceil``, exact) embargoed after each contiguous
+        test run, following the purge band: the rows excluded after a run
+        number ``purge_gap + ceil(embargo_pct * n_samples)``.
 
     Examples
     --------
@@ -647,7 +675,11 @@ class PurgedWalkForward(BaseCrossValidator):  # type: ignore[misc]
         The window is never silently truncated: a configuration where it
         cannot fit raises ``ValueError`` at ``split`` call time.
     test_size : int | None
-        Fixed test window size. If None, auto-computed.
+        Fixed test window size. If None, it is
+        ``(n_samples - train - extra_gap) // n_splits``, where ``train`` is
+        ``train_size`` or, for an expanding window, ``n_samples // (n_splits + 1)``.
+        Where that leaves the first fold without room for its train window,
+        ``purge_gap`` is reserved as well. At least 1.
     purge_gap : int
         Remove training samples within this distance of test samples.
     embargo_pct : float
@@ -807,7 +839,19 @@ class PurgedWalkForward(BaseCrossValidator):  # type: ignore[misc]
         if test_size is None:
             min_train = self.train_size or (n_samples // (self.n_splits + 1))
             available = n_samples - min_train - self.extra_gap
-            if available <= 0:
+            needed = self.train_size or 1  # rows fold 0 must hold before the gap
+
+            def first_train_end(size: int) -> int:
+                """Rows before fold 0's gap when every test window has ``size`` rows."""
+                return n_samples - self.n_splits * size - self.extra_gap - self.purge_gap
+
+            # Reserve the train window and extra_gap, and keep at least one test
+            # sample per fold. Where fold 0 then has no room for its train window,
+            # reserve purge_gap as well. A size that already fits is unchanged.
+            test_size = max(1, available // self.n_splits)
+            if first_train_end(test_size) < needed:
+                test_size = max(1, (available - self.purge_gap) // self.n_splits)
+            if available <= 0 and first_train_end(test_size) < needed:
                 raise ValueError(
                     f"PurgedWalkForward cannot auto-size test windows: "
                     f"n_samples={n_samples} leaves available={available} "
@@ -818,10 +862,6 @@ class PurgedWalkForward(BaseCrossValidator):  # type: ignore[misc]
                     f"n_splits (expanding window reserves n_samples / "
                     f"(n_splits + 1) for training), or provide more samples."
                 )
-            # 0 < available < n_splits still floors to 0; keep at least one
-            # test sample per fold and let the per-fold geometry guards
-            # below decide whether the configuration actually fits.
-            test_size = max(1, available // self.n_splits)
 
         total_gap = self.extra_gap + self.purge_gap
         splits: list[PurgedSplit] = []

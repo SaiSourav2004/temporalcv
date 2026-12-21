@@ -414,7 +414,7 @@ q_{t+1} = q_t + gamma * (1 - alpha)  if y_t not in C_t(x_t) (not covered)
 
 | Parameter | Default | Justification |
 |-----------|---------|---------------|
-| `window_type` | "sliding" | Sliding window for stationarity |
+| `window_type` | "expanding" | Every earlier observation is used; "sliding" fixes the window at `window_size` |
 | `extra_gap` | 0 | Additional separation beyond horizon (total = horizon + extra_gap) |
 | `test_size` | 1 | Single observation per fold |
 
@@ -425,6 +425,33 @@ test_start = test_idx[0]
 
 REQUIRED: train_end + (horizon + extra_gap) < test_start
 ```
+
+**Fold count and size** (since 2.5.0):
+```
+Test folds are tiled back from the last row, so fold 0 trains on the fewest rows:
+
+first_train_rows = n - (horizon + extra_gap) - n_splits * test_size
+
+REQUIRED: first_train_rows >= window_size     (sliding, or expanding with a window_size)
+REQUIRED: first_train_rows >= 1               (expanding without a window_size)
+```
+`split` yields exactly `n_splits` folds or raises `ValueError`. A sliding fold holds exactly
+`window_size` rows; an expanding fold starts at row 0. `TimeSeriesCrossValidator` follows the same
+rule with `gap + purge_length` as the separation and `min_train_size` as the minimum; with
+`expanding=False` every fold holds the same number of rows and the start moves by `test_size`.
+
+**Purge and embargo** (`PurgedKFold`, `CombinatorialPurgedCV`; since 2.5.0):
+```
+n_embargo = ceil(embargo_pct * n)        exact, embargo_pct read as the decimal written
+
+For each maximal run [a, b] of test rows, the training set excludes
+  rows a - purge_gap .. a - 1                          (purge before)
+  rows b + 1 .. b + purge_gap                          (purge after)
+  rows b + purge_gap + 1 .. b + purge_gap + n_embargo  (embargo, after the purge)
+```
+The embargo follows the purged observations: López de Prado, "The 10 Reasons Most Machine Learning
+Funds Fail", Solution #8, applies it "by setting Y_j = f[[t_j0, t_j1 + h]] before purging" (2026-12-08
+audit, source P4; the audit read the paper, not chapter 7 of the book).
 
 ### 5.2 Minimum Observations
 
@@ -616,6 +643,7 @@ ci_upper = percentile(bootstrap_metrics, (1 - alpha/2) * 100)
 | 2026-12-21 | 3.4 | Self-normalized statistic: factor sqrt(n); critical values from Lobato (2001) | The test rejected 0% under the null (2026-12-08 audit, STAT-01; #78) |
 | 2026-12-21 | 3.5 | Two-class PT: V(p_star) is subtracted and its third term carries n⁻² | Size was about 1% at a nominal 5% (STAT-02; #79) |
 | 2026-12-21 | 3.6 | GW: the loss differential is not demeaned | The unconditional moment was removed from the test (STAT-03; #80) |
+| 2026-12-21 | 5.1 | `window_type` default is "expanding"; fold count and size rule; purge and embargo rule | The table named a default the code never had. Folds were dropped or shortened without an error, and the embargo lay inside the purge band (2026-12-08 audit, E15; #62) |
 
 ---
 

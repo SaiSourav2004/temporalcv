@@ -36,3 +36,14 @@ def require_not_nan(**inputs: float) -> None:
     for name, value in inputs.items():
         if np.isnan(value):
             raise ValueError(f"{name} must be a number, got {value}.")
+
+
+def check_option(name: str, value: object, allowed: tuple[str, ...]) -> None:
+    """
+    Raise ``ValueError`` unless ``value`` is one of the ``allowed`` strings.
+
+    The message names the parameter, the accepted values and the value received.
+    """
+    if not isinstance(value, str) or value not in allowed:
+        accepted = ", ".join(repr(a) for a in allowed)
+        raise ValueError(f"{name} must be one of {accepted}; got {value!r}.")

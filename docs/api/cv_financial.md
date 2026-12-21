@@ -11,8 +11,15 @@ information through this overlap.
 ## Key Concepts
 
 - **Purging**: Remove training samples within `purge_gap` of any test sample
-- **Embargo**: Additional percentage of samples removed after test set
+- **Embargo**: A further `ceil(embargo_pct * n_samples)` training samples removed after each
+  contiguous block of test samples. The embargo follows the purged rows, so
+  `purge_gap + ceil(embargo_pct * n_samples)` rows are excluded after a block and `purge_gap` rows
+  before it. The ceiling is exact: `embargo_pct=0.07` with 100 samples embargoes 7 rows
 - **Label overlap**: When labels use future data (e.g., forward returns)
+
+**Changed in 2.5.0.** Through 2.4.1 the embargo began at the row after the test block, inside the
+purge band, so `max(purge_gap, embargo)` rows were excluded after a block. It was also one row too
+large where `embargo_pct * n_samples` overshoots an integer in floating point (`0.07 * 100`).
 
 ## Classes
 
@@ -60,6 +67,11 @@ cv = PurgedWalkForward(
     embargo_pct=0.01,
 )
 ```
+
+Without `test_size`, each test window has `(n_samples - train - extra_gap) // n_splits` rows, where
+`train` is `train_size` or, for an expanding window, `n_samples // (n_splits + 1)`. Where that
+leaves the first fold without room for its training window, `purge_gap` is reserved as well
+(since 2.5.0; such a configuration raised before).
 
 ## Data Classes
 

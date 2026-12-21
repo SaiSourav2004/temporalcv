@@ -63,12 +63,15 @@ from sklearn.model_selection import BaseCrossValidator
 
 from temporalcv._serialization import _jsonify, date_to_json
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option
 from temporalcv.tags import TemporalTags
 
 if TYPE_CHECKING:
     from temporalcv.protocols import Splitter, SupportsFitPredict
 
 logger = logging.getLogger(__name__)
+
+_WINDOW_TYPES = ("expanding", "sliding")
 
 
 @dataclass(frozen=True, slots=True)
@@ -622,21 +625,22 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
     Parameters
     ----------
     n_splits : int, default=5
-        Number of CV folds. When the data hold fewer, ``split`` yields those that fit
-        and warns.
+        Number of CV folds. ``split`` yields exactly this many, or raises
+        ``ValueError`` when the data do not hold them.
     horizon : int, optional
         Forecast horizon (h-step ahead). When provided, validates that
         gap >= horizon to prevent target leakage for multi-step forecasting.
         [T1] Per Bergmeir & Benitez (2012), gap must equal or exceed horizon.
     window_type : {"expanding", "sliding"}, default="expanding"
         Type of training window:
-        - "expanding": Training set grows from min_train_size
+        - "expanding": Training set starts at row 0 and grows
         - "sliding": Fixed-size training window that slides forward
     window_size : int, optional
         Training window size. Required for sliding window.
-        For expanding window, this is the minimum initial training size; a fold
-        shorter than it is still yielded, with a warning.
-        Default is None (auto-calculated for expanding).
+        For expanding window, this is the minimum training size of the first
+        fold; ``split`` raises ``ValueError`` when the first fold would be shorter.
+        Default is None (expanding: the first fold takes the rows the test
+        folds and the gap leave, at least 1).
     extra_gap : int, default=0
         Additional samples to exclude beyond horizon requirement.
         Creates extra temporal separation for safety margin.
@@ -686,6 +690,16 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
     valid training target is at index (train_end - h). Setting gap >= h
     ensures that computing the training target doesn't require test-period data.
 
+    Test folds are tiled back from the last row, so the earliest fold has the
+    fewest rows to train on. ``n_splits`` folds fit when
+    ``n_samples >= w + horizon + extra_gap + n_splits * test_size``, where ``w``
+    is ``window_size``, or 1 for an expanding window without one.
+
+    .. versionchanged:: 2.5.0
+       ``split`` raises ``ValueError`` when ``n_splits`` folds do not fit, and
+       when the first expanding fold would be shorter than ``window_size``.
+       Through 2.4.1 it yielded the folds that fitted, at whatever length.
+
     See Also
     --------
     CrossFitCV : Forward-only cross-fitting for out-of-fold predictions.
@@ -710,8 +724,7 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
         if horizon is not None and horizon < 1:
             raise ValueError(f"horizon must be >= 1, got {horizon}")
 
-        if window_type not in ("expanding", "sliding"):
-            raise ValueError(f"window_type must be 'expanding' or 'sliding', got {window_type!r}")
+        check_option("window_type", window_type, _WINDOW_TYPES)
 
         if window_type == "sliding" and window_size is None:
             raise ValueError("window_size is required for sliding window")
@@ -759,63 +772,40 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
         """
         splits: list[tuple[np.ndarray, np.ndarray]] = []
 
-        # Calculate minimum training size for first split
-        if self.window_type == "sliding":
-            assert self.window_size is not None  # Validated in __init__
-            min_train = self.window_size
-        else:
-            # For expanding, auto-calculate initial window size
-            if self.window_size is not None:
-                min_train = self.window_size
-            else:
-                # Default: leave enough room for n_splits test sets
-                # Formula: min_train + total_gap + test_size + (n_splits - 1) * test_size <= n_samples
-                # where total_gap = horizon + extra_gap
-                total_gap = (self.horizon or 0) + self.extra_gap
-                total_test = self.n_splits * self.test_size
-                available = n_samples - total_gap - total_test
-                min_train = max(1, available)
-
-        # Check if we have enough data
+        # Test folds are tiled back from the last row, so the earliest fold (fold 0)
+        # trains on the fewest rows. All n_splits folds fit exactly when fold 0 does.
         total_gap = (self.horizon or 0) + self.extra_gap
-        min_required = min_train + total_gap + self.test_size
-        if n_samples < min_required:
+        first_train_rows = n_samples - total_gap - self.n_splits * self.test_size
+        min_train = self.window_size if self.window_size is not None else 1
+        if first_train_rows < min_train:
+            if self.window_type == "sliding":
+                needs = f"a window of window_size={min_train} samples"
+            elif self.window_size is not None:
+                needs = f"at least window_size={min_train} samples"
+            else:
+                needs = "at least 1 sample"
             raise ValueError(
                 f"Not enough samples ({n_samples}) for {self.n_splits} splits. "
-                f"Need at least {min_required} samples "
-                f"(min_train={min_train}, total_gap={total_gap} [horizon={(self.horizon or 0)}+extra_gap={self.extra_gap}], test_size={self.test_size})."
+                f"Fold 0 would train on {max(first_train_rows, 0)} samples and needs {needs}. "
+                f"Need at least {min_train + total_gap + self.n_splits * self.test_size} samples "
+                f"(train={min_train}, total_gap={total_gap} "
+                f"[horizon={(self.horizon or 0)}+extra_gap={self.extra_gap}], "
+                f"n_splits={self.n_splits} x test_size={self.test_size}). "
+                f"Reduce n_splits, test_size, window_size or the gap."
             )
 
-        # Generate splits working backwards from end
-        # Last test set ends at n_samples - 1
-        # Work backwards to find all split positions
+        # Generate splits working backwards from end: split 0 here is the most
+        # recent one, and the list is reversed below.
         for split_idx in range(self.n_splits):
-            # Calculate test indices for this split (from the end)
-            # Split 0 is the last (most recent) split
-            # We reverse this later to get chronological order
-            offset_from_end = split_idx * self.test_size
-            test_end = n_samples - 1 - offset_from_end
+            test_end = n_samples - 1 - split_idx * self.test_size
             test_start = test_end - self.test_size + 1
-
-            # Calculate train indices
-            # Apply total_gap = horizon + extra_gap
-            total_gap = (self.horizon or 0) + self.extra_gap
             train_end = test_start - total_gap - 1
 
             if self.window_type == "sliding":
-                assert self.window_size is not None
+                assert self.window_size is not None  # Validated in __init__
                 train_start = train_end - self.window_size + 1
             else:
                 train_start = 0
-
-            # Check validity
-            if train_start < 0 or train_end < train_start:
-                break  # Can't create more valid splits
-
-            if self.window_type == "sliding":
-                assert self.window_size is not None
-                if train_end - train_start + 1 < self.window_size:
-                    break  # Not enough training data
 
             train_indices = np.arange(train_start, train_end + 1, dtype=np.intp)
             test_indices = np.arange(test_start, test_end + 1, dtype=np.intp)
@@ -823,13 +813,7 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
             splits.append((train_indices, test_indices))
 
         # Reverse to get chronological order (earliest split first)
-        splits = list(reversed(splits))
-
-        # Trim to n_splits if we generated more
-        if len(splits) > self.n_splits:
-            splits = splits[-self.n_splits :]
-
-        return splits
+        return list(reversed(splits))
 
     def split(
         self,
@@ -856,6 +840,14 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
         test : np.ndarray
             Test set indices for this split.
 
+        Raises
+        ------
+        ValueError
+            If ``n_splits`` folds do not fit in the data: the earliest fold would
+            have no training row, fewer than an expanding ``window_size``, or no
+            room for a sliding window. The message names that fold, the rows it
+            would train on, and the number of samples needed.
+
         Examples
         --------
         >>> import numpy as np
@@ -868,28 +860,7 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
         ...     assert X_train.shape[0] == y_train.shape[0]
         """
         n_samples = self._get_n_samples(X)
-        splits = self._calculate_splits(n_samples)
-
-        if len(splits) < self.n_splits:
-            warnings.warn(
-                f"WalkForwardCV yields {len(splits)} of the {self.n_splits} folds requested: "
-                f"{n_samples} samples do not hold more. Reduce n_splits, test_size, window_size "
-                f"or the gap, or use get_n_splits(X) for the real count.",
-                UserWarning,
-                stacklevel=2,
-            )
-        if self.window_type == "expanding" and self.window_size is not None:
-            shortest = len(splits[0][0])  # an expanding window is shortest in the first fold
-            if shortest < self.window_size:
-                warnings.warn(
-                    f"WalkForwardCV's first fold trains on {shortest} samples, fewer than the "
-                    f"minimum window_size={self.window_size}. This version does not enforce the "
-                    f"minimum. Reduce n_splits, test_size or the gap.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-
-        yield from splits
+        yield from self._calculate_splits(n_samples)
 
     def get_n_splits(
         self,
@@ -905,8 +876,8 @@ class WalkForwardCV(BaseCrossValidator):  # type: ignore[misc]
         Parameters
         ----------
         X : array-like, optional
-            Training data. If provided, returns actual number of valid splits.
-            If None, returns configured n_splits.
+            Training data. If provided, checks that ``n_splits`` folds fit in it.
+            The count is ``n_splits`` in both cases.
         y : array-like, optional
             Not used, for API compatibility.
         groups : array-like, optional
@@ -1023,6 +994,9 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
     :class:`~temporalcv.Splitter` Protocol and the
     :func:`~temporalcv.check_temporal_splitter` contract.
 
+    ``split`` yields ``n_splits`` folds or raises ``ValueError``. The message names
+    the fold and the size that does not fit.
+
     Parameters
     ----------
     n_splits : int, default=5
@@ -1034,14 +1008,17 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
     test_size : int, optional
         Test-fold size. ``None`` ⇒ ``n_samples // (n_splits + 1)``.
     expanding : bool, default=True
-        Expanding (``True``) training window. ``False`` is meant to slide but does not
-        in this version: the training start never moves and the window still grows
-        (issue #62), so it warns. For a fixed-size window use
-        ``WalkForwardCV(window_type="sliding", window_size=...)``.
+        Expanding (``True``) training window: it starts at row 0 and grows.
+        ``False`` gives a sliding window: every fold trains on the same number of
+        rows, and the start moves forward by ``test_size`` per fold.
     min_train_size : int, optional
-        Minimum training-set size. ``None`` ⇒ ``n_samples // (n_splits + 1)``.
-        An early fold can be shorter; ``split`` warns when it is shorter than a size
-        given here.
+        Expanding: the minimum training size. ``split`` raises ``ValueError`` when
+        the first fold, which is the shortest, would hold fewer rows.
+        Sliding: the fixed length of the training window; ``split`` raises when
+        the first fold cannot hold it.
+        ``None`` sets no minimum for an expanding window. For a sliding window it
+        gives ``n_samples // (n_splits + 1)`` rows, or the rows the first fold
+        holds if those are fewer.
 
     Examples
     --------
@@ -1050,6 +1027,19 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
     >>> cv = TimeSeriesCrossValidator(n_splits=5, gap=10, purge_length=5)
     >>> for train, test in cv.split(X):
     ...     assert train[-1] < test[0]  # forward-only
+
+    A sliding window keeps its length and moves by ``test_size``:
+
+    >>> cv = TimeSeriesCrossValidator(n_splits=3, test_size=20, min_train_size=50, expanding=False)
+    >>> [(int(train[0]), int(train[-1])) for train, _ in cv.split(X)]
+    [(90, 139), (110, 159), (130, 179)]
+
+    Notes
+    -----
+    .. versionchanged:: 2.5.0
+       ``expanding=False`` slides. Through 2.4.1 its training start never moved
+       and the window grew by ``test_size`` per fold (issue #62). A first fold
+       shorter than ``min_train_size`` raises; it was yielded before.
 
     See Also
     --------
@@ -1072,15 +1062,8 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
             raise ValueError(f"gap must be >= 0, got {gap}")
         if purge_length < 0:
             raise ValueError(f"purge_length must be >= 0, got {purge_length}")
-        if not expanding:
-            warnings.warn(
-                "TimeSeriesCrossValidator(expanding=False) does not slide in this version: the "
-                "training start never moves and the window grows from fold to fold. Use "
-                'WalkForwardCV(window_type="sliding", window_size=...) for a fixed-size window. '
-                "See https://github.com/brandon-behring/temporalcv/issues/62",
-                UserWarning,
-                stacklevel=2,
-            )
+        if min_train_size is not None and min_train_size < 1:
+            raise ValueError(f"min_train_size must be >= 1, got {min_train_size}")
 
         self.n_splits = n_splits
         self.gap = gap
@@ -1115,7 +1098,8 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
         Raises
         ------
         ValueError
-            If ``n_samples`` is too small for the requested configuration, or if any
+            If ``n_samples`` is too small for the requested configuration, if the
+            first fold would train on fewer than ``min_train_size`` rows, or if any
             individual fold is degenerate (test window out of bounds/empty, or an empty
             train window) — raised rather than silently yielding an invalid fold.
         """
@@ -1131,6 +1115,32 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
             else n_samples // (self.n_splits + 1)
         )
 
+        # Test folds are tiled back from the last row, so fold 0 holds the fewest
+        # training rows: those before its test window, gap and purge.
+        first_train_rows = n_samples - self.n_splits * test_size - self.gap - self.purge_length
+        if self.min_train_size is not None and first_train_rows < self.min_train_size:
+            if self.test_size is not None:
+                needed = (
+                    self.min_train_size + self.gap + self.purge_length + self.n_splits * test_size
+                )
+                remedy = (
+                    f"Need at least {needed} samples; reduce n_splits, test_size, gap, "
+                    f"purge_length or min_train_size."
+                )
+            else:
+                # The automatic test size grows with n_samples, so no sample count
+                # is a sufficient one to name.
+                remedy = (
+                    f"Each test window takes n_samples // (n_splits + 1) = {test_size} rows; "
+                    f"set test_size, or reduce n_splits, gap, purge_length or min_train_size."
+                )
+            raise ValueError(
+                f"Fold 0 can train on only {max(first_train_rows, 0)} samples, fewer than "
+                f"min_train_size={self.min_train_size} (n_samples={n_samples}, "
+                f"n_splits={self.n_splits}, test_size={test_size}, gap={self.gap}, "
+                f"purge_length={self.purge_length}). {remedy}"
+            )
+
         min_required = min_train_size + self.gap + self.purge_length + test_size
         if n_samples < min_required:
             raise ValueError(
@@ -1140,45 +1150,39 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
                 f"purge={self.purge_length}, test_size={test_size})"
             )
 
-        for fold_idx in range(self.n_splits):
-            train_idx, test_idx = self._get_fold_indices(
-                n_samples, fold_idx, test_size, min_train_size
+        # A sliding window has one length in every fold. Without a length from the
+        # caller it is the default minimum, or what fold 0 holds if that is less.
+        window: int | None = None
+        if not self.expanding:
+            window = (
+                self.min_train_size
+                if self.min_train_size is not None
+                else min(min_train_size, first_train_rows)
             )
-            # Fold 0 trains on the fewest rows, in both window modes
-            if fold_idx == 0 and self.min_train_size is not None:
-                if len(train_idx) < self.min_train_size:
-                    warnings.warn(
-                        f"TimeSeriesCrossValidator's first fold trains on {len(train_idx)} "
-                        f"samples, fewer than min_train_size={self.min_train_size}. This version "
-                        f"does not enforce the minimum. Reduce n_splits, test_size, gap or "
-                        f"purge_length. See https://github.com/brandon-behring/temporalcv/issues/62",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-            yield train_idx, test_idx
+
+        for fold_idx in range(self.n_splits):
+            yield self._get_fold_indices(n_samples, fold_idx, test_size, window)
 
     def _get_fold_indices(
         self,
         n_samples: int,
         fold_idx: int,
         test_size: int,
-        min_train_size: int,
+        window: int | None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Compute ``(train_idx, test_idx)`` for one fold (test sets tiled from the end)."""
+        """
+        Compute ``(train_idx, test_idx)`` for one fold (test sets tiled from the end).
+
+        ``window`` is the fixed training length of a sliding window, or ``None``
+        for an expanding window, which starts at row 0.
+        """
         test_end = n_samples - (self.n_splits - 1 - fold_idx) * test_size
         test_start = test_end - test_size
 
         train_end_raw = test_start - self.gap
         train_end = train_end_raw - self.purge_length  # purge removes from train end
 
-        if self.expanding:
-            train_start = 0
-        else:
-            window_size = min_train_size + fold_idx * test_size
-            train_start = max(0, train_end - window_size)
-
-        if train_end - train_start < min_train_size:
-            train_start = max(0, train_end - min_train_size)
+        train_start = 0 if window is None else train_end - window
 
         # Fail loud on a degenerate fold. The up-front min_required check in split() bounds only
         # the aggregate; a per-fold window can still be out of bounds or empty (e.g. an explicit
@@ -1192,12 +1196,12 @@ class TimeSeriesCrossValidator(BaseCrossValidator):  # type: ignore[misc]
                 f"purge_length={self.purge_length}, test_size={test_size}). Reduce "
                 f"n_splits/test_size/gap or provide more samples."
             )
-        if train_end <= train_start:
+        if train_end <= train_start or train_start < 0:
             raise ValueError(
-                f"Fold {fold_idx} has an empty train window [{train_start}, {train_end}) "
+                f"Fold {fold_idx} has an empty train window [{max(train_start, 0)}, {train_end}) "
                 f"(gap={self.gap}, purge_length={self.purge_length}, "
-                f"min_train_size={min_train_size}). The aggregate size check passed but this "
-                f"fold is under-provisioned; reduce gap/purge_length/n_splits or add samples."
+                f"min_train_size={self.min_train_size}). The aggregate size check passed but "
+                f"this fold is under-provisioned; reduce gap/purge_length/n_splits or add samples."
             )
 
         train_idx = np.arange(train_start, train_end, dtype=np.intp)
@@ -2234,6 +2238,7 @@ class NestedWalkForwardCV:
             raise ValueError(f"n_inner_splits must be >= 2, got {n_inner_splits}")
         if horizon < 1:
             raise ValueError(f"horizon must be >= 1, got {horizon}")
+        check_option("window_type", window_type, _WINDOW_TYPES)
 
         # Default extra_gap to 0 (minimum safe separation = horizon only)
         # Formula: total_separation = horizon + extra_gap
