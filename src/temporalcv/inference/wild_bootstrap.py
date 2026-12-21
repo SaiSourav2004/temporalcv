@@ -54,6 +54,7 @@ from scipy import stats
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -318,10 +319,7 @@ def wild_cluster_bootstrap(
     if not 0 < alpha < 1:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
 
-    if weight_type not in ("auto", "rademacher", "webb"):
-        raise ValueError(
-            f"weight_type must be 'auto', 'rademacher', or 'webb', got {weight_type!r}"
-        )
+    check_option("weight_type", weight_type, ("auto", "rademacher", "webb"))
 
     # Initialize RNG
     rng = np.random.default_rng(random_state)

@@ -21,6 +21,8 @@ in `docs/audits/2026-12-08/evidence/`.
   `dm_test(e1, e2, alternative="two_sided")` returned the one-sided p-value for `"greater"`. The
   message now reads `alternative must be one of 'two-sided', 'less', 'greater'; got 'two_sided'.`
   Messages that began `Unknown loss function` or `Unknown variance_method` have this form too.
+  `TimeSeriesBagger(aggregation=...)` and `wild_cluster_bootstrap(weight_type=...)` raised already;
+  their messages have this form now.
 - **`compare_multiple_models` tests each pair two-sided and applies Holm's step-down procedure**
   ([#96](https://github.com/brandon-behring/temporalcv/issues/96)). It tested one-sided, in the
   direction it had read from the same data, at the Bonferroni level. With 2, 3 and 5 equally good

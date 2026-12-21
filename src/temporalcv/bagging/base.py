@@ -38,6 +38,7 @@ from typing import Literal
 import numpy as np
 
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option
 from temporalcv.protocols import SupportsBootstrap, SupportsFitPredict
 
 
@@ -260,8 +261,7 @@ class TimeSeriesBagger:
     ):
         if n_estimators < 1:
             raise ValueError(f"n_estimators must be >= 1, got {n_estimators}")
-        if aggregation not in ("mean", "median"):
-            raise ValueError(f"aggregation must be 'mean' or 'median', got {aggregation}")
+        check_option("aggregation", aggregation, ("mean", "median"))
 
         self.base_model = base_model
         self.strategy = strategy
