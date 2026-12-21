@@ -30,11 +30,11 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 
 | State | Findings |
 |---|---|
-| fixed in a release | 14 |
-| scheduled | 19 |
+| fixed in a release | 23 |
+| scheduled | 22 |
 | decided not to act | 0 |
-| no coverage | 6 |
-| **all** | **39** |
+| no coverage | 12 |
+| **all** | **57** |
 
 ## 03 · Code quality, API design and safe defaults (`03_code_quality_and_api.md`)
 
@@ -84,3 +84,26 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 | STAT-20 | `pp_test` is Dickey–Fuller with zero lags | fix-recommended; blocker by 16 §8 | scheduled | 14 §2 2.4.0 row; #93 (2.6.0); on the Known issues page |
 | STAT-21 | The n^(1/3) block rule is tagged "[T1] optimal"; the moving-block interval covers 62% at φ = 0.9 | fix-recommended | **no coverage** | Still so on `main`: `inference/block_bootstrap_ci.py:10` reads "[T1] Optimal block length n^(1/3)", and `:108` "asymptotically optimal". The coverage was not re-measured |
 | STAT-23 | `cw_test(loss="absolute")` depends on the units of y | minor-observation; blocker by 16 §8 | fixed in 2.5.0 | #107 (issue #97): the option raises. The finding's other two parts (the two-sided default, the "CW = DM" sentence) stay minor and are not tracked here |
+
+## 05 · Methodology: splitters, gates and metrics (`05_methodology_cv_gates_metrics.md`)
+
+| Finding | What it says | Severity | State | Where |
+|---|---|---|---|---|
+| CVG-01 | `compute_crps` returns the mean of √(2·CRPS); the score is improper | blocker | fixed in 2.5.0 | #111, with #106 (issue #84) |
+| CVG-02 | `run_gates_stratified(regimes="auto")` HALTs the oracle forecast | blocker | fixed in 2.5.0 | #114 (issue #85). What remains at low persistence is CVG-09 |
+| CVG-03 | The signal gate tests whether the features are informative, and is presented as a leakage detector | blocker | fixed in 2.4.0 | CHANGELOG 2.4.0: the documentation no longer calls it a leakage detector. HALT stays (16 D6). 2.5.0 adds `predictive_signal_test`, which reports a finding (#115); the rename is 14 §2 3.0.0 and #117 |
+| CVG-04 | `CrossFitCV(test_size=…)` yields indices beyond the data and drops folds silently | fix-recommended | **no coverage** | Still so on `main`: `CrossFitCV(n_splits=5, test_size=30)` on 100 rows yields a test fold of rows 90 to 119; with `extra_gap=25` it yields 3 folds where `get_n_splits()` says 4, without a warning |
+| CVG-05 | `TimeSeriesCrossValidator(expanding=False)` does not slide | fix-recommended; blocker by 16 §8 | fixed in 2.5.0 | #109 (issue #62); a warning since 2.4.0 |
+| CVG-06 | `WalkForwardCV` yields fewer folds than asked, and ignores `window_size` when expanding | fix-recommended | fixed in 2.5.0 | #109: both raise; a warning since 2.4.0 |
+| CVG-07 | `test_size=1` defaults: NaN R² under scikit-learn; nested CV scores on 3 points | fix-recommended | **no coverage** | Still so on `main`: `cross_val_score(Ridge(), X, y, cv=WalkForwardCV())` returns five NaN. The nested-CV part was not re-run |
+| CVG-08 | `gate_theoretical_bounds`: the "any predictor" bound is false, and the oracle HALTs | fix-recommended | scheduled | 14 §2 2.4.0 "gets a margin from the sampling distribution"; on the Known issues page; no issue. The docstring's claim was corrected in 2.5.0 (#116) |
+| CVG-09 | The 20% improvement threshold HALTs the oracle on series with little persistence | fix-recommended | scheduled | #113 (2.6.0), filed on 2026-12-21. It had no roadmap row and no issue before that day |
+| CVG-10 | `gate_residual_diagnostics` HALTs on an i.i.d. t-test of the mean, whatever the flags | fix-recommended | **no coverage** | Still so on `main`: zero-mean AR(1) residuals, 200 rows, 200 seeds, default flags: HALT in 6.0% at ρ = 0, 33.5% at ρ = 0.6 and 68.5% at ρ = 0.9 |
+| CVG-11 | MC-SS rewards inflated forecasts; its default threshold comes from the evaluation data | fix-recommended | fixed in 2.5.0 | #116: the docstrings, the README and five pages say MC-SS is not a proper score (14 §2 2.3.2, the documentation row; 16 E8). The default threshold is unchanged; the README passes one from the training data |
+| CVG-12 | The embargo overlaps the purge band; ceiling artefacts | fix-recommended | fixed in 2.5.0 | #109: the embargo follows the purge band and its size is exact |
+| CVG-13 | `CombinatorialPurgedCV` yields splits and calls them "paths"; cites chapter 7.4, not 12.4 | fix-recommended | **no coverage** | Still so on `main`: `cv_financial.py:547` "The number of paths is C(n_splits, n_test_splits)", `:545` "Chapter 7.4". 16 §2 (E15) confirms the finding and places it nowhere |
+| CVG-14 | The changepoint regime features use future rows, with no warning | fix-recommended | **no coverage** | Still so on `main`: for a level shift at row 60, `create_regime_indicators` flags rows 61 to 64 from a detection on the whole series; on rows 0 to 63 alone the detection returns row 56. `changepoint.py` has no warning about future data |
+| CVG-15 | #58: `CrossFitCV` and `cross_fit_residualize` overclaim debiasing | fix-recommended | fixed in 2.4.1 | CHANGELOG 2.4.1 (#58) |
+| CVG-16 | #57: a separate contract for buffered cross-fitting | fix-recommended | scheduled | 14 §2 2.4.0 row; #57 (2.6.0) |
+| CVG-26 | `gate_temporal_boundary` PASSes a negative or zero `horizon` and a negative `extra_gap` | fix-recommended | **no coverage** | Still so on `main`: `horizon=-3` gives PASS ("Gap 0 >= required -3"); `horizon=5, extra_gap=-5` gives PASS for adjacent folds. The documented rule was corrected in 2.4.0 (DOC-11) |
+| CVG-27 | The signal gate with `n_shuffles=19` can never HALT, and its warning says it can | fix-recommended | fixed in 2.4.0 | CHANGELOG 2.4.0: the gate warns when it can never HALT and names the smallest `n_shuffles` that can (20 at α = 0.05) |
