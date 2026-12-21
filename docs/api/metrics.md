@@ -387,8 +387,26 @@ class BrierScoreResult:
 
 **Decomposition** (Murphy 1973):
 ```
-BS = Reliability - Resolution + Uncertainty
+BS ≈ Reliability - Resolution + Uncertainty
 ```
+
+The components are approximate. `brier_score` is computed from the forecasts as given;
+`reliability` and `resolution` are computed after the forecasts are grouped into ten equal-width
+probability bins. The three add up to the score only when all forecasts in a bin are equal:
+
+```python
+import numpy as np
+from temporalcv.metrics import compute_direction_brier
+
+r = compute_direction_brier(np.array([0.01, 0.09]), np.array([0, 1]))
+print(f"{r.brier_score:.4f}")                                    # 0.4141
+print(f"{r.reliability - r.resolution + r.uncertainty:.4f}")     # 0.4525
+```
+
+Both forecasts fall in the first bin. For forecasts spread over the unit interval the difference
+is small: −0.0002 for 500 calibrated forecasts in the
+[2026-12-08 audit](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/claims_codex/RESULTS.md)
+(X9).
 
 ---
 

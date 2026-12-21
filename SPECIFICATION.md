@@ -3,7 +3,7 @@
 **Version**: 2.4.1 | **Last Updated**: 2026-12-21
 **Status**: AUTHORITATIVE (changes require Amendment Process)
 
-This document freezes all parameters, thresholds, and mathematical definitions. Changes must follow the Amendment Process in AI_CONTEXT.md.
+This document freezes all parameters, thresholds, and mathematical definitions. Changes must follow the [Amendment Process](#amendment-process) below.
 
 ---
 
@@ -643,6 +643,20 @@ ci_upper = percentile(bootstrap_metrics, (1 - alpha/2) * 100)
 
 ---
 
+## Amendment Process
+
+A change to a default threshold, to the logic of a gate or to a statistical method requires:
+
+1. **Documented justification**: why the change is needed
+2. **Backward compatibility note**: the effect on existing users
+3. **CHANGELOG entry**: the version and a description
+4. **Test coverage**: tests that validate the new behavior
+5. **Tier tag update**: if a tag moves, for example from [T3] to [T2], the validation is documented
+
+Each change adds a row to the Amendment History below.
+
+---
+
 ## Amendment History
 
 | Date | Section | Change | Justification |
@@ -657,6 +671,7 @@ ci_upper = percentile(bootstrap_metrics, (1 - alpha/2) * 100)
 | 2026-12-21 | 4.1 | Split conformal cutoff is the ceil((n+1)(1-alpha))-th smallest score, unbounded when that rank exceeds n; reference is Lei et al. (2018) | The level ceil((n+1)(1-alpha))/n named no order statistic; the code took one rank more and never returned an unbounded interval (issue #76, 2026-12-08 audit) |
 | 2026-12-21 | 5.1 | `window_type` default is "expanding"; fold count and size rule; purge and embargo rule | The table named a default the code never had. Folds were dropped or shortened without an error, and the embargo lay inside the purge band (2026-12-08 audit, E15; #62) |
 | 2026-12-21 | 5.2 | Conformal row: a finite interval needs ceil((1-alpha)/alpha) calibration samples | Follows from 4.1: 10 samples at alpha = 0.05 give an unbounded interval |
+| 2026-12-21 | Header, Amendment Process | The amendment process is stated in this document | The header pointed at `AI_CONTEXT.md`, a file removed from the repository; its five requirements are restored here unchanged |
 
 ---
 

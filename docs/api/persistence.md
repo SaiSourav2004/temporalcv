@@ -11,8 +11,8 @@ graph TD
     A[Evaluate forecasts] --> B{Check ACF at lag 1}
 
     B -->|ACF < 0.5| C[Standard metrics OK]
-    B -->|0.5 ≤ ACF < 0.8| D[Consider MC-SS]
-    B -->|ACF ≥ 0.8| E[MUST use MC-SS]
+    B -->|0.5 ≤ ACF < 0.8| D[Consider MC-SS beside MAE]
+    B -->|ACF ≥ 0.8| E[Report MC-SS beside MAE or MASE]
 
     E --> F{Persistence beats model?}
     F -->|Yes| G[Model has no skill]
@@ -37,6 +37,10 @@ graph TD
 - **Ignoring `is_reliable` flag**
   - MC-SS needs n_up ≥ 10 and n_down ≥ 10
   - Small sample sizes produce unreliable estimates
+
+- **Reporting MC-SS alone, or selecting a model on it**
+  - MC-SS is not a proper score: an inflated forecast scores higher on it
+  - Report it beside MAE or MASE ([why](#mc-ss-is-not-a-proper-score))
 
 **See Also**: [High Persistence Tutorial](../tutorials/high_persistence.md), [Example 04](../tutorials/examples_index.md#04-high-persistence)
 
@@ -99,6 +103,7 @@ Compute move threshold from historical changes.
 def compute_move_threshold(
     actuals: np.ndarray,
     percentile: float = 70.0,
+    target_mode: Literal["change", "level"] = "change",
 ) -> float
 ```
 
@@ -108,10 +113,12 @@ def compute_move_threshold(
 |-----------|------|---------|-------------|
 | `actuals` | `np.ndarray` | required | Historical changes (from training) |
 | `percentile` | `float` | `70.0` | Percentile of \|actuals\| for threshold |
+| `target_mode` | `str` | `"change"` | What the data are. `"level"` raises: difference the levels first |
 
 **Returns**: Move threshold
 
-**Raises**: `ValueError` if `actuals` is not one-dimensional, is empty or contains NaN.
+**Raises**: `ValueError` if `actuals` is not one-dimensional, is empty or contains NaN, if
+`percentile` is outside (0, 100], or if `target_mode` is `"level"` or unknown.
 
 **CRITICAL**: Compute from training data only to prevent leakage.
 
@@ -162,6 +169,7 @@ def compute_move_conditional_metrics(
     actuals: np.ndarray,
     threshold: Optional[float] = None,
     threshold_percentile: float = 70.0,
+    target_mode: Literal["change", "level"] = "change",
 ) -> MoveConditionalResult
 ```
 
@@ -169,15 +177,17 @@ def compute_move_conditional_metrics(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `predictions` | `np.ndarray` | required | Model predictions |
-| `actuals` | `np.ndarray` | required | Actual values |
+| `predictions` | `np.ndarray` | required | Predicted changes |
+| `actuals` | `np.ndarray` | required | Actual changes |
 | `threshold` | `float` | `None` | Pre-computed threshold (recommended) |
 | `threshold_percentile` | `float` | `70.0` | Percentile if computing from data |
+| `target_mode` | `str` | `"change"` | What the data are. `"level"` raises: difference the levels first |
 
 **Returns**: `MoveConditionalResult`
 
-**Raises**: `ValueError` if an array is not one-dimensional, is empty or contains NaN, or if the
-two differ in length. (Until 2.4.1 an empty input returned a result whose fields were NaN.)
+**Raises**: `ValueError` if an array is not one-dimensional, is empty or contains NaN, if the
+two differ in length, or if `target_mode` is `"level"` or unknown. (Until 2.4.1 an empty input
+returned a result whose fields were NaN.)
 
 **MC-SS Formula**:
 ```
@@ -301,4 +311,51 @@ exceeds it
 | < 0 | Worse than persistence on moves |
 | 0 | Same as persistence (no skill) |
 | 0.1 - 0.2 | Modest skill on moves |
-| > 0.2 | Strong skill (verify no leakage!) |
+| > 0.2 | Strong skill on moves, or an inflated forecast: check the MAE, and verify no leakage |
+
+## MC-SS Is Not a Proper Score
+
+MC-SS scores only the rows where the actual moved, and those rows are chosen by the outcome.
+On them the actual is larger in size than a forecast could expect beforehand. A forecast that
+is scaled up beyond its best fit therefore gets a higher MC-SS, while its MAE over all rows gets
+worse. MC-SS can rank a worse forecast above a better one, so:
+
+- report MC-SS beside MAE or MASE, never in their place;
+- do not select, tune or stop a model on MC-SS.
+
+In this example the changes are `0.5 * signal + noise`, so the best forecast of a change is
+`0.5 * signal`. Scaling that forecast up makes the MAE worse and the MC-SS better:
+
+```python
+import numpy as np
+from temporalcv import compute_mae, compute_move_threshold
+from temporalcv.metrics import mc_skill_score
+
+rng = np.random.default_rng(0)
+signal = rng.standard_normal(20_000)
+changes = 0.5 * signal + rng.standard_normal(20_000)
+
+train, test = slice(0, 10_000), slice(10_000, None)
+threshold = compute_move_threshold(changes[train])  # from the training half
+
+print(f"persistence: MAE {np.mean(np.abs(changes[test])):.3f}")
+for scale in (1.0, 1.5, 2.0, 3.0):
+    forecast = scale * 0.5 * signal[test]
+    mae = compute_mae(forecast, changes[test])
+    mc_ss = mc_skill_score(changes[test], forecast, threshold=threshold)
+    print(f"scale {scale}: MAE {mae:.3f}, MC-SS {mc_ss:.3f}")
+```
+
+```text
+persistence: MAE 0.901
+scale 1.0: MAE 0.809, MC-SS 0.191
+scale 1.5: MAE 0.832, MC-SS 0.273
+scale 2.0: MAE 0.900, MC-SS 0.319
+scale 3.0: MAE 1.136, MC-SS 0.289
+```
+
+The doubled forecast is no better than predicting no change (MAE 0.900 against 0.901), and the
+tripled one is worse, yet both have a higher MC-SS than the best forecast. The
+[2026-12-08 audit](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/16_cross_audit_synthesis.md)
+(E8) found the same in seven simulated designs: MC-SS was largest for an inflated forecast in
+all of them, and the MAE smallest for the fitted one.

@@ -66,10 +66,11 @@ print(f"Moves: {np.unique(moves, return_counts=True)}")
 The key metric for high-persistence series:
 
 ```python
-# IMPORTANT: MC-SS operates on CHANGES, not levels!
-# Convert predictions and actuals to changes first
-pred_changes = np.diff(model.predict(X_test))
-actual_changes = np.diff(y_test)
+# IMPORTANT: MC-SS operates on CHANGES from the last known value, not on levels!
+# last_known[i] is the last actual observed when forecast i was made.
+# (The difference of two successive predictions is not a predicted change.)
+pred_changes = model.predict(X_test) - last_known
+actual_changes = y_test - last_known
 
 # Compute move-conditional metrics on changes
 mc_result = compute_move_conditional_metrics(
@@ -92,7 +93,12 @@ print(f"Reliable: {mc_result.is_reliable}")
 | < 0 | Worse than persistence on moves |
 | 0 | Same as persistence (no skill) |
 | 0.1-0.2 | Modest skill on moves |
-| > 0.2 | Strong skill (verify not leakage!) |
+| > 0.2 | Strong skill on moves, or an inflated forecast: check the MAE, and verify not leakage |
+
+MC-SS is not a proper score. It scores only the periods where the actual moved, so a forecast
+that is scaled up beyond its best fit gets a higher MC-SS while its MAE over all periods gets
+worse. Report MC-SS beside MAE or MASE, never in their place, and do not select or tune a model
+on it. [The API page shows a run](../api/persistence.md#mc-ss-is-not-a-proper-score).
 
 ---
 
@@ -286,6 +292,9 @@ print(f"Standard MAE: {standard_mae:.4f}")
 print(f"MC-SS: {mc.skill_score:.3f}")
 # Reader can see both perspectives
 ```
+
+MC-SS alone can rank a worse forecast first: it is not a proper score
+([why](../api/persistence.md#mc-ss-is-not-a-proper-score)).
 
 ### 3. Check Regime Reliability
 

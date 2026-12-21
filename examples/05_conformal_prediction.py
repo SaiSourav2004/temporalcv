@@ -247,7 +247,7 @@ def demonstrate_conformal_prediction():
     conformal_quality = evaluate_interval_quality(conformal_intervals, holdout_actuals)
 
     # Method 2: Bootstrap
-    bootstrap = BootstrapUncertainty(n_bootstrap=100, alpha=alpha, random_state=42)
+    bootstrap = BootstrapUncertainty(alpha=alpha, random_state=42)  # 10,000 draws by default
     bootstrap.fit(cal_preds, cal_actuals)
     bootstrap_intervals = bootstrap.predict_interval(holdout_preds)
     bootstrap_quality = evaluate_interval_quality(bootstrap_intervals, holdout_actuals)

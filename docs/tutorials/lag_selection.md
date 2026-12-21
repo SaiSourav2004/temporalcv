@@ -127,19 +127,14 @@ print("MAE by lag count:", results)
 
 ### Predictability Decay
 
-Predictability typically decays with horizon. Use `compare_horizons()` to find the optimal horizon:
+Predictability typically decays with horizon. Evaluate each horizon with its own splitter
+and its own errors, then look for the horizon where the model stops beating the baseline. The
+[multi-horizon tutorial](multi_horizon.md#evaluating-across-horizons) defines
+`evaluate_horizons`, which returns the model's and the baseline's MAE at each horizon:
 
 ```python
-from temporalcv import compare_horizons
-
 # Compare horizons 1 through 20
-horizon_results = compare_horizons(
-    model=my_model,
-    X=X,
-    y=y,
-    horizons=range(1, 21),
-    cv=WalkForwardCV(n_splits=5)
-)
+horizon_results = evaluate_horizons(y, horizons=range(1, 21))
 
 # Find where model stops beating baseline
 for h, result in horizon_results.items():
@@ -149,6 +144,9 @@ for h, result in horizon_results.items():
         print(f"  → Consider stopping at horizon {h-1}")
         break
 ```
+
+`compare_horizons()` is not this comparison: it tests one pair of error arrays at several
+bandwidths (see the same tutorial).
 
 ### The Horizon-Gap Rule
 

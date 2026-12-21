@@ -265,8 +265,13 @@ high_vol = df['volatility'] > df['volatility'].expanding().quantile(0.8).shift(1
 # WRONG - DM test for AR(1) vs AR(1)+X
 dm_result = dm_test(errors_ar1, errors_ar1_x)  # Biased!
 
-# CORRECT - Clark-West test for nested models
-cw_result = cw_test(errors_ar1, errors_ar1_x, nested=True)
+# CORRECT - Clark-West test for nested models: errors and predictions of both
+cw_result = cw_test(
+    errors_unrestricted=errors_ar1_x,
+    errors_restricted=errors_ar1,
+    predictions_unrestricted=pred_ar1_x,
+    predictions_restricted=pred_ar1,
+)
 ```
 
 **Why**: Under H0, the nesting constraint creates bias in the loss differential variance.

@@ -137,7 +137,7 @@ as the MAE itself; use it on a difference between two models, as below.
 For time series data, use block bootstrap to preserve temporal dependence:
 
 ```python
-from temporalcv.inference import block_bootstrap_ci
+from temporalcv.inference import moving_block_bootstrap
 import numpy as np
 
 # Time series data with autocorrelation
@@ -148,18 +148,23 @@ for t in range(1, n):
     errors[t] = 0.7 * errors[t-1] + np.random.randn()
 
 # Compute block bootstrap CI for the mean
-result = block_bootstrap_ci(
+result = moving_block_bootstrap(
     data=errors,
-    statistic_func=np.mean,
+    statistic_fn=np.mean,
     n_bootstrap=1000,
     block_length='auto',  # Uses n^(1/3) rule
-    confidence_level=0.95,
+    alpha=0.05,           # A 95% interval
+    random_state=0,
 )
 
-print(f"Point estimate: {result.statistic:.4f}")
+print(f"Point estimate: {result.estimate:.4f}")
 print(f"95% CI: [{result.ci_lower:.4f}, {result.ci_upper:.4f}]")
 print(f"Block length used: {result.block_length}")
 ```
+
+The function is `moving_block_bootstrap`; `block_bootstrap_ci` is the module that holds it.
+`bootstrap_ci_mean(data, ...)` and `bootstrap_ci_mae(errors, ...)` are the same call with the
+statistic fixed.
 
 ## Comparing Two Models with Bootstrap
 

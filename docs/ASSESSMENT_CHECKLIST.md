@@ -255,10 +255,14 @@ This checklist documents the completion of a comprehensive documentation quality
 **Scope**: All WalkForwardCV, CrossFitCV, NestedWalkForwardCV, PurgedWalkForward usage
 
 **Migration**:
+
+<!-- signature-scan: skip (the pre-1.0 call that the rename replaced; it no longer runs) -->
 ```python
 # OLD (v0.x)
 cv = WalkForwardCV(n_splits=5, gap=2, test_size=10)
+```
 
+```python
 # NEW (v1.0.0-rc1)
 cv = WalkForwardCV(
     n_splits=5,

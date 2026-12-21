@@ -267,6 +267,14 @@ Where:
 | = 0 | Model equals persistence on moves |
 | < 0 | Model worse than persistence on moves |
 
+MC-SS is not a proper score. The periods it scores are chosen by the outcome (|actual| > τ), and
+on them the actual is larger in size than a forecast could expect beforehand. A forecast scaled
+up beyond its best fit therefore has a higher MC-SS and a worse MAE over all periods. In the
+[2026-12-08 audit](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/16_cross_audit_synthesis.md)
+(E8), MC-SS was largest for an inflated forecast in all seven simulated designs, and the MAE
+smallest for the fitted one. Report MC-SS beside MAE or MASE, never in their place
+([a run](../api/persistence.md#mc-ss-is-not-a-proper-score)).
+
 ### 5.5 Threshold Selection [T2]
 
 The 70th percentile was chosen empirically:

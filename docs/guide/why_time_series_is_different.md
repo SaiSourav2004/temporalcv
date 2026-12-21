@@ -74,7 +74,7 @@ from temporalcv import WalkForwardCV
 # Time-aware cross-validation
 cv = WalkForwardCV(
     n_splits=4,
-    min_train_periods=10,  # Minimum training history
+    window_size=10,        # Minimum training history of the first fold
     horizon=1,             # Prediction horizon (h-step ahead)
     extra_gap=0,
 )
