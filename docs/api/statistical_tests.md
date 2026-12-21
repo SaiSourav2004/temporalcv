@@ -74,7 +74,7 @@ class DMTestResult:
     variance_method: str   # Variance method ("hac" or "self_normalized")
 ```
 
-**Note**: For `variance_method="hac"`, the statistic is asymptotically N(0,1). For `variance_method="self_normalized"`, the statistic has a non-standard distribution with critical values from simulation.
+**Note**: For `variance_method="hac"`, the statistic is asymptotically N(0,1). For `variance_method="self_normalized"`, the statistic is `sqrt(n) * mean(d) / sqrt(V)` and has a non-standard limit: its two-sided critical values are 5.321, 6.738 and 9.988 at 10%, 5% and 1% (Lobato 2001). The p-value is interpolated between tabulated values and is never reported below 0.01.
 
 **Properties**:
 
@@ -242,7 +242,7 @@ def dm_test(
 | Method | Pros | Cons | When to Use |
 |--------|------|------|-------------|
 | `"hac"` | Higher power | Requires bandwidth selection, can be negative | Default, well-tuned bandwidth |
-| `"self_normalized"` | No bandwidth, always positive, robust | Slightly lower power | Uncertain bandwidth, small samples |
+| `"self_normalized"` | No bandwidth, always positive, less size distortion under strong autocorrelation | Lower power; p-value approximate, with a floor of 0.01 | Uncertain bandwidth, autocorrelated loss differentials |
 
 **Example**:
 
@@ -297,6 +297,10 @@ def pt_test(
 | `move_threshold` | `float` | `None` | Threshold for 3-class mode |
 
 **Returns**: `PTTestResult`
+
+**Statistic** (2 classes): `(p_hat - p_star) / sqrt(V(p_hat) - V(p_star))`, as in Pesaran and
+Timmermann (1992). If the predicted or the actual direction never changes, the variance is
+zero: the function warns and returns a p-value of 1.
 
 **Raises**: `ValueError` if fewer than 20 samples
 
@@ -370,9 +374,14 @@ def gw_test(
 | DM Result | GW Result | Interpretation |
 |-----------|-----------|----------------|
 | Not sig | Not sig | No difference in predictive ability |
-| Sig | Sig | Model unconditionally and conditionally better |
-| Sig | Not sig | Better on average, but not predictably |
+| Sig | Sig | The models differ on average, and possibly conditionally |
+| Sig | Not sig | Weak evidence: GW spends power on the lag instruments |
 | Not sig | **Sig** | **Equal average, but performance is predictable!** |
+
+The constant is one of the instruments, so a difference in average loss alone also rejects.
+The statistic is a Wald test and has no direction: `"less"` and `"greater"` halve the p-value
+when the mean loss differential has the stated sign, as a heuristic. The test is valid for
+one-step forecasts only.
 
 **Example**:
 
@@ -422,7 +431,7 @@ def cw_test(
     predictions_unrestricted: np.ndarray,
     predictions_restricted: np.ndarray,
     h: int = 1,
-    loss: Literal["squared", "absolute"] = "squared",
+    loss: Literal["squared"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
     harvey_correction: bool = True,
     variance_method: Literal["hac", "self_normalized"] = "hac",
@@ -438,7 +447,7 @@ def cw_test(
 | `predictions_unrestricted` | `np.ndarray` | required | Forecasts from unrestricted model |
 | `predictions_restricted` | `np.ndarray` | required | Forecasts from restricted model |
 | `h` | `int` | `1` | Forecast horizon |
-| `loss` | `str` | `"squared"` | Loss function |
+| `loss` | `str` | `"squared"` | Loss function. Only `"squared"` is supported: the Clark–West adjustment is derived for squared error, and `"absolute"` raises `ValueError` |
 | `alternative` | `str` | `"two-sided"` | Alternative hypothesis |
 | `harvey_correction` | `bool` | `True` | Small-sample adjustment |
 | `variance_method` | `str` | `"hac"` | Variance estimation method |
@@ -526,19 +535,22 @@ def compute_self_normalized_variance(d: np.ndarray) -> float
 |-----------|------|---------|-------------|
 | `d` | `np.ndarray` | required | Series (typically loss differential) |
 
-**Returns**: Self-normalized variance estimate (always >= 0)
+**Returns**: The self-normalizer `V` (always >= 0)
 
 **Notes**:
 - Uses partial sums: `S_k = cumsum(d - mean(d))`
 - Formula: `V_n = (1/n²) * sum(S_k²)`
-- Cannot produce negative variance (unlike HAC)
+- `V_n` is of the order of the long-run variance, not of the variance of the mean. The test
+  statistic is `sqrt(n) * mean(d) / sqrt(V_n)`, compared with the critical values 5.321, 6.738
+  and 9.988 (two-sided, at 10%, 5% and 1%)
+- Cannot be negative (unlike HAC)
 - No bandwidth selection required
 
-**Advantages over HAC**:
+**Compared with HAC**:
 - ✓ No bandwidth selection required
-- ✓ Cannot produce negative variance
-- ✓ Better size control in small samples
-- ✗ Slightly lower power than well-tuned HAC
+- ✓ Cannot be negative
+- ✓ Less size distortion under strong autocorrelation
+- ✗ Lower power than a well-chosen HAC bandwidth
 
 ---
 

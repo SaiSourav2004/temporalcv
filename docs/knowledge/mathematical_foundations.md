@@ -141,10 +141,11 @@ V(p*) = [(2p_y - 1)² × p_x(1-p_x) + (2p_x - 1)² × p_y(1-p_y)
 ### 3.4 Test Statistic
 
 ```
-PT = (p̂ - p*) / √(V(p̂) + V(p*))
+PT = (p̂ - p*) / √(V(p̂) - V(p*))
 ```
 
-Under H₀, PT → N(0,1) asymptotically. One-sided test: reject if PT > z_α.
+V(p*) is subtracted, because p* is estimated from the same sample (Pesaran and Timmermann
+1992). Under H₀, PT → N(0,1) asymptotically. One-sided test: reject if PT > z_α.
 
 ### 3.5 Three-Class Extension [T3]
 

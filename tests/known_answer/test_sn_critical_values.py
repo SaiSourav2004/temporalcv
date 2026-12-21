@@ -1,452 +1,368 @@
 """
-Known-answer tests for self-normalized test critical values.
+Known-answer tests for the self-normalized Diebold-Mariano and Clark-West tests.
 
-This module validates the self-normalized variance critical values against:
+The self-normalized statistic is
 
-[T1] Shao, X. (2010). A self-normalized approach to confidence interval
-     construction in time series. Journal of the Royal Statistical Society
-     Series B, 72(3), 343-366.
+    t = sqrt(n) * mean(d) / sqrt(V),   V = n^-2 * sum_k S_k^2,   S_k = sum_{t<=k} (d_t - mean(d)),
 
-[T1] Lobato, I.N. (2001). Testing that a dependent process is uncorrelated.
-     Journal of the American Statistical Association, 96(453), 169-176.
-
-Key validations:
-1. Critical values for non-standard limiting distribution
-2. The distribution is: W(1)² / ∫₀¹ W(r)² dr where W is Brownian motion
-3. This is NOT normal or chi-squared - it has non-standard critical values
+and its limit under the null is W(1) / sqrt(int_0^1 B(r)^2 dr), with W a Brownian
+motion and B its bridge (Lobato 2001; Shao 2010).
 
 References
 ----------
-- Shao (2010), Table 1 and Theorem 2.1
-- Lobato (2001), Table 1
+- Lobato, I.N. (2001). Testing that a dependent process is uncorrelated. JASA, 96(455),
+  1066-1076. Table 1 gives 28.31, 45.40 and 99.76 as the 90%, 95% and 99% points of the
+  squared statistic.
+- Shao, X. (2010). A self-normalized approach to confidence interval construction in
+  time series. JRSSB, 72(3), 343-366.
+- One-sided values: docs/audits/2026-12-08/evidence/resolve/r3_sn_critical_values.py
+  (400,000 paths of 2,000 steps).
+
+Every test calls the library. Until 2.4.1 the statistic lacked the factor sqrt(n) and the
+table held 1.82 / 2.22 / 3.24, so the test rejected 0% of the time under the null.
 """
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
+import pytest
+from numpy.testing import assert_allclose
 
 from temporalcv.statistical_tests import (
+    _SN_CRITICAL_VALUES,
+    _sn_pvalue,
     compute_self_normalized_variance,
+    cw_test,
     dm_test,
 )
 
-# =============================================================================
-# Published Critical Values
-# =============================================================================
-
-# Critical values from Shao (2010) Table 1 and Lobato (2001) Table 1
-# These are for the self-normalized test statistic which follows
-# a non-standard distribution: V = W(1)² / ∫₀¹ W(r)² dr
-#
-# The distribution is symmetric around 0, so two-sided critical values
-# are for |V|, while one-sided are for V (in one tail).
-
-SHAO_LOBATO_CRITICAL_VALUES = {
-    # (alternative, alpha): critical_value
-    # From simulation studies with 100,000+ replications
-    ("two-sided", 0.01): 3.24,  # Reject if |V| > 3.24
-    ("two-sided", 0.05): 2.22,  # Reject if |V| > 2.22
-    ("two-sided", 0.10): 1.82,  # Reject if |V| > 1.82
-    ("one-sided", 0.01): 2.70,  # Reject if V > 2.70 (or V < -2.70)
-    ("one-sided", 0.05): 1.95,  # Reject if V > 1.95
-    ("one-sided", 0.10): 1.60,  # Reject if V > 1.60
-}
+LOBATO_SQUARED = {0.10: 28.31, 0.05: 45.40, 0.01: 99.76}
+ONE_SIDED_SIMULATED = {0.10: 3.876, 0.05: 5.331, 0.01: 8.572}
 
 
-class TestCriticalValuesMatchPaper:
-    """
-    Verify that temporalcv's critical values match published tables.
-    """
-
-    def test_two_sided_alpha_01(self) -> None:
-        """Two-sided α=0.01 critical value should be 3.24."""
-        # This is the 99.5th percentile of |V| distribution
-        expected = 3.24
-        # The critical value is hardcoded in statistical_tests.py
-        # We verify by checking the DM test behavior
-        assert SHAO_LOBATO_CRITICAL_VALUES[("two-sided", 0.01)] == expected
-
-    def test_two_sided_alpha_05(self) -> None:
-        """Two-sided α=0.05 critical value should be 2.22."""
-        expected = 2.22
-        assert SHAO_LOBATO_CRITICAL_VALUES[("two-sided", 0.05)] == expected
-
-    def test_two_sided_alpha_10(self) -> None:
-        """Two-sided α=0.10 critical value should be 1.82."""
-        expected = 1.82
-        assert SHAO_LOBATO_CRITICAL_VALUES[("two-sided", 0.10)] == expected
-
-    def test_one_sided_alpha_01(self) -> None:
-        """One-sided α=0.01 critical value should be 2.70."""
-        expected = 2.70
-        assert SHAO_LOBATO_CRITICAL_VALUES[("one-sided", 0.01)] == expected
-
-    def test_one_sided_alpha_05(self) -> None:
-        """One-sided α=0.05 critical value should be 1.95."""
-        expected = 1.95
-        assert SHAO_LOBATO_CRITICAL_VALUES[("one-sided", 0.05)] == expected
-
-    def test_one_sided_alpha_10(self) -> None:
-        """One-sided α=0.10 critical value should be 1.60."""
-        expected = 1.60
-        assert SHAO_LOBATO_CRITICAL_VALUES[("one-sided", 0.10)] == expected
+def _simulate_limit(paths: int, steps: int, seed: int) -> np.ndarray:
+    """Draws of sqrt(n) * mean / sqrt(V) for Gaussian white noise of length ``steps``."""
+    rng = np.random.default_rng(seed)
+    out = np.empty(paths)
+    chunk = 5000
+    for start in range(0, paths, chunk):
+        z = rng.standard_normal((chunk, steps))
+        mean = z.mean(axis=1, keepdims=True)
+        partial = np.cumsum(z - mean, axis=1)
+        v = (partial**2).sum(axis=1) / steps**2
+        out[start : start + chunk] = math.sqrt(steps) * mean[:, 0] / np.sqrt(v)
+    return out
 
 
-# =============================================================================
-# Critical Value Properties
-# =============================================================================
+class TestCriticalValueTable:
+    """The table the library ships."""
 
+    @pytest.mark.parametrize("alpha", [0.10, 0.05, 0.01])
+    def test_two_sided_values_are_lobato(self, alpha: float) -> None:
+        """Two-sided values are the square roots of Lobato's Table 1: 5.321, 6.738, 9.988."""
+        expected = math.sqrt(LOBATO_SQUARED[alpha])
 
-class TestCriticalValueProperties:
-    """
-    Test mathematical properties of critical values.
-    """
+        assert_allclose(_SN_CRITICAL_VALUES[("two-sided", alpha)], expected, atol=5e-4)
 
-    def test_two_sided_larger_than_one_sided(self) -> None:
-        """
-        Two-sided critical values should be larger than one-sided.
+    @pytest.mark.parametrize("alpha", [0.10, 0.05, 0.01])
+    def test_one_sided_values_are_the_recorded_simulation(self, alpha: float) -> None:
+        assert _SN_CRITICAL_VALUES[("one-sided", alpha)] == ONE_SIDED_SIMULATED[alpha]
 
-        For same α, rejecting in both tails requires more extreme values.
-        """
-        for alpha in [0.01, 0.05, 0.10]:
-            cv_two = SHAO_LOBATO_CRITICAL_VALUES[("two-sided", alpha)]
-            cv_one = SHAO_LOBATO_CRITICAL_VALUES[("one-sided", alpha)]
-            assert cv_two > cv_one, (
-                f"Two-sided CV ({cv_two}) should be > one-sided CV ({cv_one}) for α={alpha}"
+    def test_one_sided_five_percent_is_two_sided_ten_percent(self) -> None:
+        """The limit is symmetric: the two differ only by simulation error (0.03)."""
+        one_sided = _SN_CRITICAL_VALUES[("one-sided", 0.05)]
+        two_sided = _SN_CRITICAL_VALUES[("two-sided", 0.10)]
+
+        assert abs(one_sided - two_sided) < 0.03
+
+    def test_table_matches_an_independent_simulation(self) -> None:
+        """40,000 paths of 500 steps reproduce every tabulated value within 4%."""
+        draws = _simulate_limit(paths=40_000, steps=500, seed=20261221)
+
+        for alpha in (0.10, 0.05, 0.01):
+            assert_allclose(
+                np.quantile(np.abs(draws), 1 - alpha),
+                _SN_CRITICAL_VALUES[("two-sided", alpha)],
+                rtol=0.04,
+            )
+            assert_allclose(
+                np.quantile(draws, 1 - alpha),
+                _SN_CRITICAL_VALUES[("one-sided", alpha)],
+                rtol=0.04,
             )
 
-    def test_critical_values_decrease_with_alpha(self) -> None:
-        """
-        Smaller α (more stringent) requires larger critical values.
-        """
-        for test_type in ["two-sided", "one-sided"]:
-            cv_01 = SHAO_LOBATO_CRITICAL_VALUES[(test_type, 0.01)]
-            cv_05 = SHAO_LOBATO_CRITICAL_VALUES[(test_type, 0.05)]
-            cv_10 = SHAO_LOBATO_CRITICAL_VALUES[(test_type, 0.10)]
-
-            assert cv_01 > cv_05 > cv_10, f"Critical values should decrease with α for {test_type}"
-
-    def test_all_critical_values_positive(self) -> None:
-        """
-        All critical values should be positive (testing |V| or one tail).
-        """
-        for key, value in SHAO_LOBATO_CRITICAL_VALUES.items():
-            assert value > 0, f"Critical value for {key} should be positive"
-
-    def test_critical_values_reasonable_range(self) -> None:
-        """
-        Critical values should be in reasonable range [1, 5].
-
-        Much smaller would have too many false positives.
-        Much larger would never reject (too conservative).
-        """
-        for key, value in SHAO_LOBATO_CRITICAL_VALUES.items():
-            assert 1.0 <= value <= 5.0, (
-                f"Critical value {value} for {key} outside reasonable range [1, 5]"
-            )
+    def test_values_are_far_above_the_normal_ones(self) -> None:
+        """The denominator is random, so the tails are much heavier than the normal's 1.96."""
+        assert _SN_CRITICAL_VALUES[("two-sided", 0.05)] > 3 * 1.96
 
 
-# =============================================================================
-# Comparison with Normal Distribution
-# =============================================================================
+class TestStatistic:
+    """The statistic carries the factor sqrt(n)."""
 
+    def test_dm_statistic_formula(self) -> None:
+        rng = np.random.default_rng(1)
+        e1, e2 = rng.normal(0, 1.2, 150), rng.normal(0, 1.0, 150)
+        d = e1**2 - e2**2
 
-class TestComparisonWithNormal:
-    """
-    Compare self-normalized critical values with normal distribution.
+        result = dm_test(e1, e2, variance_method="self_normalized")
 
-    The self-normalized distribution has heavier tails than normal,
-    so critical values should be larger.
-    """
-
-    def test_larger_than_normal_two_sided(self) -> None:
-        """
-        Self-normalized two-sided CVs should be larger than normal.
-
-        Normal critical values:
-        - α=0.01: z=2.576
-        - α=0.05: z=1.96
-        - α=0.10: z=1.645
-        """
-        from scipy import stats
-
-        for alpha in [0.01, 0.05, 0.10]:
-            sn_cv = SHAO_LOBATO_CRITICAL_VALUES[("two-sided", alpha)]
-            normal_cv = stats.norm.ppf(1 - alpha / 2)
-
-            # Self-normalized should be larger (heavier tails)
-            assert sn_cv > normal_cv, (
-                f"Self-normalized CV ({sn_cv:.2f}) should be > "
-                f"normal CV ({normal_cv:.2f}) for α={alpha}"
-            )
-
-    def test_larger_than_normal_one_sided(self) -> None:
-        """
-        Self-normalized one-sided CVs should be larger than normal.
-
-        Normal critical values:
-        - α=0.01: z=2.326
-        - α=0.05: z=1.645
-        - α=0.10: z=1.282
-        """
-        from scipy import stats
-
-        for alpha in [0.01, 0.05, 0.10]:
-            sn_cv = SHAO_LOBATO_CRITICAL_VALUES[("one-sided", alpha)]
-            normal_cv = stats.norm.ppf(1 - alpha)
-
-            # Self-normalized should be larger
-            assert sn_cv > normal_cv, (
-                f"Self-normalized CV ({sn_cv:.2f}) should be > "
-                f"normal CV ({normal_cv:.2f}) for one-sided α={alpha}"
-            )
-
-    def test_ratio_to_normal_consistent(self) -> None:
-        """
-        The ratio of SN to normal CVs should be roughly consistent.
-
-        This tests that the distribution shape is plausible.
-        """
-        from scipy import stats
-
-        ratios = []
-        for alpha in [0.01, 0.05, 0.10]:
-            sn_cv = SHAO_LOBATO_CRITICAL_VALUES[("two-sided", alpha)]
-            normal_cv = stats.norm.ppf(1 - alpha / 2)
-            ratios.append(sn_cv / normal_cv)
-
-        # Ratios should be reasonably consistent (within 30% of each other)
-        assert max(ratios) / min(ratios) < 1.30, f"Ratio variation too large: {ratios}"
-
-
-# =============================================================================
-# Integration with DM Test (Self-Normalized Mode)
-# =============================================================================
-
-
-class TestDMTestSelfNormalizedIntegration:
-    """
-    Test that DM test correctly uses self-normalized critical values.
-    """
-
-    def test_self_normalized_mode_uses_correct_distribution(self) -> None:
-        """
-        DM test with variance_method="self_normalized" should use SN distribution.
-        """
-        rng = np.random.default_rng(42)
-        n = 100
-
-        # Equal forecasts (null is true)
-        errors_1 = rng.normal(0, 1.0, n)
-        errors_2 = rng.normal(0, 1.0, n)
-
-        result = dm_test(
-            errors_1,
-            errors_2,
-            h=1,
-            variance_method="self_normalized",
-            alternative="two-sided",
-        )
-
-        # Should not use Harvey adjustment (not applicable to SN)
+        expected = math.sqrt(150) * d.mean() / math.sqrt(compute_self_normalized_variance(d))
+        assert_allclose(result.statistic, expected, rtol=1e-12)
         assert result.harvey_adjusted is False
         assert result.variance_method == "self_normalized"
 
-    def test_borderline_significance_two_sided(self) -> None:
-        """
-        Test p-value behavior at critical value boundaries.
+    def test_cw_statistic_formula(self) -> None:
+        rng = np.random.default_rng(2)
+        n = 120
+        y, x = rng.standard_normal(n), rng.standard_normal(n)
+        pred_u, pred_r = 0.2 * x, np.zeros(n)
+        d = (y - pred_u) ** 2 - (y - pred_r) ** 2 - (pred_r - pred_u) ** 2
 
-        A statistic of exactly 2.22 should give p ≈ 0.05 for two-sided test.
-        """
-        # We can't directly set the statistic, but we can verify
-        # the p-value interpolation logic is reasonable
+        result = cw_test(y - pred_u, y - pred_r, pred_u, pred_r, variance_method="self_normalized")
 
-        # For |stat| > 3.24: p < 0.01
-        # For |stat| in [2.22, 3.24]: p in (0.01, 0.05)
-        # For |stat| in [1.82, 2.22]: p in (0.05, 0.10)
-        # For |stat| < 1.82: p > 0.10
+        expected = math.sqrt(n) * d.mean() / math.sqrt(compute_self_normalized_variance(d))
+        assert_allclose(result.statistic, expected, rtol=1e-12)
 
-        # Create data that gives specific statistic range (approximately)
-        rng = np.random.default_rng(123)
-        n = 200
+    def test_cw_has_no_harvey_adjustment(self) -> None:
+        """The Harvey factor corrects a HAC variance; it is not applied here, at any horizon."""
+        rng = np.random.default_rng(3)
+        n = 120
+        y, x = rng.standard_normal(n), rng.standard_normal(n)
+        pred_u, pred_r = 0.2 * x, np.zeros(n)
+        d = (y - pred_u) ** 2 - (y - pred_r) ** 2 - (pred_r - pred_u) ** 2
 
-        # Try to get a statistic around 2.2 by controlling the difference
-        errors_1 = rng.normal(0, 1.0, n)
-        errors_2 = rng.normal(0.3, 1.0, n)  # Slightly worse
-
-        result = dm_test(
-            errors_1,
-            errors_2,
-            h=1,
-            variance_method="self_normalized",
-            alternative="two-sided",
+        result = cw_test(
+            y - pred_u, y - pred_r, pred_u, pred_r, h=3, variance_method="self_normalized"
         )
 
-        # Just verify we get a reasonable p-value
-        assert 0 < result.pvalue <= 1, "P-value should be in (0, 1]"
+        expected = math.sqrt(n) * d.mean() / math.sqrt(compute_self_normalized_variance(d))
+        assert_allclose(result.statistic, expected, rtol=1e-12)
+        assert result.harvey_adjusted is False
 
-    def test_highly_significant_result(self) -> None:
-        """
-        Very different forecasts should give p < 0.05.
+    @pytest.mark.parametrize("scale", [1e-3, 1e3])
+    def test_statistic_has_no_units(self, scale: float) -> None:
+        rng = np.random.default_rng(4)
+        e1, e2 = rng.normal(0, 1.2, 100), rng.normal(0, 1.0, 100)
 
-        Note: Self-normalized tests are more conservative than HAC,
-        so we use a less stringent threshold.
+        base = dm_test(e1, e2, variance_method="self_normalized")
+        scaled = dm_test(scale * e1, scale * e2, variance_method="self_normalized")
+
+        assert_allclose(scaled.statistic, base.statistic, rtol=1e-9)
+        assert scaled.pvalue == pytest.approx(base.pvalue, rel=1e-9)
+
+    def test_statistic_grows_with_n_under_the_alternative(self) -> None:
         """
+        The median |statistic| grows like sqrt(n) when the models differ.
+
+        Without the factor sqrt(n) it stayed constant, so the test had no power.
+        """
+        rng = np.random.default_rng(5)
+
+        def median_abs(n: int) -> float:
+            return float(
+                np.median(
+                    [
+                        abs(
+                            dm_test(
+                                1.5 * rng.standard_normal(n),
+                                rng.standard_normal(n),
+                                variance_method="self_normalized",
+                            ).statistic
+                        )
+                        for _ in range(300)
+                    ]
+                )
+            )
+
+        ratio = median_abs(1600) / median_abs(100)
+        assert 3.0 < ratio < 5.0, f"expected about 4 (sqrt of 16), got {ratio:.2f}"
+
+
+class TestPValue:
+    """The interpolated p-value is exact at the tabulated levels."""
+
+    @pytest.mark.parametrize("alpha", [0.10, 0.05, 0.01])
+    def test_exact_at_two_sided_critical_values(self, alpha: float) -> None:
+        cv = _SN_CRITICAL_VALUES[("two-sided", alpha)]
+
+        assert _sn_pvalue(cv, "two-sided") == pytest.approx(alpha, abs=1e-12)
+        assert _sn_pvalue(-cv, "two-sided") == pytest.approx(alpha, abs=1e-12)
+
+    @pytest.mark.parametrize("alpha", [0.10, 0.05, 0.01])
+    def test_exact_at_one_sided_critical_values(self, alpha: float) -> None:
+        cv = _SN_CRITICAL_VALUES[("one-sided", alpha)]
+
+        assert _sn_pvalue(cv, "greater") == pytest.approx(alpha, abs=1e-12)
+        assert _sn_pvalue(-cv, "less") == pytest.approx(alpha, abs=1e-12)
+
+    def test_zero_statistic(self) -> None:
+        assert _sn_pvalue(0.0, "two-sided") == 1.0
+        assert _sn_pvalue(0.0, "greater") == 0.5
+        assert _sn_pvalue(0.0, "less") == 0.5
+
+    def test_opposite_sign_is_the_complement(self) -> None:
+        """A one-sided p-value for a statistic of the wrong sign is 1 minus the tail."""
+        cv = _SN_CRITICAL_VALUES[("one-sided", 0.10)]
+
+        assert _sn_pvalue(-cv, "greater") == pytest.approx(0.90, abs=1e-12)
+        assert _sn_pvalue(cv, "less") == pytest.approx(0.90, abs=1e-12)
+
+    @pytest.mark.parametrize("alternative", ["two-sided", "greater"])
+    def test_monotone_in_the_statistic(self, alternative: str) -> None:
+        grid = np.linspace(-12.0, 12.0, 481)
+        pvalues = np.array([_sn_pvalue(float(s), alternative) for s in grid])
+
+        if alternative == "two-sided":
+            assert np.all(np.diff(pvalues[grid >= 0]) <= 1e-15)
+        else:
+            assert np.all(np.diff(pvalues) <= 1e-15)
+        assert pvalues.min() >= 0.01
+        assert pvalues.max() <= 1.0
+
+    def test_never_reported_below_one_percent(self) -> None:
+        """Beyond the 1% value the table ends, so the p-value stays at 0.01."""
+        assert _sn_pvalue(50.0, "two-sided") == 0.01
+        assert _sn_pvalue(50.0, "greater") == 0.01
+
+
+def _dm_rejections(
+    n: int, sd_1: float, reps: int, seed: int, alternative: str = "two-sided"
+) -> float:
+    rng = np.random.default_rng(seed)
+    hits = 0
+    for _ in range(reps):
+        result = dm_test(
+            sd_1 * rng.standard_normal(n),
+            rng.standard_normal(n),
+            variance_method="self_normalized",
+            alternative=alternative,  # type: ignore[arg-type]
+        )
+        hits += result.pvalue <= 0.05
+    return hits / reps
+
+
+def _ar1(rng: np.random.Generator, n: int, phi: float) -> np.ndarray:
+    e = rng.standard_normal(n + 50)
+    x = np.empty(n + 50)
+    x[0] = e[0]
+    for t in range(1, n + 50):
+        x[t] = phi * x[t - 1] + e[t]
+    return x[50:]
+
+
+class TestSizeAndPower:
+    """
+    Rejection rates at the 5% level (design of the audit of 2026-12-08, STAT-01).
+
+    With 2,000 replications the standard error at 0.05 is 0.0049, so the bands below are
+    about three standard errors wide. Until 2.4.1 every size here was 0.000.
+    """
+
+    @pytest.mark.parametrize("n", [100, 400])
+    def test_two_sided_size(self, n: int) -> None:
+        rate = _dm_rejections(n, sd_1=1.0, reps=2000, seed=20261221 + n)
+
+        assert 0.035 <= rate <= 0.065, f"size {rate:.4f} at n={n}"
+
+    def test_one_sided_size(self) -> None:
+        rate = _dm_rejections(100, sd_1=1.0, reps=2000, seed=7, alternative="greater")
+
+        assert 0.035 <= rate <= 0.065, f"one-sided size {rate:.4f}"
+
+    def test_size_with_autocorrelated_errors(self) -> None:
+        """AR(1) errors with coefficient 0.5: no bandwidth is needed for a size near 5%."""
+        rng = np.random.default_rng(11)
+        reps = 2000
+        hits = sum(
+            dm_test(
+                _ar1(rng, 200, 0.5), _ar1(rng, 200, 0.5), variance_method="self_normalized"
+            ).pvalue
+            <= 0.05
+            for _ in range(reps)
+        )
+
+        assert 0.030 <= hits / reps <= 0.070, f"size {hits / reps:.4f}"
+
+    def test_power_grows_with_n(self) -> None:
+        """Standard deviations 1.3 against 1: power was 0.005 at n=100 and 0.001 at n=400."""
+        power_100 = _dm_rejections(100, sd_1=1.3, reps=600, seed=21)
+        power_400 = _dm_rejections(400, sd_1=1.3, reps=600, seed=22)
+
+        assert power_100 > 0.40
+        assert power_400 > 0.85
+        assert power_400 > power_100
+
+    def test_cw_size_for_nested_models(self) -> None:
+        """The restricted model is true and the larger one adds a noise coefficient."""
+        rng = np.random.default_rng(31)
+        n, reps, hits = 200, 2000, 0
+        for _ in range(reps):
+            y, x = rng.standard_normal(n), rng.standard_normal(n)
+            pred_u, pred_r = 0.15 * x, np.zeros(n)
+            result = cw_test(
+                y - pred_u, y - pred_r, pred_u, pred_r, variance_method="self_normalized"
+            )
+            hits += result.pvalue <= 0.05
+
+        assert 0.030 <= hits / reps <= 0.070, f"size {hits / reps:.4f}"
+
+
+class TestSelfNormalizer:
+    """``compute_self_normalized_variance`` returns V = n^-2 * sum_k S_k^2."""
+
+    def test_formula(self) -> None:
+        d = np.array([1.0, 3.0, 2.0, 6.0])
+        # mean 3; deviations -2, 0, -1, 3; partial sums -2, -2, -3, 0; squares sum to 17.
+        assert compute_self_normalized_variance(d) == pytest.approx(17 / 16)
+
+    def test_mean_is_one_sixth_of_the_variance(self) -> None:
+        """E[int_0^1 B(r)^2 dr] = 1/6, so V averages sigma^2 / 6 for white noise."""
         rng = np.random.default_rng(42)
-        n = 200
+        values = [
+            compute_self_normalized_variance(2.0 * rng.standard_normal(500)) for _ in range(2000)
+        ]
 
-        errors_1 = rng.normal(0, 0.5, n)  # Good forecaster
-        errors_2 = rng.normal(0, 2.0, n)  # Poor forecaster
+        assert_allclose(np.mean(values), 4.0 / 6.0, rtol=0.05)
 
-        result = dm_test(
-            errors_1,
-            errors_2,
-            h=1,
-            variance_method="self_normalized",
-            alternative="two-sided",
+    def test_does_not_shrink_with_n(self) -> None:
+        """V estimates a multiple of the long-run variance, not the variance of the mean."""
+        rng = np.random.default_rng(43)
+        small = np.mean(
+            [compute_self_normalized_variance(rng.standard_normal(100)) for _ in range(1000)]
+        )
+        large = np.mean(
+            [compute_self_normalized_variance(rng.standard_normal(1600)) for _ in range(1000)]
         )
 
-        assert result.pvalue < 0.05, (
-            f"Very different forecasts should be significant, got p={result.pvalue}"
-        )
-
-
-# =============================================================================
-# Self-Normalized Variance Computation
-# =============================================================================
-
-
-class TestSelfNormalizedVariance:
-    """
-    Test the self-normalized variance computation.
-
-    The variance is computed using partial sums, which is bandwidth-free
-    and always produces positive estimates.
-    """
+        assert_allclose(large, small, rtol=0.15)
 
     def test_always_positive(self) -> None:
-        """
-        Self-normalized variance should always be positive.
-
-        Unlike HAC, SN variance cannot be negative.
-        """
         rng = np.random.default_rng(42)
-
         for _ in range(20):
-            d = rng.standard_normal(100)
-            var_sn = compute_self_normalized_variance(d)
-            assert var_sn > 0, "Self-normalized variance must be positive"
+            assert compute_self_normalized_variance(rng.standard_normal(100)) > 0
 
-    def test_constant_series_zero_variance(self) -> None:
-        """
-        Constant series should have zero (or near-zero) variance.
-        """
-        d = np.ones(100) * 5.0
-        var_sn = compute_self_normalized_variance(d)
+    def test_constant_series_gives_zero(self) -> None:
+        assert compute_self_normalized_variance(np.full(100, 5.0)) < 1e-10
 
-        # Should be effectively zero
-        assert var_sn < 1e-10, "Constant series should have ~zero variance"
-
-    def test_iid_series_reasonable_variance(self) -> None:
-        """
-        For IID series, SN variance should be positive and finite.
-
-        Note: Self-normalized variance has a different scaling than HAC.
-        The partial sum formulation gives variance of the mean estimator,
-        but with different constants. We just verify reasonable behavior.
-        """
-        rng = np.random.default_rng(42)
-        n = 1000  # Large n for asymptotic behavior
-
-        d = rng.standard_normal(n)
-
-        var_sn = compute_self_normalized_variance(d)
-
-        # Just verify it's positive and finite
-        assert np.isfinite(var_sn), "SN variance should be finite"
-        assert var_sn > 0, "SN variance should be positive for non-constant series"
-
-        # SN variance is typically larger than simple var/n due to
-        # the partial sum formulation which accounts for serial correlation
-        # even when there is none (conservative estimate)
-        sample_var = np.var(d)
-        assert var_sn < sample_var, "SN variance of mean should be less than sample variance"
-
-    def test_autocorrelated_series_larger_variance(self) -> None:
-        """
-        Autocorrelated series should have larger SN variance than IID.
-
-        This is the key property that makes SN robust to autocorrelation.
-        """
-        rng = np.random.default_rng(42)
-        n = 200
-
-        # IID series
-        d_iid = rng.standard_normal(n)
-
-        # AR(1) series with phi=0.9 (high autocorrelation)
-        d_ar = np.zeros(n)
-        d_ar[0] = rng.standard_normal()
-        for t in range(1, n):
-            d_ar[t] = 0.9 * d_ar[t - 1] + rng.standard_normal()
-
-        var_iid = compute_self_normalized_variance(d_iid)
-        var_ar = compute_self_normalized_variance(d_ar)
-
-        # AR series should have larger effective variance
-        # (though the effect depends on sample size)
-        # This is a soft test - mainly verifying reasonable behavior
-        assert var_ar > 0, "AR series should have positive variance"
-        assert var_iid > 0, "IID series should have positive variance"
-
-
-# =============================================================================
-# Numerical Stability
-# =============================================================================
-
-
-class TestNumericalStability:
-    """
-    Test numerical stability of self-normalized computations.
-    """
-
-    def test_large_values_stable(self) -> None:
-        """
-        Large values should not cause overflow.
-        """
-        rng = np.random.default_rng(42)
-        d = rng.normal(0, 1e6, 100)  # Large values
-
-        var_sn = compute_self_normalized_variance(d)
-
-        assert np.isfinite(var_sn), "Variance should be finite for large values"
-        assert var_sn > 0, "Variance should be positive"
-
-    def test_small_values_stable(self) -> None:
-        """
-        Small values should not cause underflow.
-        """
-        rng = np.random.default_rng(42)
-        d = rng.normal(0, 1e-6, 100)  # Small values
-
-        var_sn = compute_self_normalized_variance(d)
-
-        assert np.isfinite(var_sn), "Variance should be finite for small values"
-        assert var_sn >= 0, "Variance should be non-negative"
-
-    def test_mixed_magnitude_stable(self) -> None:
-        """
-        Mixed magnitudes should be handled correctly.
-        """
-        rng = np.random.default_rng(42)
-        d = np.concatenate(
-            [
-                rng.normal(0, 1e-3, 50),
-                rng.normal(0, 1e3, 50),
-            ]
+    def test_larger_for_autocorrelated_series(self) -> None:
+        """AR(1) with coefficient 0.9 has long-run variance 100 times its innovation variance."""
+        rng = np.random.default_rng(44)
+        iid = np.mean(
+            [compute_self_normalized_variance(rng.standard_normal(400)) for _ in range(300)]
         )
-        rng.shuffle(d)
+        ar = np.mean([compute_self_normalized_variance(_ar1(rng, 400, 0.9)) for _ in range(300)])
 
-        var_sn = compute_self_normalized_variance(d)
+        assert ar > 20 * iid
 
-        assert np.isfinite(var_sn), "Variance should be finite for mixed magnitudes"
+    @pytest.mark.parametrize("scale", [1e-6, 1e6])
+    def test_scales_with_the_square_of_the_units(self, scale: float) -> None:
+        rng = np.random.default_rng(45)
+        d = rng.standard_normal(100)
+
+        assert_allclose(
+            compute_self_normalized_variance(scale * d),
+            scale**2 * compute_self_normalized_variance(d),
+            rtol=1e-9,
+        )

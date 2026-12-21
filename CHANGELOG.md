@@ -7,8 +7,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Numbers change in this release. Each entry gives the old and the new value on a stated case, and
+the reference the new value is tested against. Rejection rates are at the 5% level; the scripts are
+in `docs/audits/2026-12-08/evidence/`.
+
+### Changed
+
+- **A misspelled option raises `ValueError`**
+  ([#94](https://github.com/brandon-behring/temporalcv/issues/94)). `dm_test`, `cw_test`, `gw_test`,
+  `forecast_encompassing_test`, `compare_multiple_models`, `compare_horizons`,
+  `compare_models_horizons`, `reality_check_test` and `spa_test` check `alternative`, `loss` and
+  `variance_method` before computing. In 2.4.1 any unknown string took the last branch:
+  `dm_test(e1, e2, alternative="two_sided")` returned the one-sided p-value for `"greater"`. The
+  message now reads `alternative must be one of 'two-sided', 'less', 'greater'; got 'two_sided'.`
+  Messages that began `Unknown loss function` or `Unknown variance_method` have this form too.
+- **`compare_multiple_models` tests each pair two-sided and applies Holm's step-down procedure**
+  ([#96](https://github.com/brandon-behring/temporalcv/issues/96)). It tested one-sided, in the
+  direction it had read from the same data, at the Bonferroni level. With 2, 3 and 5 equally good
+  models (n = 100, 2,000 replications) it declared a difference in 11.3%, 7.5% and 7.2% of samples;
+  now 5.0%, 3.6% and 3.6% (`resolve/r7_compare_multiple.py`). Each pairwise p-value is twice what it
+  was, and its `alternative` is `"two-sided"`. `bonferroni_alpha` keeps its name and value: it is the
+  threshold Holm's procedure applies to the smallest p-value.
+- **`cw_test(loss="absolute")` raises `ValueError`**
+  ([#97](https://github.com/brandon-behring/temporalcv/issues/97)). The Clark–West adjustment is
+  derived for squared error. With absolute loss the statistic depended on the units of y: +60.05 at
+  one scale and −18.48 when the same data were multiplied by 100
+  (`claims_codex/x01_cw_absolute_scale.py`). Squared-loss results are unchanged.
+- **`pt_test` warns and returns a p-value of 1 when the predicted or the actual direction never
+  changes.** The sample then holds no evidence about directional skill. A constant prediction
+  returned p = 0.5 without a warning.
+- **The point metrics of `temporalcv.metrics.core` refuse inputs that are not one-dimensional, are
+  empty, or contain NaN** (#103, contributed by devoleve; part of
+  [#98](https://github.com/brandon-behring/temporalcv/issues/98)). A column vector against a flat
+  vector used to broadcast to an n × n matrix and return a number, and `compute_r_squared` of two
+  empty arrays returned 1.0. Both now raise `ValueError`.
+
 ### Fixed
 
+- **Self-normalized `dm_test` and `cw_test`**
+  ([#78](https://github.com/brandon-behring/temporalcv/issues/78)). The statistic is now
+  `sqrt(n) * mean(d) / sqrt(V)`; it lacked the factor √n. The two-sided critical values at 10%, 5%
+  and 1% are 5.321, 6.738 and 9.988, from Lobato (2001, Table 1), in place of 1.82, 2.22 and 3.24;
+  the one-sided values are 3.876, 5.331 and 8.572, in place of 1.60, 1.95 and 2.70.
+  - Under the null the test rejected 0 of 4,000 samples at n = 100 and at n = 400. It now rejects
+    5.2% and 5.0%.
+  - With error standard deviations of 1.3 against 1, power was 0.5% at n = 100 and 0.1% at n = 400.
+    It is now 51% and 94% (the HAC test: 72% and 100%).
+  - With AR(1) errors (coefficient 0.5, n = 200) it rejects 4.6% under the null; the HAC test at
+    `h=1` rejects 12.1%.
+  - A one-sided p-value is 0.5 at a statistic of zero, and one minus the tail for a statistic of the
+    opposite sign. Both were 1.0.
+  - `cw_test` no longer applies the Harvey factor to the self-normalized statistic at `h > 1`.
+  - The p-value is interpolated between the tabulated values and is never reported below 0.01, as
+    before.
+- **`pt_test` with two classes** ([#79](https://github.com/brandon-behring/temporalcv/issues/79)).
+  The statistic is `(P̂ − P*) / sqrt(V(P̂) − V(P*))`, as in Pesaran and Timmermann (1992). The code
+  added `V(P*)`, and divided its third term by n where the paper has n².
+  - One sample of n = 120: z = 1.634 (p = 0.051) becomes z = 2.373 (p = 0.009).
+    `statsmodels.stats.diagnostic.pesaran_timmermann`, which drops the n⁻² term, gives 2.363.
+  - Size at n = 100: 1.1% becomes 5.1% with balanced signs, and 0.2% becomes 6.4% when 79% of
+    signs are positive.
+  - Power against a forecast with slope 0.25: 22% becomes 47%.
+- **`gw_test`** ([#80](https://github.com/brandon-behring/temporalcv/issues/80)). The loss
+  differential is no longer demeaned before it is multiplied by the instruments. Demeaning removed
+  the moment E[d] = 0 from the test.
+  - Size at n = 100, 250 and 500: 0.9%, 1.1% and 1.4% become 4.1%, 4.7% and 4.5%.
+  - A difference in average loss alone (standard deviations 0.85 against 1) was rejected in 1.2% to
+    1.3% of samples. It is now rejected in 24%, 61% and 92%.
+  - The test remains valid for one-step forecasts only. At `h > 1` it over-rejects; that is fixed
+    in 2.6.0.
+- **`forecast_encompassing_test` at `h > 1`**
+  ([#82](https://github.com/brandon-behring/temporalcv/issues/82)). The statistic is now MHLN of
+  Harvey, Leybourne and Newbold (1998), compared with t(n − 1). The old sandwich variance was a
+  fourth-moment quantity, so the result depended on the units of the data.
+  - One sample (n = 200, h = 4): t = −7975.25, −6.24 and −0.0007 when y was multiplied by 0.01, 1
+    and 100. It is now −0.871116 at every scale.
+  - Two-sided rejection under the null over 12 designs (h = 2 and 4, n = 50 to 200, Gaussian and t₅
+    errors): 59% to 80% becomes 4.4% to 7.4% (`multistep/e4_enc_size.py`).
+  - `forecast_encompassing_bidirectional` inherits the fix, so its recommendation no longer depends
+    on units. `lambda_coef` and the `h = 1` statistic are unchanged.
+- **Small p-values are no longer rounded to zero.** `dm_test`, `cw_test`, `pt_test`, `gw_test` and
+  `forecast_encompassing_test` take upper tails from the survival function, not from `1 − cdf`.
+  Against R's `forecast::dm.test` on identical data, two p-values that were returned as 0 are now
+  2.916612e-38 and 1.651466e-18, and all 36 one-step comparisons agree to a relative 7e-14
+  (`tooling/e13_dm_vs_r.py`; 33 of 36 agreed to 1e-10 before).
+- **`convert_predictions_to_direction_probs`** (#105, contributed by devoleve). The event is a
+  strict exceedance of the threshold, and a spread below 1e-10 is no longer raised to 1e-10. With a
+  threshold of zero: a forecast of exactly 0 with zero spread gives 0, not 0.5; a mean and spread of
+  1e-12 give 0.841345, not 0.503989, so the probability no longer depends on the units; and a mean
+  nine standard deviations below the threshold gives 1.12859e-19, not 0.
 - `compute_crps` now returns mean empirical CRPS. For a standard normal forecast at zero,
   the score changes from about 0.684 to 0.2337. The previous energy distance could favor
   forecasts with too little spread. Recompute stored scores before comparing models across
