@@ -78,6 +78,21 @@ def _first_train_rows(n: int, k: int, gap: int, purge: int, test_size: int | Non
     return n - k * size - gap - purge
 
 
+def _tscv_fits(config: Config) -> bool:
+    """Whether the documented size rules admit the configuration, in either window mode.
+
+    Written from the docstring, not from the code: fold 0 must hold
+    ``min_train_size`` rows; without one it must hold a row, and the data must
+    hold ``n // (n_splits + 1)`` rows, the gap, the purge and one test window.
+    """
+    n, k, gap, purge, test_size, min_train = config
+    first = _first_train_rows(n, k, gap, purge, test_size)
+    if min_train is not None:
+        return first >= min_train
+    size = test_size if test_size is not None else n // (k + 1)
+    return first >= 1 and n >= n // (k + 1) + gap + purge + size
+
+
 class TestTimeSeriesCrossValidatorSliding:
     """``expanding=False``: one training length, and a start that moves."""
 
@@ -128,14 +143,14 @@ class TestTimeSeriesCrossValidatorSliding:
         fitted = 0
         for config in _TSCV_GRID:
             n, k, gap, purge, test_size, min_train = config
-            try:
-                sliding = _split(_tscv(config, expanding=False), n)
-            except ValueError:
-                # What a sliding window cannot hold, an expanding one cannot either.
-                with pytest.raises(ValueError):
-                    _split(_tscv(config, expanding=True), n)
+            if not _tscv_fits(config):
+                # The size rules decide, not the splitter; both modes refuse.
+                for expanding_mode in (True, False):
+                    with pytest.raises(ValueError):
+                        _split(_tscv(config, expanding=expanding_mode), n)
                 continue
             fitted += 1
+            sliding = _split(_tscv(config, expanding=False), n)
             expanding = _split(_tscv(config, expanding=True), n)
             size = test_size if test_size is not None else n // (k + 1)
             first = _first_train_rows(n, k, gap, purge, test_size)
@@ -434,6 +449,17 @@ def _inner_cv_warnings(model: NestedWalkForwardCV, n: int) -> list[str]:
     return [str(w.message) for w in caught if str(w.message).startswith("Inner CV")]
 
 
+def _inner_folds_scored(model: NestedWalkForwardCV) -> list[int]:
+    """Inner folds each outer fold scored, checked against the scores recorded per candidate."""
+    records = model.get_result().inner_cv_results
+    assert len(records) == 3  # one per outer fold
+    for record in records:
+        assert "warning" not in record  # a search, not the fallback
+        assert [r["params"] for r in record["results"]] == [{"alpha": 0.01}, {"alpha": 100.0}]
+        assert {len(r["scores"]) for r in record["results"]} == {record["n_inner_splits"]}
+    return [record["n_inner_splits"] for record in records]
+
+
 class TestNestedInnerSearch:
     """The inner search asks ``WalkForwardCV`` for the folds that fit, and says how many."""
 
@@ -448,7 +474,7 @@ class TestNestedInnerSearch:
 
         assert [m.split(":")[0] for m in messages] == ["Inner CV uses 4 of the 5 folds requested"]
         assert "6 samples" in messages[0]
-        assert all("warning" not in details for details in model._inner_cv_results or [])
+        assert _inner_folds_scored(model) == [4, 5, 5]
 
     def test_inner_folds_respect_the_window_size_minimum(self) -> None:
         """``window_size=100`` with 107 samples: 2, 3 and 4 inner folds of at least 100 rows.
@@ -464,10 +490,12 @@ class TestNestedInnerSearch:
             "Inner CV uses 3 of the 5",
             "Inner CV uses 4 of the 5",
         ]
-        assert all("warning" not in details for details in model._inner_cv_results or [])
+        assert _inner_folds_scored(model) == [2, 3, 4]
 
     def test_enough_data_is_silent(self) -> None:
-        assert _inner_cv_warnings(_nested(), 200) == []
+        model = _nested()
+        assert _inner_cv_warnings(model, 200) == []
+        assert _inner_folds_scored(model) == [5, 5, 5]
 
     def test_fewer_than_two_inner_folds_falls_back_as_before(self) -> None:
         """A sliding outer fold holds ``window_size`` rows, which fit no inner fold."""
@@ -477,7 +505,7 @@ class TestNestedInnerSearch:
         assert set(messages) == {
             "Inner CV has only 0 splits. Returning first parameter combination."
         }
-        assert [d.get("warning") for d in model._inner_cv_results or []] == [
+        assert [d.get("warning") for d in model.get_result().inner_cv_results] == [
             "insufficient_inner_splits"
         ] * 3
 
@@ -488,5 +516,5 @@ class TestGapSensitivity:
         X, y = _regression(60)
         result = gap_sensitivity_analysis(Ridge(), X, y, gap_range=[0, 54, 56], n_splits=5)
 
-        assert np.round(result.metrics[:2], 4).tolist() == [0.8717, 1.1974]
+        assert result.metrics[:2].tolist() == pytest.approx([0.871707, 1.197370], abs=1e-6)
         assert np.isnan(result.metrics[2])

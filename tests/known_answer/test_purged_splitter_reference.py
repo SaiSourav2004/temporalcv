@@ -27,6 +27,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+from sklearn.model_selection import KFold
 
 from temporalcv.cv_financial import (
     CombinatorialPurgedCV,
@@ -49,6 +50,8 @@ def _exact_ceiling(embargo_pct: float, n: int) -> int:
 def _runs(indices: np.ndarray) -> list[tuple[int, int]]:
     """(first, last) of each maximal run of consecutive indices."""
     ordered = np.unique(indices)
+    if len(ordered) == 0:
+        return []
     breaks = np.flatnonzero(np.diff(ordered) != 1)
     starts = np.concatenate(([0], breaks + 1))
     ends = np.concatenate((breaks, [len(ordered) - 1]))
@@ -62,6 +65,40 @@ def _expected_train(n: int, test: np.ndarray, purge_gap: int, n_embargo: int) ->
         excluded.update(range(first - purge_gap, first))  # purge before the block
         excluded.update(range(last + 1, last + 1 + purge_gap + n_embargo))  # purge, then embargo
     return [i for i in range(n) if i not in excluded]
+
+
+def _blocks(n: int, k: int) -> list[np.ndarray]:
+    """``k`` consecutive blocks of ``n`` rows, as scikit-learn's unshuffled ``KFold`` cuts them."""
+    return [test for _, test in KFold(n_splits=k).split(_rows(n))]
+
+
+def _check_against_reference(
+    cv: PurgedKFold | CombinatorialPurgedCV,
+    n: int,
+    expected_tests: list[np.ndarray],
+    purge_gap: int,
+    embargo_pct: float,
+) -> bool:
+    """Compare ``cv.split`` with folds built here; return whether the configuration fits.
+
+    The test blocks come from scikit-learn and the training rows from the
+    definition, so the splitter decides neither what is expected nor which
+    configurations are checked. It must raise exactly when a fold built here
+    has no training row.
+    """
+    n_embargo = _exact_ceiling(embargo_pct, n)
+    expected = [(_expected_train(n, test, purge_gap, n_embargo), test) for test in expected_tests]
+    if any(len(train) == 0 for train, _ in expected):
+        with pytest.raises(ValueError, match="emptied the train set"):
+            list(cv.split(_rows(n)))
+        return False
+
+    folds = list(cv.split(_rows(n)))
+    assert len(folds) == len(expected), repr(cv)
+    for (train, test), (expected_train, expected_test) in zip(folds, expected, strict=True):
+        assert test.tolist() == expected_test.tolist(), repr(cv)
+        assert train.tolist() == expected_train, repr(cv)
+    return True
 
 
 # =============================================================================
@@ -84,6 +121,8 @@ class TestEmbargoRows:
                 exact = -((-hundredths * n) // 100)  # integer arithmetic
                 assert _embargo_rows(embargo_pct, n) == exact, (embargo_pct, n)
                 overshoots += math.ceil(embargo_pct * n) - exact
+        # The size of the defect in 2.4.1, as the changelog states it. One IEEE 754
+        # double multiplication per pair, so the count does not depend on the platform.
         assert overshoots == 141
 
     @pytest.mark.parametrize(
@@ -132,6 +171,12 @@ _CPCV_GRID = list(
 )
 
 
+# (fit, refused): counted with the reference alone. The nine refused all have 60 rows.
+_KFOLD_FIT = (320, 0)
+_CPCV_FIT = (375, 9)
+_CPCV_MULTI_BLOCK = 849  # folds whose test set is more than one block
+
+
 class TestEmbargoFollowsThePurge:
     def test_the_audit_example(self) -> None:
         """n = 200, five folds, purge 5, embargo 1% (2 rows); second fold tests rows 40..79.
@@ -160,40 +205,35 @@ class TestEmbargoFollowsThePurge:
         assert (n_purged, n_embargoed) == (6, 4)
 
     def test_purged_kfold_grid(self) -> None:
-        """Every fold's training set is the definition's, on every configuration that fits."""
+        """``k`` folds, scikit-learn's test blocks, the definition's training rows."""
         fitted = 0
         for n, k, purge_gap, embargo_pct in _KFOLD_GRID:
             cv = PurgedKFold(n_splits=k, purge_gap=purge_gap, embargo_pct=embargo_pct)
-            n_embargo = _exact_ceiling(embargo_pct, n)
-            try:
-                folds = list(cv.split(_rows(n)))
-            except ValueError:
-                continue
-            fitted += 1
-            for train, test in folds:
-                assert train.tolist() == _expected_train(n, test, purge_gap, n_embargo), repr(cv)
-        assert fitted > 250
+            fitted += _check_against_reference(cv, n, _blocks(n, k), purge_gap, embargo_pct)
+        assert (fitted, len(_KFOLD_GRID) - fitted) == _KFOLD_FIT
 
     def test_combinatorial_grid(self) -> None:
-        """The same for test sets of several blocks: each block has its own purge and embargo."""
+        """The same for test sets of several blocks: each block has its own purge and embargo.
+
+        One fold per combination of ``n_test`` of the ``k`` blocks, in the order of
+        ``itertools.combinations``.
+        """
         fitted = multi_block = 0
         for n, k, n_test, purge_gap, embargo_pct in _CPCV_GRID:
-            if n_test >= k:
-                continue
+            blocks = _blocks(n, k)
+            tests = [
+                np.concatenate([blocks[g] for g in groups])
+                for groups in itertools.combinations(range(k), n_test)
+            ]
+            assert len(tests) == math.comb(k, n_test)
             cv = CombinatorialPurgedCV(
                 n_splits=k, n_test_splits=n_test, purge_gap=purge_gap, embargo_pct=embargo_pct
             )
-            n_embargo = _exact_ceiling(embargo_pct, n)
-            try:
-                folds = list(cv.split(_rows(n)))
-            except ValueError:
-                continue
-            fitted += 1
-            for train, test in folds:
-                multi_block += len(_runs(test)) > 1
-                assert train.tolist() == _expected_train(n, test, purge_gap, n_embargo), repr(cv)
-        assert fitted > 200
-        assert multi_block > 500
+            if _check_against_reference(cv, n, tests, purge_gap, embargo_pct):
+                fitted += 1
+                multi_block += sum(len(_runs(test)) > 1 for test in tests)
+        assert (fitted, len(_CPCV_GRID) - fitted) == _CPCV_FIT
+        assert multi_block == _CPCV_MULTI_BLOCK
 
     def test_rows_excluded_after_a_block_are_the_sum(self) -> None:
         """``purge_gap + embargo`` rows, where 2.4.1 excluded ``max(purge_gap, embargo)``."""

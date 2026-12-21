@@ -20,7 +20,9 @@ byte-identical (4 ``embargo_pct=0.0``, 5 ``embargo_pct>0`` but purge-masked or
 forward-only no-ops), so they still pin the realign baseline.
 
 Regenerated at v2.5.0 for the embargo that follows the purge band (#62; audit
-2026-12-08, E15). Four digests moved, the four configurations with
+2026-12-08, E15). A digest shows that indices moved, not that they are right:
+the evidence for the new rows is ``tests/known_answer/test_purged_splitter_reference.py``,
+which builds every fold from scikit-learn's blocks and the definition. Four digests moved, the four configurations with
 ``purge_gap > 0`` and ``embargo_pct > 0`` outside ``PurgedWalkForward``; the
 other 16 are byte-identical. Old digest, new digest, and the first training row
 after the second fold's last test block (it moves from ``purge_gap`` to
