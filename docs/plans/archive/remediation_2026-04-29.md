@@ -1,5 +1,12 @@
 # temporalcv Remediation Plan — 2026-04-29
 
+> **Archived 2026-12-21; superseded.** The 2026-12-08 audits reconciled this plan task by task
+> ([02](../../audits/2026-12-08/02_prior_audit_reconciliation.md)): 15 of its 28 tasks were fixed, 6 partly
+> and 7 not. The 13 tasks still live moved into the merged roadmap
+> ([14](../../audits/2026-12-08/14_roadmap.md)), which the program plan
+> [`../active/2026-12-21_program_to_3.0.0.md`](../active/2026-12-21_program_to_3.0.0.md) carries out. Its
+> checkboxes were never ticked, so they say nothing about what shipped. The text below is unchanged.
+
 - **Source audit:** [`docs/audits/claude-audit-2026-04-29.md`](../../audits/claude-audit-2026-04-29.md) (commit `5e61658`)
 - **Generated:** 2026-04-29
 - **Scope:** All 26 still-valid findings (B1–B2, H1–H6, M1–M13, L1–L5) plus 4 codex-derived Phase 3 infrastructure tasks
