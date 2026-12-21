@@ -30,11 +30,11 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 
 | State | Findings |
 |---|---|
-| fixed in a release | 30 |
-| scheduled | 24 |
+| fixed in a release | 39 |
+| scheduled | 30 |
 | decided not to act | 0 |
-| no coverage | 19 |
-| **all** | **73** |
+| no coverage | 26 |
+| **all** | **95** |
 
 ## 03 · Code quality, API design and safe defaults (`03_code_quality_and_api.md`)
 
@@ -133,3 +133,35 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 | CI-07 | Dependabot #1 to #5 are superseded and block new action updates; #6 conflicts | fix-recommended | fixed in 2.4.1 | #1 to #5 were closed on 2026-12-08 (14 §3); the mypy bound of #6 was widened in 2.4.1 (CHANGELOG) |
 | CI-08 | Packaging: the sdist fails its own tests; stray READMEs; URLs and extras drift | fix-recommended | fixed in 2.4.1 | In part: the sdist's contents and the documentation URL (CHANGELOG 2.4.1). `pyproject.toml` still has no `garch` extra and no `Changelog` URL, and no row holds them |
 | CI-09 | Release history: CHANGELOG versions that were never released, in the wrong order; stale notes | fix-recommended | **no coverage** | Still so on `main`: `CHANGELOG.md` lists `[1.1.0]` and `[1.2.0]` below `[1.0.1]`, and has no `[1.0.0]` |
+
+## 08 · Documentation: accuracy (`08_docs_accuracy.md`)
+
+| Finding | What it says | Severity | State | Where |
+|---|---|---|---|---|
+| DOC-01 | About 30 pages, examples and notebooks present the signal gate as a leakage detector | blocker | fixed in 2.4.0 | CHANGELOG 2.4.0: the documentation no longer calls `gate_signal_verification` a leakage detector |
+| DOC-02 | README: the quick start halts every model with signal; the `mase` call crashes | blocker | fixed in 2.4.0 | CHANGELOG 2.4.0 (#68); the README's blocks are run by the test suite |
+| DOC-03 | Quickstart: step 2 raises, and "persistence" is a forecast of zeros | blocker | fixed in 2.4.0 | CHANGELOG 2.4.0 (#68) |
+| DOC-04 | Leakage tutorial: `n_shuffles=5` cannot HALT; honest lags are labelled leakage | blocker | fixed in 2.4.0 | CHANGELOG 2.4.0: the tutorial is run by the test suite, and the gate warns when it can never HALT |
+| DOC-05 | The README's "Validation Evidence" and `validation_evidence.md` overstate what the tests show | blocker | scheduled | #87 (2.6.0) regenerates the R reference. The DM row and the golden-reference line were corrected in 2.4.0 and 2.4.1. Still on `main`: the README gives the Type I error rate as "5% ± 2%", and the test accepts 2% to 10% (TEST-06) |
+| DOC-06 | 60 of 317 executable blocks fail on the API | fix-recommended | scheduled | The signature scan runs in CI from 2.5.0 and flags no block (#116). Running every block: 14 §2 2.4.0, the documentation row; #88 (2.6.0) |
+| DOC-07 | The hand-written API reference has drifted: signatures, defaults, 7 of 22 dataclasses | fix-recommended | scheduled | The scan of 2.5.0 compares 87 signature stubs and 22 dataclass listings with the code (#116). A generated reference: #88 (2.6.0) |
+| DOC-08 | `GateResult.status == "HALT"` is always false, so six documented branches never run | fix-recommended | fixed in 2.4.0 | CHANGELOG 2.4.0: `GateStatus` members equal their names |
+| DOC-09 | Gate-coverage tables claim detections the gates cannot make; thresholds are wrong | fix-recommended | fixed in 2.4.0 | In part: the passages on gates that do not exist are gone, and `guardrails.md` no longer gives the wrong thresholds. Still on `main`: `docs/guide/common_pitfalls.md:338` sends the reader to `compare_to_naive`, which the package does not have |
+| DOC-10 | Model cards: wrong `details` keys, removed parameters, a history older than the project | fix-recommended | **no coverage** | Still so on `main` for the histories: `docs/model_cards/walk_forward_cv.md:185-186` and `gate_signal_verification.md:251-253` date versions to 2024, a year before the first commit. The `gap=` calls are gone; the `details` keys were not re-checked |
+| DOC-11 | The temporal-boundary rule is off by one in the docstring and the API page | fix-recommended | fixed in 2.4.0 | CHANGELOG 2.4.0: the documented rule is the one the code applies |
+| DOC-12 | Release metadata is stale: CHANGELOG, SECURITY, STYLE, the README's BibTeX | fix-recommended | **no coverage** | Still so on `main` for three of the four: `SECURITY.md` supports "1.0.x"; `STYLE.md:14` says the package is 1.0.0; the README's BibTeX gives the year 2025. The CHANGELOG's Unreleased section is kept since 2.4.0 |
+| DOC-13 | The docs name files, modules, commands and flags that do not exist | fix-recommended | **no coverage** | In part fixed: `SPECIFICATION.md` §8 (2.4.1) and its `AI_CONTEXT.md` reference (#116). Still on `main`: `scripts/run_benchmark.py` (`docs/testing_strategy.md:268`, `docs/benchmarks.md:226`) and `python -m temporalcv.benchmarks.run` (`docs/validation_evidence.md:243`) do not exist |
+| DOC-14 | README: platform and extras claims, and "real-world" example labels, are untrue | fix-recommended | **no coverage** | Still so on `main`: `README.md:256` lists macOS, which CI never runs; 14 example headers say "Real-World Case Study". The extras claim was not re-checked |
+| DOC-15 | The docs teach 45 import paths that ADR 0002 declares unstable | fix-recommended | scheduled | 14 §2 3.0.0 "Tiered exports"; ADR 0003, #117 (2.6.0), decides which module paths become supported |
+
+## 09 · Documentation: clarity (`09_docs_clarity.md`)
+
+| Finding | What it says | Severity | State | Where |
+|---|---|---|---|---|
+| CLAR-01 | Restructure the docs into the four Diátaxis quadrants; retire nine pages | fix-recommended | **no coverage** | No row of 14 §2 and no issue. The page set on `main` is the one the finding describes, apart from the pages 2.4.1 added (Known issues, Provenance) |
+| CLAR-02 | Rename the gate's meaning in prose now; add a non-breaking split of signal and suspicion | fix-recommended | fixed in 2.5.0 | The prose: 2.4.0. The split: `predictive_signal_test` and `SignalTestResult` in 2.5.0 (#115). The rename itself: 14 §2 3.0.0 "The gate rename"; #117 |
+| CLAR-03 | README rewrite: a runnable quick start, a sourced comparison, evidence tied to tests | fix-recommended | **no coverage** | In part done without a row: the quick start runs and is tested (2.4.0). The comparison table is unchanged on `main` (`README.md:133-139`; see 11 EXT-01 below), and the evidence table still overstates (DOC-05) |
+| CLAR-04 | Quickstart rewrite: show the gate HALT on clean lags, then separate leakage | fix-recommended | fixed in 2.4.0 | CHANGELOG 2.4.0 (#68): the quickstart runs as printed and reads the signal gate by itself. It was not compared with the finding's outline line by line |
+| CLAR-05 | A docs-testing harness: a static API lint now, execution with Sybil next | fix-recommended | scheduled | The lint is the CI job `doc-signatures` from 2.5.0 (#116). Execution: 14 §2 2.4.0, the documentation row; #88 (2.6.0) |
+| CLAR-06 | Generate the API reference from docstrings | fix-recommended | scheduled | 14 §2 2.4.0 "an API index and a module index"; #88 (2.6.0) |
+| CLAR-07 | Model cards, examples and glossary: label synthetic data, give real histories, add "signal" | fix-recommended | **no coverage** | Still so on `main`: the model cards' histories (DOC-10) and the example labels (DOC-14). The glossary was not re-read |
