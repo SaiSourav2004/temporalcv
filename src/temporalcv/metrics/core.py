@@ -53,6 +53,18 @@ from numpy.typing import ArrayLike
 NumericArray = np.ndarray | list[float] | tuple[float, ...]
 
 
+def _as_vector(values: ArrayLike, name: str) -> np.ndarray:
+    """Require one non-empty series before any elementwise arithmetic."""
+    vector = np.asarray(values, dtype=np.float64)
+    if vector.ndim != 1:
+        raise ValueError(f"{name} must be one-dimensional, got shape {vector.shape}")
+    if vector.size == 0:
+        raise ValueError(f"{name} must not be empty")
+    if np.any(np.isnan(vector)):
+        raise ValueError(f"{name} contain NaN values")
+    return vector
+
+
 def _validate_inputs(
     predictions: ArrayLike,
     actuals: ArrayLike,
@@ -78,22 +90,16 @@ def _validate_inputs(
     Raises
     ------
     ValueError
-        If inputs contain NaN or have mismatched lengths
+        If inputs are not non-empty 1-D arrays of equal length or contain NaN.
     """
-    preds = np.asarray(predictions, dtype=np.float64)
-    acts = np.asarray(actuals, dtype=np.float64)
+    preds = _as_vector(predictions, f"{name}: predictions")
+    acts = _as_vector(actuals, f"{name}: actuals")
 
     if len(preds) != len(acts):
         raise ValueError(
             f"{name}: predictions and actuals must have same length "
             f"(got {len(preds)} and {len(acts)})"
         )
-
-    if np.any(np.isnan(preds)):
-        raise ValueError(f"{name}: predictions contain NaN values")
-
-    if np.any(np.isnan(acts)):
-        raise ValueError(f"{name}: actuals contain NaN values")
 
     return preds, acts
 
@@ -312,7 +318,7 @@ def compute_naive_error(
 
     Knowledge Tier: [T1] Hyndman & Koehler (2006).
     """
-    vals = np.asarray(values, dtype=np.float64)
+    vals = _as_vector(values, "values")
 
     if len(vals) < 2:
         raise ValueError("compute_naive_error requires at least 2 values")
@@ -405,7 +411,7 @@ def compute_mrae(
     Knowledge Tier: [T1] Standard relative error metric.
     """
     preds, acts = _validate_inputs(predictions, actuals, "compute_mrae")
-    naive = np.asarray(naive_predictions, dtype=np.float64)
+    naive = _as_vector(naive_predictions, "naive_predictions")
 
     if len(naive) != len(preds):
         raise ValueError("naive_predictions must have same length as predictions")
@@ -465,7 +471,7 @@ def compute_theils_u(
         preds = preds[1:]
         acts = acts[1:]
     else:
-        naive = np.asarray(naive_predictions, dtype=np.float64)
+        naive = _as_vector(naive_predictions, "naive_predictions")
         if len(naive) != len(preds):
             raise ValueError("naive_predictions must have same length as predictions")
 
