@@ -63,10 +63,11 @@ in `docs/audits/2026-12-08/evidence/`.
     opposite sign. Both were 1.0.
   - `cw_test` no longer applies the Harvey factor to the self-normalized statistic at `h > 1`.
   - The p-value is interpolated between tabulated points of one tail for both alternatives, so a
-    one-sided p-value is half the two-sided one (to within 0.7%). It is exact at the critical values above and an
-    upper bound elsewhere. The table now ends at a two-sided level of 0.001 (points 11.42, 13.25
-    and 14.62 at 0.5%, 0.2% and 0.1%, from a simulation of 4,000,000 paths). It ended at 0.01, so
-    `pvalue < 0.01` and `significant_at_01` were False whatever the statistic.
+    one-sided p-value is half the two-sided one (to within 0.7%). It is exact at the critical
+    values above and an upper bound elsewhere. The table now ends at a two-sided level of 0.001
+    (points 11.42, 13.25 and 14.62 at 0.5%, 0.2% and 0.1%, from a simulation of 4,000,000 paths).
+    It ended at 0.01, so `pvalue < 0.01` and `significant_at_01` were False whatever the
+    statistic.
 - **`pt_test` with two classes** ([#79](https://github.com/brandon-behring/temporalcv/issues/79)).
   The statistic is `(P̂ − P*) / sqrt(V(P̂) − V(P*))`, as in Pesaran and Timmermann (1992). The code
   added `V(P*)`, and divided its third term by n where the paper has n².
