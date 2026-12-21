@@ -111,6 +111,8 @@ def compute_move_threshold(
 
 **Returns**: Move threshold
 
+**Raises**: `ValueError` if `actuals` is not one-dimensional, is empty or contains NaN.
+
 **CRITICAL**: Compute from training data only to prevent leakage.
 
 **Example**:
@@ -143,7 +145,10 @@ def classify_moves(
 | `values` | `np.ndarray` | Values to classify |
 | `threshold` | `float` | Move threshold |
 
-**Returns**: Array of `MoveDirection` enums
+**Returns**: Array of `MoveDirection` enums, one per value (empty for an empty input)
+
+**Raises**: `ValueError` if `values` is not one-dimensional or contains NaN. A NaN is neither
+above nor below the threshold and would be labelled FLAT.
 
 ---
 
@@ -170,6 +175,9 @@ def compute_move_conditional_metrics(
 | `threshold_percentile` | `float` | `70.0` | Percentile if computing from data |
 
 **Returns**: `MoveConditionalResult`
+
+**Raises**: `ValueError` if an array is not one-dimensional, is empty or contains NaN, or if the
+two differ in length. (Until 2.4.1 an empty input returned a result whose fields were NaN.)
 
 **MC-SS Formula**:
 ```
@@ -221,6 +229,9 @@ def compute_direction_accuracy(
 
 **Returns**: Direction accuracy (0-1)
 
+**Raises**: `ValueError` if an array is not one-dimensional, is empty or contains NaN, or if the
+two differ in length. (Until 2.4.1 an empty input returned 0.0.)
+
 **Modes**:
 
 | Mode | Behavior |
@@ -250,7 +261,10 @@ def compute_move_only_mae(
 | `actuals` | `np.ndarray` | Actual values |
 | `threshold` | `float` | Move threshold |
 
-**Returns**: `(mae, n_moves)` tuple
+**Returns**: `(mae, n_moves)` tuple; `(nan, 0)` when no actual exceeds the threshold
+
+**Raises**: `ValueError` if an array is not one-dimensional, is empty or contains NaN, or if the
+two differ in length.
 
 ---
 
@@ -272,7 +286,11 @@ def compute_persistence_mae(
 | `actuals` | `np.ndarray` | required | Actual values |
 | `threshold` | `float` | `None` | If provided, MAE on moves only |
 
-**Returns**: Persistence MAE (= mean(\|actual\|))
+**Returns**: Persistence MAE (= mean(\|actual\|)); NaN when a threshold is given and no actual
+exceeds it
+
+**Raises**: `ValueError` if `actuals` is not one-dimensional, is empty or contains NaN. (Until
+2.4.1 an empty input returned NaN.)
 
 ---
 
