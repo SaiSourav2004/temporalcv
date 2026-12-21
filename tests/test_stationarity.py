@@ -441,13 +441,16 @@ class TestEdgeCases:
         with pytest.raises(Exception):
             adf_test(series)
 
-    def test_2d_array_flattened(self) -> None:
-        """2D array should be flattened."""
+    def test_2d_array_raises(self) -> None:
+        """A column vector is not one series: it raises, as in the metrics (flattened to 2.4.1)."""
         rng = np.random.default_rng(1919)
         series_2d = rng.normal(0, 1, (100, 1))
 
-        result = adf_test(series_2d)
-        assert isinstance(result, StationarityTestResult)
+        with pytest.raises(
+            ValueError, match=r"series must be one-dimensional, got shape \(100, 1\)"
+        ):
+            adf_test(series_2d)
+        assert isinstance(adf_test(series_2d.ravel()), StationarityTestResult)
 
     def test_list_input(self) -> None:
         """List input should work."""

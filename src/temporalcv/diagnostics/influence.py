@@ -24,6 +24,7 @@ import numpy as np
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option
 from temporalcv.statistical_tests import compute_hac_variance
 
 
@@ -99,7 +100,9 @@ def compute_dm_influence(
 
     2. **Block-level** (Block jackknife):
        - Leave-block-out influence scores
-       - Block size = max(h, 1) to account for forecast horizon
+       - Block size = max(h, 1) to account for forecast horizon; the last
+         block holds the remaining ``n mod h`` rows when ``h`` does not
+         divide ``n``, so every row is in one block
        - Best for: Decision-making, robust to autocorrelation
 
     Knowledge Tier: [T2] - Combines standard influence theory with
@@ -131,6 +134,11 @@ def compute_dm_influence(
     non-overlapping blocks of size h. The observation-level influence is
     HAC-adjusted but still treats observations individually.
 
+    .. versionchanged:: 2.5.0
+       The rows left over when ``h`` does not divide ``n`` form a last, shorter
+       block. Through 2.4.1 they were in no block: with ``n = 50`` and ``h = 4``
+       an outlier in row 49 flagged all 12 blocks, none of which contained it.
+
     Example
     -------
     >>> import numpy as np
@@ -151,6 +159,7 @@ def compute_dm_influence(
     compute_hac_variance : HAC variance used for observation-level influence.
     gap_sensitivity_analysis : Complementary sensitivity diagnostic.
     """
+    check_option("loss", loss, ("squared", "absolute"))
     errors1 = np.asarray(errors1, dtype=np.float64)
     errors2 = np.asarray(errors2, dtype=np.float64)
 
@@ -195,12 +204,15 @@ def compute_dm_influence(
     # Block-level influence (block jackknife)
     # ==========================================================================
     block_size = max(h, 1)
-    n_blocks = n // block_size
 
-    if n_blocks < 2:
+    if n // block_size < 2:
         # Not enough for block jackknife, use single-observation blocks
         block_size = 1
-        n_blocks = n
+
+    # Every row is in one block: where block_size does not divide n, the last
+    # block holds the remaining rows. Through 2.4.1 those rows were in no block,
+    # and an outlier among them moved every block's influence by the same amount.
+    n_blocks = -(-n // block_size)
 
     block_indices: list[tuple[int, int]] = []
     block_influence_list: list[float] = []

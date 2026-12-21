@@ -181,11 +181,15 @@ class TestChangepointPELT:
         assert result.penalty > 0
 
     def test_penalty_aic(self) -> None:
-        """AIC penalty should work."""
+        """AIC charges 2 per parameter, two parameters per changepoint, in units of variance."""
         series = generate_piecewise_constant([50, 50], [1.0, 4.0], seed=53)
         result = detect_changepoints_pelt(series, penalty="aic")
 
-        assert result.penalty == 2.0  # AIC penalty
+        # The noise standard deviation by the documented rule, computed here.
+        differences = np.diff(series)
+        mad = np.median(np.abs(differences - np.median(differences)))
+        noise_variance = (mad / 0.6745) ** 2 / 2
+        assert result.penalty == pytest.approx(2 * 2 * noise_variance, rel=1e-12)
 
     def test_penalty_custom(self) -> None:
         """Custom penalty should work."""
@@ -212,8 +216,8 @@ class TestChangepointPELT:
         """Should raise for invalid cost model."""
         series = generate_piecewise_constant([50, 50], [1.0, 4.0], seed=57)
 
-        with pytest.raises(ValueError, match="Unknown cost_model"):
-            detect_changepoints_pelt(series, cost_model="invalid")
+        with pytest.raises(ValueError, match="cost_model must be one of 'l2', 'l1', 'rbf'"):
+            detect_changepoints_pelt(series, cost_model="invalid")  # type: ignore[arg-type]
 
     def test_short_series_raises(self) -> None:
         """Should raise for series that's too short."""
@@ -261,7 +265,7 @@ class TestDetectChangepointsUnified:
         """Should raise for invalid method."""
         series = generate_piecewise_constant([30, 30], [1.0, 5.0], seed=64)
 
-        with pytest.raises(ValueError, match="Unknown method"):
+        with pytest.raises(ValueError, match="method must be one of 'variance', 'pelt', 'auto'"):
             detect_changepoints(series, method="invalid")  # type: ignore[arg-type]
 
 
@@ -339,7 +343,9 @@ class TestClassifyRegimes:
         """Should raise for invalid method."""
         series = np.ones(60)
 
-        with pytest.raises(ValueError, match="Unknown method"):
+        with pytest.raises(
+            ValueError, match="method must be one of 'volatility', 'level', 'trend'"
+        ):
             classify_regimes_from_changepoints(
                 series,
                 [],

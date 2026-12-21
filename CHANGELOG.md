@@ -215,6 +215,44 @@ in `docs/audits/2026-12-08/evidence/`.
     `"newey_west"`, `"andrews"` is reported under the name `bandwidth`, where the message named a
     "bandwidth method". No HAC number changes.
 
+- **A model is never fitted in place: each fit gets a fresh copy** (audit of 2026-12-08, 16 X3;
+  C03 CODE-06; C05 CVG-23). `gap_sensitivity_analysis`, `gate_signal_verification`,
+  `gate_synthetic_ar1`, `walk_forward_evaluate` and `NestedWalkForwardCV` copy the model with
+  `sklearn.base.clone`, or with `copy.deepcopy` when it has no `get_params`. They fitted the
+  caller's own object, fold after fold, whenever `clone` refused it.
+  - A model that predicts its number of fits, on a target of 0 (`claims_codex/x03_gap_order.py`):
+    `gap_range=[0, 2]` scored MAE 2.0 and 5.0, and `[2, 0]` scored 2.0 and 5.0 again, for the other
+    gaps. Both orders give 1.0 and 1.0.
+  - The caller's object after `gate_signal_verification` with 10 shuffles on 160 rows: fitted 33
+    times, on 2,640 rows in all. It is not fitted.
+  - `walk_forward_evaluate` with that model and 3 folds predicted 1, 2 and 3; it predicts 1 in
+    every fold.
+  - A model that can be neither cloned nor deep-copied raises `TypeError` naming its class.
+  - In `gap_sensitivity_analysis` only a gap too large for the data gives `NaN`. A `ValueError`
+    raised by the model was reported as `NaN` for that gap; it is raised.
+- **`classify_direction_regime` raises `ValueError` for a NaN** (16 X7). `[nan, 0.1, -0.1, 0.0]`
+  with a threshold of 0.05 gave `DOWN, UP, DOWN, FLAT`: a missing value is neither within the
+  threshold nor positive. A NaN threshold raises too.
+- **The stationarity tests take one series** (#98; C03 CODE-05). `adf_test`, `kpss_test`, `pp_test`,
+  `check_stationarity` and `difference_until_stationary` raise `ValueError` for an array that is
+  not one-dimensional. A 60 × 2 array was flattened into one series of 120 values.
+- **A misspelled option raises `ValueError` in the gates, the regimes, the changepoints, the
+  diagnostics and the stationarity tests**
+  ([#94](https://github.com/brandon-behring/temporalcv/issues/94)): 19 parameters in six modules.
+  With these, every `Literal` parameter of the public API is checked.
+  - `classify_volatility_regime(basis="level")` was computed as `"levels"`. It raises.
+  - `run_gates_stratified(regimes="volatility")` returned the overall report with no regime at
+    all. It raises: `regimes must be 'auto' or an array with one label per row (or None)`.
+  - `gap_sensitivity_analysis(metric="MAE")` returned the MSE, and
+    `compute_dm_influence(loss="abs")` used the absolute loss. Both raise.
+  - `detect_changepoints(method="variance", penalty="BIC")` used a penalty of 3.0. It raises.
+  - `block_size` and `bootstrap_block_length` take `"auto"` or an integer.
+    `gate_signal_verification(block_size=2.7)` used 2; it raises, as do `None` and `True`.
+  - Options that already raised keep doing so, with the common message that names the accepted
+    values: the `method` and `permutation` of `gate_signal_verification`, the `regression` of the
+    stationarity tests, the `method` of `detect_changepoints` and of
+    `classify_regimes_from_changepoints`, the `cost_model` of `detect_changepoints_pelt`.
+
 ### Fixed
 
 - **Self-normalized `dm_test` and `cw_test`**
@@ -427,6 +465,69 @@ in `docs/audits/2026-12-08/evidence/`.
   monthly` (`claims_gemini/g12_monash_case.py`). All four load. Tested with `datasetsforecast`
   replaced at `M3.load`, and by hand against datasetsforecast 1.1.0 reading fabricated `.tsf` files
   from its cache directory; the M3 data themselves were not downloaded.
+
+- **`run_gates_stratified` does not HALT the best possible forecast**
+  ([#85](https://github.com/brandon-behring/temporalcv/issues/85); C05 CVG-02). Three corrections:
+  the persistence error of a regime is `|actuals[t] - actuals[t - 1]|` over its rows (it was the
+  mean absolute difference between consecutive rows *of the regime*, which can be many periods
+  apart); with `regimes="auto"` a row's regime comes from the changes before it (the window
+  included the row's own change, so each regime was selected on the persistence error it was then
+  compared with); and `gate_theoretical_bounds` is no longer run per regime (it fitted an AR(1) to
+  the scattered rows of a regime).
+  - The conditional mean of an AR(1) with coefficient 0.5, 600 rows, 50 seeds
+    (`phase2_verify/blockers2.py`): HALT in 32 of 50 → 0 of 50.
+  - The audit's grid of 300 series per cell (`refuter/c9_strat.py`), share of HALT: coefficient
+    0.5, 75.7% → 18.0% at 200 rows and 57.7% → 4.0% at 500; coefficients 0.7 to 0.99, 88.0–100%
+    → 0.0% at both sizes.
+  - Unchanged: at coefficients 0.0 and 0.3 the report is HALT in 84–100% of series. There the
+    conditional mean improves on persistence by 29% and 19% of the MAE, at or above the 20%
+    threshold of `gate_suspicious_improvement`, and that gate halts it without any stratification
+    (99–100% and 34–43% of series).
+  - A forecast with half its weight on the outcome is HALT in 50 of 50 series, before and after.
+- **`check_against_ar1_bounds` passes a model at the theoretical minimum** (16 G9). WARN meant an
+  MSE below 1.2 times the minimum, a band that contains the minimum itself. It means below the
+  minimum by a margin: `1 / warn_tolerance` of it, 80% by default, down to the HALT line at 66.7%.
+  - `check_against_ar1_bounds(model_mse=1.0, phi=0.9, sigma_sq=1.0)`: WARN → PASS.
+  - The exact conditional mean, 200 forecasts, 2,000 runs (`claims_gemini/g08_g09_gates_nonfinite.py`):
+    WARN in 97.0% → 1.7% with the true parameters, 94.3% → 3.1% with estimated ones.
+  - `warn_tolerance` is new; `warn_tolerance=1/1.2` gives the band of 2.4.1.
+- **`compute_dm_influence` puts every row in a block** (16 X4). There were `n // h` blocks, so the
+  last `n mod h` rows were in none, and an outlier among them moved every block's influence by the
+  same amount. The last block now holds the remaining rows.
+  - A spike in row 49 of 50 with `h=4` (`claims_codex/x04_block_influence.py`): all 12 blocks
+    flagged → the block of rows 48 and 49, alone. A spike in row 10 flags its block, as before.
+  - Ten errors of 0 and one of 100, `h=3`: blocks `(0, 3), (3, 6), (6, 9)` → those and `(9, 11)`,
+    with influence 3015.1 against −1130.7 for the others.
+- **`create_regime_indicators` flags no row when there is no changepoint** (16 X7). The rows after
+  the start of the series were treated as rows after a change.
+  - `create_regime_indicators(np.arange(10.0), [], recent_window=2)["is_regime_change"]`: rows 1
+    and 2 → no row. With a changepoint, the rows before it are no longer flagged either.
+- **`classify_regimes_from_changepoints` gives a series and its mirror image the same classes**
+  (G02 G2). With fewer than three segments the thresholds were 0.5 and 1.5 times the mean of the
+  segment values, which are in the wrong order when that mean is negative. They are the mean
+  minus and plus half its absolute value (`claims_gemini/g01_g02_changepoint.py`).
+  - One segment at −10: `LOW` → `MEDIUM`, as at +10. Segments at −8 and −12: `LOW, LOW` →
+    `MEDIUM, MEDIUM`, as at +8 and +12. A falling trend: `LOW` → `MEDIUM`, as a rising one.
+- **`detect_changepoints_pelt`: `"bic"` and `"aic"` are in the units of the series, and the search
+  is exact** (G02 G1; R1 row 36). The keyword penalties were `log(n)` and `2` on a cost in the
+  squared units of the series, and `ruptures`' default `jump=5` allowed a changepoint only at a
+  multiple of 5.
+  - For `cost_model="l2"` the penalty is `2 · log(n) · σ̂²`, and for `"l1"` `2 · log(n) · σ̂`:
+    `log(n)` (or 2 for `"aic"`) for each of the two parameters a changepoint adds, its position
+    and the level of the segment it opens. `σ̂` is estimated from the first differences of the
+    series. For `"rbf"`, whose cost never depended on the units, the penalty is unchanged.
+  - White noise of standard deviation 100, 200 rows, mean number of changepoints over 200 series:
+    38.30 → 0.12. At a standard deviation of 0.01: 0.00 → 0.12. A shift of three standard
+    deviations at a scale of 0.01: 0.00 changepoints → 1.08; at a scale of 100: 38.27 → 1.08.
+  - At a standard deviation of 1 the count on white noise goes from 0.59 to 0.12, and on the shift
+    from 1.66 to 1.08.
+  - `jump` is a new parameter, default 1. Six seeded series with shifts away from multiples of 5
+    give the changepoints of a search over every segmentation.
+  - `"aic"` does not grow with `n`: with `"l2"` it finds 6.1 changepoints per 200 rows of white
+    noise. The docstring says so.
+  - A constant series has no changepoint, whatever the penalty.
+- **The PELT tests run in CI.** The test job did not install `ruptures`, so every PELT test was
+  skipped. It installs the `changepoint` extra.
 
 ---
 

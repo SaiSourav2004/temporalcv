@@ -190,11 +190,42 @@ class TestCheckAgainstAR1Bounds:
         assert result.status == GateStatus.HALT
         assert "leakage" in result.message.lower()
 
-    def test_warn_when_close_to_bounds(self) -> None:
-        """WARN when model MSE is suspiciously close to theoretical."""
-        # Model MSE of 1.0 exactly at theoretical minimum
+    def test_pass_at_the_theoretical_minimum(self) -> None:
+        """The exact conditional mean attains the minimum: that is a PASS (WARN through 2.4.1)."""
         result = check_against_ar1_bounds(model_mse=1.0, phi=0.9, sigma_sq=1.0, h=1)
-        assert result.status == GateStatus.WARN
+        assert result.status == GateStatus.PASS
+
+    @pytest.mark.parametrize(
+        ("model_mse", "expected"),
+        [
+            (0.66, GateStatus.HALT),  # below 1 / 1.5
+            (0.67, GateStatus.WARN),  # between 1 / 1.5 and 1 / 1.25
+            (0.79, GateStatus.WARN),
+            (0.80, GateStatus.PASS),  # 1 / 1.25 itself is not below it
+            (1.19, GateStatus.PASS),  # WARN through 2.4.1, which warned below 1.2
+        ],
+    )
+    def test_bands_with_the_default_tolerances(self, model_mse: float, expected: str) -> None:
+        """HALT below 1/1.5 of the minimum, WARN from there to 1/1.25, PASS from 1/1.25 up."""
+        result = check_against_ar1_bounds(model_mse=model_mse, phi=0.9, sigma_sq=1.0, h=1)
+        assert result.status == expected
+
+    def test_warn_tolerance_moves_the_warning_band(self) -> None:
+        """``warn_tolerance=1/1.2`` restores the band of 2.4.1; a larger one narrows it."""
+        at_minimum = {"model_mse": 1.0, "phi": 0.9, "sigma_sq": 1.0}
+        assert check_against_ar1_bounds(**at_minimum, warn_tolerance=1 / 1.2).status == "WARN"
+        assert check_against_ar1_bounds(model_mse=0.75, phi=0.9, sigma_sq=1.0).status == "WARN"
+        assert (
+            check_against_ar1_bounds(
+                model_mse=0.75, phi=0.9, sigma_sq=1.0, warn_tolerance=1.4
+            ).status
+            == "PASS"
+        )
+
+    @pytest.mark.parametrize("warn_tolerance", [0.0, -1.0, float("nan")])
+    def test_warn_tolerance_must_be_positive(self, warn_tolerance: float) -> None:
+        with pytest.raises(ValueError, match="warn_tolerance"):
+            check_against_ar1_bounds(1.0, phi=0.9, sigma_sq=1.0, warn_tolerance=warn_tolerance)
 
     def test_pass_when_within_range(self) -> None:
         """PASS when model MSE is reasonably above theoretical."""

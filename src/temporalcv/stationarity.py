@@ -39,6 +39,7 @@ from statsmodels.tsa.stattools import adfuller, kpss
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import as_vector, check_option
 
 
 class StationarityConclusion(Enum):
@@ -166,7 +167,8 @@ def adf_test(
     -----
     [T1] Dickey & Fuller (1979) JASA 74(366), 427-431.
     """
-    arr = np.asarray(series).ravel()
+    check_option("regression", regression, ("c", "ct", "ctt", "n"))
+    arr = as_vector(series, "series", allow_empty=True, allow_nan=True)
 
     if len(arr) < 20:
         raise ValueError(f"Series too short for ADF test: n={len(arr)}, need >= 20")
@@ -246,7 +248,8 @@ def kpss_test(
     """
     import warnings
 
-    arr = np.asarray(series).ravel()
+    check_option("regression", regression, ("c", "ct"))
+    arr = as_vector(series, "series", allow_empty=True, allow_nan=True)
 
     if len(arr) < 20:
         raise ValueError(f"Series too short for KPSS test: n={len(arr)}, need >= 20")
@@ -315,7 +318,8 @@ def pp_test(
     """
     from statsmodels.tsa.stattools import adfuller
 
-    arr = np.asarray(series).ravel()
+    check_option("regression", regression, ("c", "ct", "n"))
+    arr = as_vector(series, "series", allow_empty=True, allow_nan=True)
 
     if len(arr) < 20:
         raise ValueError(f"Series too short for PP test: n={len(arr)}, need >= 20")
@@ -391,7 +395,8 @@ def check_stationarity(
     - KPSS has low power against alternatives close to stationarity
     - Together they provide more robust inference
     """
-    arr = np.asarray(series).ravel()
+    check_option("regression", regression, ("c", "ct"))
+    arr = as_vector(series, "series", allow_empty=True, allow_nan=True)
 
     # Map regression to ADF format (ADF uses 'ctt' for quadratic, KPSS doesn't)
     adf_regression = regression
@@ -467,7 +472,7 @@ def difference_until_stationary(
     >>> d
     1
     """
-    arr: np.ndarray = np.asarray(series).ravel()
+    arr: np.ndarray = as_vector(series, "series", allow_empty=True, allow_nan=True)
 
     for d in range(max_diff + 1):
         if d > 0:

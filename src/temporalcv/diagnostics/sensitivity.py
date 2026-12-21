@@ -18,6 +18,7 @@ import numpy as np
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option, fresh_copy
 from temporalcv.cv import WalkForwardCV
 
 
@@ -99,8 +100,16 @@ def gap_sensitivity_analysis(
     Parameters
     ----------
     model : sklearn estimator
-        Model with fit(X, y) and predict(X) methods. Must be cloneable
-        (support sklearn's clone or have __init__ that accepts same params).
+        Model with fit(X, y) and predict(X) methods. Each fold is fitted on a
+        fresh copy (``sklearn.base.clone``, or ``copy.deepcopy`` for an object
+        without ``get_params``); the object passed in is never fitted. A model
+        that can be neither cloned nor copied raises ``TypeError``.
+
+        .. versionchanged:: 2.5.0
+           Through 2.4.1 an object that ``clone`` refused was fitted itself,
+           fold after fold, so its state carried from one gap to the next and a
+           gap's metric depended on its place in ``gap_range``. An error raised
+           by the model was also turned into NaN; it propagates now.
     X : ArrayLike
         Features array of shape (n_samples, n_features)
     y : ArrayLike
@@ -134,8 +143,8 @@ def gap_sensitivity_analysis(
 
     Notes
     -----
-    The function uses fresh model instances at each gap to avoid state
-    contamination. For models with random state, results may vary slightly.
+    The function fits a fresh copy of the model in every fold of every gap.
+    For models with random state, results may vary slightly.
 
     Example
     -------
@@ -164,7 +173,8 @@ def gap_sensitivity_analysis(
     compute_dm_influence : Complementary influence diagnostics.
     gate_temporal_boundary : Verify gap meets requirements.
     """
-    from sklearn.base import clone
+    check_option("metric", metric, ("mae", "rmse", "mse"))
+    check_option("window_type", window_type, ("expanding", "sliding"))
 
     X = np.asarray(X)
     y = np.asarray(y)
@@ -173,57 +183,44 @@ def gap_sensitivity_analysis(
     if len(gap_values) == 0:
         raise ValueError("gap_range must contain at least one value")
 
-    len(y)
     metrics_list = []
 
     for gap in gap_values:
+        # An invalid gap or window is the caller's error and raises here.
+        cv = WalkForwardCV(
+            n_splits=n_splits,
+            window_type=window_type,
+            window_size=window_size,
+            extra_gap=int(gap),
+            test_size=1,
+        )
         try:
-            cv = WalkForwardCV(
-                n_splits=n_splits,
-                window_type=window_type,
-                window_size=window_size,
-                extra_gap=gap,
-                test_size=1,
-            )
-
-            # Verify we can create valid splits
-            actual_splits = cv.get_n_splits(X)
-            if actual_splits == 0:
-                # Not enough data for this gap
-                metrics_list.append(np.nan)
-                continue
-
-            # Collect predictions across folds
-            errors = []
-            for train_idx, test_idx in cv.split(X):
-                # Clone model for fresh state
-                try:
-                    model_clone = clone(model)
-                except TypeError:
-                    # If clone fails, use model directly (risk of state contamination)
-                    model_clone = model
-
-                model_clone.fit(X[train_idx], y[train_idx])
-                preds = model_clone.predict(X[test_idx])
-
-                fold_errors = y[test_idx] - preds
-                errors.extend(fold_errors)
-
-            errors_arr = np.array(errors)
-
-            # Compute metric
-            if metric == "mae":
-                metric_value = float(np.mean(np.abs(errors_arr)))
-            elif metric == "rmse":
-                metric_value = float(np.sqrt(np.mean(errors_arr**2)))
-            else:  # mse
-                metric_value = float(np.mean(errors_arr**2))
-
-            metrics_list.append(metric_value)
-
+            folds = list(cv.split(X))
         except ValueError:
-            # Invalid CV configuration for this gap
+            # The data do not hold n_splits folds at this gap. Only the splitter's
+            # error is turned into NaN; an error raised by the model propagates.
             metrics_list.append(np.nan)
+            continue
+
+        errors: list[float] = []
+        for train_idx, test_idx in folds:
+            # A fresh copy per fold: the caller's object is never fitted, so a gap's
+            # metric does not depend on the gaps scored before it.
+            fold_model = fresh_copy(model)
+            fold_model.fit(X[train_idx], y[train_idx])
+            preds = fold_model.predict(X[test_idx])
+            errors.extend(y[test_idx] - preds)
+
+        errors_arr = np.array(errors)
+
+        if metric == "mae":
+            metric_value = float(np.mean(np.abs(errors_arr)))
+        elif metric == "rmse":
+            metric_value = float(np.sqrt(np.mean(errors_arr**2)))
+        else:  # mse
+            metric_value = float(np.mean(errors_arr**2))
+
+        metrics_list.append(metric_value)
 
     metrics = np.array(metrics_list)
 
