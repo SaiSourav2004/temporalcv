@@ -226,6 +226,8 @@ in `docs/audits/2026-12-08/evidence/`.
   7,560 automatic configurations compared, the 2,169 that yielded folds in 2.4.1 yield the same
   folds, and 1,650 more yield folds. In the audit's grid (`splitters/e15_purged_walkforward.py`)
   467 configurations raised although an explicit `test_size` fits; none does now.
+- `BlockedTimeSeriesCV`'s docstring says that the newest `n_samples % block_size` rows are in no
+  fold. The folds are unchanged.
 - **Small p-values are no longer rounded to zero.** `dm_test`, `cw_test`, `pt_test`, `gw_test` and
   `forecast_encompassing_test` take upper tails from the survival function, not from `1 − cdf`.
   Against R's `forecast::dm.test` on identical data, two p-values that were returned as 0 are now

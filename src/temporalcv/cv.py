@@ -1275,6 +1275,12 @@ class BlockedTimeSeriesCV(BaseCrossValidator):  # type: ignore[misc]
     ``block_size``/``test_blocks`` are validated as ``>= 1`` at construction (the original
     accepted ``0``, which silently produced empty test folds or a ``ZeroDivisionError``).
 
+    Only whole blocks are used: the data are cut into ``n_samples // block_size`` blocks
+    from row 0, and the newest ``n_samples % block_size`` rows are in no fold. With 110
+    rows and ``block_size=20``, rows 100 to 109 are neither trained on nor tested. Choose
+    ``block_size`` to divide ``n_samples``, or drop the oldest rows, when the most recent
+    observations matter.
+
     Parameters
     ----------
     n_splits : int, default=5

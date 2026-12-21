@@ -417,6 +417,17 @@ class TestBehavioral:
         # The test windows are those of the expanding splitter.
         assert [te.tolist() for _, te in slid] == [te.tolist() for _, te in exp]
 
+    def test_blocked_leaves_the_rows_past_the_last_whole_block_unused(self) -> None:
+        """The docstring's example: 110 rows in blocks of 20 leave rows 100..109 in no fold."""
+        folds = list(BlockedTimeSeriesCV(n_splits=3, block_size=20).split(np.arange(110)))
+        used = set().union(*(set(tr.tolist()) | set(te.tolist()) for tr, te in folds))
+        assert max(used) == 99
+        assert [(int(tr[0]), int(tr[-1]), int(te[0]), int(te[-1])) for tr, te in folds] == [
+            (0, 19, 40, 59),
+            (0, 39, 60, 79),
+            (0, 59, 80, 99),
+        ]
+
     def test_expanding_window_grows(self) -> None:
         X = np.arange(150).reshape(-1, 1)
         exp = [len(tr) for tr, _ in TimeSeriesCrossValidator(n_splits=3, expanding=True).split(X)]
