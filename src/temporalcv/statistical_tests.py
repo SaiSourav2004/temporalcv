@@ -511,30 +511,111 @@ def compute_hac_variance(
 
 
 # =============================================================================
+# Option checks and tail probabilities
+# =============================================================================
+
+
+def _check_option(name: str, value: object, allowed: tuple[str, ...]) -> None:
+    """Raise ``ValueError`` unless ``value`` is one of the ``allowed`` strings."""
+    if not isinstance(value, str) or value not in allowed:
+        accepted = ", ".join(repr(a) for a in allowed)
+        raise ValueError(f"{name} must be one of {accepted}; got {value!r}.")
+
+
+_ALTERNATIVES = ("two-sided", "less", "greater")
+_LOSSES = ("squared", "absolute")
+_VARIANCE_METHODS = ("hac", "self_normalized")
+
+
+def _tail_pvalue(statistic: float, alternative: str, dist: Any, **shape: float) -> float:
+    """
+    P-value of ``statistic`` under the symmetric null distribution ``dist``.
+
+    ``dist`` is a scipy distribution such as ``stats.norm`` or ``stats.t``, and
+    ``shape`` its shape arguments (``df`` for Student's t). The distribution is
+    not frozen: freezing costs several times the test itself.
+
+    Upper tails come from the survival function. ``1 - cdf`` cannot represent a
+    tail below about 1e-16 and returns 0 there.
+    """
+    if alternative == "two-sided":
+        return float(2 * dist.sf(abs(statistic), **shape))
+    if alternative == "less":
+        return float(dist.cdf(statistic, **shape))
+    if alternative == "greater":
+        return float(dist.sf(statistic, **shape))
+    raise ValueError(
+        f"alternative must be one of 'two-sided', 'less', 'greater'; got {alternative!r}."
+    )
+
+
+# =============================================================================
 # Self-Normalized Variance Estimation
 # =============================================================================
 
 
-# Critical values for self-normalized DM test [T2]
-# Non-standard limiting distribution: W(1)² / ∫₀¹ W(r)² dr
-# Values derived from simulation (Shao 2010, Lobato 2001)
+# Critical values for the self-normalized statistic t = sqrt(n) * mean(d) / sqrt(V_n) [T1]
+# Its limit is W(1) / sqrt(∫₀¹ B(r)² dr), with B a Brownian bridge (Lobato 2001; Shao 2010).
+# - Two-sided: the square roots of Lobato's (2001, Table 1) values 28.31, 45.40 and 99.76
+#   for the squared statistic.
+# - One-sided: a recorded simulation, 400,000 paths of 2,000 steps, with 95% Monte Carlo
+#   intervals 3.856-3.897, 5.303-5.358 and 8.516-8.636
+#   (docs/audits/2026-12-08/evidence/resolve/r3_sn_critical_values.py). The limit is symmetric,
+#   so the one-sided value at alpha is the two-sided value at 2 * alpha.
 _SN_CRITICAL_VALUES = {
     # (alternative, alpha): critical_value
-    ("two-sided", 0.01): 3.24,
-    ("two-sided", 0.05): 2.22,
-    ("two-sided", 0.10): 1.82,
-    ("one-sided", 0.01): 2.70,
-    ("one-sided", 0.05): 1.95,
-    ("one-sided", 0.10): 1.60,
+    ("two-sided", 0.01): 9.988,
+    ("two-sided", 0.05): 6.738,
+    ("two-sided", 0.10): 5.321,
+    ("one-sided", 0.01): 8.572,
+    ("one-sided", 0.05): 5.331,
+    ("one-sided", 0.10): 3.876,
 }
+
+# Points of the same tail below 1%, used only to interpolate p-values. Keys are two-sided
+# levels; the one-sided level is half. From a simulation of 4,000,000 paths of 2,000 steps
+# (tests/known_answer/test_sn_critical_values.py, _simulate_limit with seed 20261221), with
+# 95% Monte Carlo intervals 11.39-11.45, 13.20-13.30 and 14.56-14.68. The same run gives
+# 5.323, 6.749 and 10.019 at 10%, 5% and 1%, against Lobato's 5.321, 6.738 and 9.988.
+_SN_FAR_TAIL = {0.005: 11.42, 0.002: 13.25, 0.001: 14.62}
+
+
+def _sn_tail_points(sided: str) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Statistics, ascending, and their tail probabilities for one alternative.
+
+    The limit is symmetric, so ``P(|t| > x) = 2 P(t > x)`` and each table lends its
+    values to the other: the one-sided value at level a is a two-sided point at 2a.
+    Where both tables give the same level, the alternative's own value is used, so
+    its tabulated critical values are reproduced exactly.
+    """
+    two_sided = sided == "two-sided"
+    value_at: dict[float, float] = {1.0 if two_sided else 0.5: 0.0}
+    for (kind, alpha), value in _SN_CRITICAL_VALUES.items():
+        if kind != sided:
+            value_at[2.0 * alpha if two_sided else alpha / 2.0] = value
+    for (kind, alpha), value in _SN_CRITICAL_VALUES.items():
+        if kind == sided:
+            value_at[alpha] = value
+    for alpha, value in _SN_FAR_TAIL.items():
+        value_at[alpha if two_sided else alpha / 2.0] = value
+
+    levels = np.array(sorted(value_at, reverse=True))
+    return np.array([value_at[level] for level in levels]), levels
+
+
+_SN_TAIL_POINTS = {sided: _sn_tail_points(sided) for sided in ("two-sided", "one-sided")}
 
 
 def compute_self_normalized_variance(d: ArrayLike) -> float:
     """
-    Compute self-normalized variance using partial sums.
+    Compute the self-normalizer of a series from its partial sums.
 
-    This estimator is robust to bandwidth selection and cannot produce
-    negative variance, unlike HAC estimators.
+    The self-normalizer needs no bandwidth and cannot be negative, unlike HAC
+    estimators. It is not a consistent variance estimate: it converges to
+    the long-run variance times a random variable, so the statistic built on it,
+    ``sqrt(n) * mean(d) / sqrt(V)``, has a non-normal limit with its own critical
+    values (two-sided 5.321, 6.738 and 9.988 at 10%, 5% and 1%).
 
     Parameters
     ----------
@@ -544,7 +625,9 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
     Returns
     -------
     float
-        Self-normalized variance estimate (always >= 0)
+        The self-normalizer V (always >= 0). It is of the order of the long-run
+        variance, not of the variance of the mean: do not divide by its root
+        without the factor ``sqrt(n)``.
 
     Notes
     -----
@@ -556,12 +639,15 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
 
     where :math:`S_k = \\sum_{t=1}^{k} (d_t - \\bar{d})` are partial sums.
 
-    Key advantages over HAC [T1]:
+    The test statistic is :math:`\\sqrt{n}\\,\\bar{d} / \\sqrt{V_n^{SN}}`, whose limit is
+    :math:`W(1) / \\sqrt{\\int_0^1 B(r)^2 dr}` with :math:`B` a Brownian bridge.
+
+    Compared with HAC [T1]:
     1. No bandwidth selection required
     2. Cannot produce negative variance
-    3. Better size control in small samples
+    3. Less size distortion under strong autocorrelation
 
-    Trade-off: Slightly lower power than well-tuned HAC.
+    Trade-off: lower power than a well-chosen HAC bandwidth (Shao 2010).
 
     Complexity: O(n)
 
@@ -591,12 +677,35 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
     return float(variance)
 
 
+def _sn_tail(abs_stat: float, sided: str) -> float:
+    """
+    Interpolate the upper-tail probability of the self-normalized statistic.
+
+    Linear in the statistic between the points of ``_SN_TAIL_POINTS``, from 1 (or
+    0.5 for a one-sided test) at a statistic of 0. Beyond the last point it stays
+    at that point's level, the smallest tabulated.
+    """
+    statistics, levels = _SN_TAIL_POINTS[sided]
+    return float(np.interp(abs_stat, statistics, levels))
+
+
 def _sn_pvalue(statistic: float, alternative: str) -> float:
     """
-    Compute p-value for self-normalized test statistic.
+    Compute an approximate p-value for the self-normalized statistic.
 
-    Uses linear interpolation between critical values. For values
-    outside the table, uses conservative bounds.
+    The statistic is ``sqrt(n) * mean(d) / sqrt(V)``. Its limit has no closed
+    form, so the p-value is interpolated linearly between tabulated points of
+    the tail. It is exact at the tabulated critical values, so decisions at 10%,
+    5% and 1% are exact. Elsewhere it is an upper bound on the tail probability,
+    because the tail of the limit is convex: at a statistic of 2.5 the true
+    two-sided p-value is about 0.38 and this function reports 0.48.
+
+    The table ends at a two-sided level of 0.001. A two-sided p-value is never
+    reported below 0.001, nor a one-sided one below 0.0005 or above 0.9995.
+
+    A one-sided p-value is half the two-sided one for a statistic on the side of
+    the alternative. Between 3.876 and 6.738 the two differ by up to 0.7%, because
+    the tables record one quantile as 5.321 and as 5.331.
 
     Parameters
     ----------
@@ -612,45 +721,14 @@ def _sn_pvalue(statistic: float, alternative: str) -> float:
     """
     abs_stat = abs(statistic)
 
-    # Determine one-sided or two-sided
-    key_prefix = "two-sided" if alternative == "two-sided" else "one-sided"
+    if alternative == "two-sided":
+        return _sn_tail(abs_stat, "two-sided")
 
-    # Get critical values
-    cv_01 = _SN_CRITICAL_VALUES[(key_prefix, 0.01)]
-    cv_05 = _SN_CRITICAL_VALUES[(key_prefix, 0.05)]
-    cv_10 = _SN_CRITICAL_VALUES[(key_prefix, 0.10)]
-
-    # Approximate p-value by interpolation
-    if abs_stat >= cv_01:
-        pvalue = 0.01  # Very significant
-    elif abs_stat >= cv_05:
-        # Interpolate between 0.01 and 0.05
-        pvalue = 0.01 + (0.05 - 0.01) * (cv_01 - abs_stat) / (cv_01 - cv_05)
-    elif abs_stat >= cv_10:
-        # Interpolate between 0.05 and 0.10
-        pvalue = 0.05 + (0.10 - 0.05) * (cv_05 - abs_stat) / (cv_05 - cv_10)
-    else:
-        # Not significant at 0.10 level
-        # Use conservative linear extrapolation
-        pvalue = min(1.0, 0.10 + (0.90) * (cv_10 - abs_stat) / cv_10)
-
-    # For one-sided tests, adjust based on sign of statistic
-    # The interpolated pvalue is based on |statistic| using one-sided critical values
-    if alternative == "less":
-        # H1: model 1 better (lower loss) => d_bar < 0 => statistic < 0
-        if statistic > 0:
-            # Statistic in wrong direction - not significant at all
-            pvalue = 1.0
-        # else: statistic <= 0, keep pvalue from one-sided critical values
-    elif alternative == "greater":
-        # H1: model 2 better => d_bar > 0 => statistic > 0
-        if statistic < 0:
-            # Statistic in wrong direction - not significant at all
-            pvalue = 1.0
-        # else: statistic >= 0, keep pvalue from one-sided critical values
-    # else: two-sided, keep pvalue as computed from two-sided critical values
-
-    return float(np.clip(pvalue, 0.0, 1.0))
+    # One-sided. The limit is symmetric about zero, so the p-value is 0.5 at a
+    # statistic of zero, and 1 - p for a statistic of the opposite sign.
+    tail = _sn_tail(abs_stat, "one-sided")
+    toward_alternative = statistic <= 0 if alternative == "less" else statistic >= 0
+    return tail if toward_alternative else 1.0 - tail
 
 
 # =============================================================================
@@ -783,6 +861,10 @@ def dm_test(
     compute_hac_variance : HAC variance estimator used internally.
     compute_dm_influence : Identify high-influence observations in DM test.
     """
+    _check_option("alternative", alternative, _ALTERNATIVES)
+    _check_option("loss", loss, _LOSSES)
+    _check_option("variance_method", variance_method, _VARIANCE_METHODS)
+
     errors_1 = np.asarray(errors_1, dtype=np.float64)
     errors_2 = np.asarray(errors_2, dtype=np.float64)
 
@@ -820,20 +902,12 @@ def dm_test(
     if loss == "squared":
         loss_1 = errors_1**2
         loss_2 = errors_2**2
-    elif loss == "absolute":
+    else:  # absolute
         loss_1 = np.abs(errors_1)
         loss_2 = np.abs(errors_2)
-    else:
-        raise ValueError(f"Unknown loss function: {loss}. Use 'squared' or 'absolute'.")
 
     d = loss_1 - loss_2  # Positive = model 1 has higher loss (worse)
     d_bar = float(np.mean(d))
-
-    # Validate variance_method
-    if variance_method not in ("hac", "self_normalized"):
-        raise ValueError(
-            f"Unknown variance_method: {variance_method}. Use 'hac' or 'self_normalized'."
-        )
 
     # Branch variance computation based on method
     if variance_method == "self_normalized":
@@ -861,8 +935,9 @@ def dm_test(
                 variance_method=variance_method,
             )
 
-        # Self-normalized DM statistic
-        dm_stat = d_bar / np.sqrt(var_d)
+        # Self-normalized DM statistic: sqrt(n) * mean / sqrt(V). V is of the order of
+        # the long-run variance, so without sqrt(n) the statistic shrinks like n^(-1/2).
+        dm_stat = np.sqrt(n) * d_bar / np.sqrt(var_d)
 
         # Use non-standard distribution for p-value [T1]
         # Note: Harvey correction not applicable for self-normalized
@@ -936,22 +1011,10 @@ def dm_test(
     # Otherwise use normal distribution (Diebold & Mariano 1995)
     if harvey_correction:
         # t-distribution with df = n - 1 for small-sample inference
-        if alternative == "two-sided":
-            pvalue = 2 * (1 - stats.t.cdf(abs(dm_stat), df=n - 1))
-        elif alternative == "less":
-            pvalue = stats.t.cdf(dm_stat, df=n - 1)
-        else:  # greater
-            pvalue = 1 - stats.t.cdf(dm_stat, df=n - 1)
+        pvalue = _tail_pvalue(float(dm_stat), alternative, stats.t, df=n - 1)
     else:
         # Normal distribution for large-sample asymptotic inference
-        if alternative == "two-sided":
-            pvalue = 2 * (1 - stats.norm.cdf(abs(dm_stat)))
-        elif alternative == "less":
-            # H1: Model 1 better (lower loss) => d_bar < 0 => dm_stat < 0
-            pvalue = stats.norm.cdf(dm_stat)
-        else:  # greater
-            # H1: Model 2 better => d_bar > 0 => dm_stat > 0
-            pvalue = 1 - stats.norm.cdf(dm_stat)
+        pvalue = _tail_pvalue(float(dm_stat), alternative, stats.norm)
 
     return DMTestResult(
         statistic=float(dm_stat),
@@ -1028,10 +1091,18 @@ def gw_test(
 
     1. Compute loss differential: d_t = L(e1_t) - L(e2_t)
     2. Construct instrument matrix: X = [1, d_{t-1}, ..., d_{t-τ}]
-    3. Demean loss differential: Z_t = d_t - d̄
-    4. Regress 1 on (Z × X) via OLS
-    5. Compute GW = T × R²
+    3. Form Z_t = X_t × d_t (the loss differential is not demeaned)
+    4. Regress 1 on Z via OLS
+    5. Compute GW = T × R², with the uncentered R²
     6. P-value from χ²(q) where q = 1 + τ
+
+    The statistic is a Wald test, so it has no direction. The ``"less"`` and
+    ``"greater"`` alternatives are a heuristic: they halve the p-value when the
+    mean loss differential has the stated sign and return 1.0 otherwise.
+
+    The test is valid for one-step forecasts only. For h-step forecasts the
+    products Z_t are autocorrelated up to lag h - 1, which this version does not
+    account for, and it over-rejects.
 
     **Interpretation**:
 
@@ -1042,13 +1113,14 @@ def gw_test(
     **Relationship to DM Test**:
 
     The DM test is a special case testing unconditional mean: E[d_t] = 0.
-    GW extends this to test: E[d_t | X_{t-1}] = 0.
+    GW extends this to test: E[d_t | X_{t-1}] = 0. The constant is one of the
+    instruments, so a difference in average loss alone also rejects.
 
     | DM Result | GW Result | Interpretation |
     |-----------|-----------|----------------|
     | Not sig   | Not sig   | No difference in predictive ability |
-    | Sig       | Sig       | Model unconditionally and conditionally better |
-    | Sig       | Not sig   | Better on average, but not predictably |
+    | Sig       | Sig       | The models differ on average, and possibly conditionally |
+    | Sig       | Not sig   | Weak evidence: GW spends power on the lag instruments |
     | Not sig   | **Sig**   | **Equal average, but performance is predictable!** |
 
     **Minimum Sample Size**:
@@ -1088,6 +1160,9 @@ def gw_test(
     --------
     dm_test : Unconditional predictive ability test.
     """
+    _check_option("alternative", alternative, _ALTERNATIVES)
+    _check_option("loss", loss, _LOSSES)
+
     # Convert to numpy arrays
     errors_1 = np.asarray(errors_1, dtype=np.float64)
     errors_2 = np.asarray(errors_2, dtype=np.float64)
@@ -1142,11 +1217,9 @@ def gw_test(
     if loss == "squared":
         loss_1: np.ndarray = errors_1**2
         loss_2: np.ndarray = errors_2**2
-    elif loss == "absolute":
+    else:  # absolute
         loss_1 = np.abs(errors_1)
         loss_2 = np.abs(errors_2)
-    else:
-        raise ValueError(f"Unknown loss function: {loss}. Use 'squared' or 'absolute'.")
 
     d = loss_1 - loss_2  # Positive = model 1 has higher loss (worse)
     d_bar = float(np.mean(d))
@@ -1163,13 +1236,11 @@ def gw_test(
     # Current period loss differential (aligned with instruments)
     d_current = d[n_lags:]
 
-    # Demean loss differential
-    d_mean = np.mean(d_current)
-    d_demeaned = d_current - d_mean
-
-    # Element-wise multiplication: Z_t * X_t for each observation
-    # This creates the regressors for the auxiliary regression
-    Z = d_demeaned[:, np.newaxis] * X  # Shape: (n_effective, q)
+    # Z_t = h_t * d_t, the regressors of the auxiliary regression. The loss
+    # differential is not demeaned (Giacomini and White, Corollary 2): the
+    # constant in h_t carries the unconditional moment E[d_t] = 0, and demeaning
+    # would set that column's sum to zero.
+    Z = d_current[:, np.newaxis] * X  # Shape: (n_effective, q)
 
     # Auxiliary regression: regress 1 on Z
     # Per Giacomini & White (2006), test statistic is T × R² from this regression
@@ -1221,10 +1292,10 @@ def gw_test(
     # Compute p-value from chi-squared distribution
     if alternative == "two-sided":
         # Two-sided test: use chi-squared directly
-        pvalue = 1 - stats.chi2.cdf(gw_stat, df=q)
+        pvalue = stats.chi2.sf(gw_stat, df=q)
     else:
         # One-sided tests: adjust based on direction
-        base_pvalue = 1 - stats.chi2.cdf(gw_stat, df=q)
+        base_pvalue = stats.chi2.sf(gw_stat, df=q)
 
         if alternative == "less":
             # H1: Model 1 conditionally better (lower loss given past)
@@ -1265,7 +1336,7 @@ def cw_test(
     predictions_unrestricted: ArrayLike,
     predictions_restricted: ArrayLike,
     h: int = 1,
-    loss: Literal["squared", "absolute"] = "squared",
+    loss: Literal["squared"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
     harvey_correction: bool = True,
     variance_method: Literal["hac", "self_normalized"] = "hac",
@@ -1295,8 +1366,10 @@ def cw_test(
         Point forecasts from restricted model.
     h : int, default=1
         Forecast horizon. Used for HAC bandwidth (h-1) and Harvey adjustment.
-    loss : {"squared", "absolute"}, default="squared"
-        Loss function for computing the loss differential d_t.
+    loss : {"squared"}, default="squared"
+        Loss function for computing the loss differential d_t. Only squared
+        error is supported: the Clark-West adjustment is derived for it.
+        ``"absolute"`` raises ``ValueError``.
     alternative : {"two-sided", "less", "greater"}, default="two-sided"
         Alternative hypothesis:
         - "two-sided": Models have different accuracy
@@ -1385,6 +1458,18 @@ def cw_test(
     dm_test : Unconditional predictive ability test (for non-nested models).
     gw_test : Conditional predictive ability test.
     """
+    _check_option("alternative", alternative, _ALTERNATIVES)
+    _check_option("variance_method", variance_method, _VARIANCE_METHODS)
+    requested_loss: str = loss  # typed Literal["squared"]; callers may still pass another string
+    if isinstance(requested_loss, str) and requested_loss == "absolute":
+        raise ValueError(
+            "cw_test supports loss='squared' only. The Clark-West adjustment, the squared "
+            "difference of the two forecasts, is derived for squared-error loss. Subtracting "
+            "it from a difference of absolute errors mixes units, so the statistic changed, "
+            "and could change sign, when y was rescaled."
+        )
+    _check_option("loss", loss, ("squared",))
+
     # Convert to numpy arrays
     errors_unrestricted = np.asarray(errors_unrestricted, dtype=np.float64)
     errors_restricted = np.asarray(errors_restricted, dtype=np.float64)
@@ -1434,15 +1519,9 @@ def cw_test(
             f"Small samples may not satisfy asymptotic normality assumption."
         )
 
-    # Compute loss differential (unadjusted)
-    if loss == "squared":
-        loss_unrestricted: np.ndarray = errors_unrestricted**2
-        loss_restricted: np.ndarray = errors_restricted**2
-    elif loss == "absolute":
-        loss_unrestricted = np.abs(errors_unrestricted)
-        loss_restricted = np.abs(errors_restricted)
-    else:
-        raise ValueError(f"Unknown loss function: {loss}. Use 'squared' or 'absolute'.")
+    # Compute loss differential (unadjusted), squared-error loss
+    loss_unrestricted: np.ndarray = errors_unrestricted**2
+    loss_restricted: np.ndarray = errors_restricted**2
 
     # Unadjusted loss differential
     # Positive = unrestricted model has higher loss (appears worse)
@@ -1450,7 +1529,6 @@ def cw_test(
     mean_d_unadjusted = float(np.mean(d_unadjusted))
 
     # Clark-West adjustment term: (ŷ_r - ŷ_u)²
-    # This is always squared regardless of loss function
     pred_diff = predictions_restricted - predictions_unrestricted
     adjustment = pred_diff**2
     mean_adjustment = float(np.mean(adjustment))
@@ -1464,12 +1542,13 @@ def cw_test(
         # HAC variance with bandwidth h-1 for MA(h-1) structure
         bandwidth = max(0, h - 1)
         variance = compute_hac_variance(d_adjusted, bandwidth=bandwidth)
-    elif variance_method == "self_normalized":
+    else:  # self_normalized
         variance = compute_self_normalized_variance(d_adjusted)
-    else:
-        raise ValueError(
-            f"Unknown variance method: {variance_method}. Use 'hac' or 'self_normalized'."
-        )
+
+    # The Harvey et al. (1997) factor corrects the HAC variance at h > 1. It does
+    # not apply to the self-normalized statistic.
+    self_normalized = variance_method == "self_normalized"
+    harvey_applied = harvey_correction and h > 1 and not self_normalized
 
     # Handle zero variance
     if variance <= 0 or np.isnan(variance):
@@ -1486,7 +1565,7 @@ def cw_test(
             n=n,
             loss=loss,
             alternative=alternative,
-            harvey_adjusted=harvey_correction,
+            harvey_adjusted=harvey_applied,
             mean_loss_diff=mean_d_unadjusted,
             mean_loss_diff_adjusted=mean_d_adjusted,
             adjustment_magnitude=mean_adjustment,
@@ -1494,11 +1573,13 @@ def cw_test(
         )
 
     # Compute test statistic
-    se = np.sqrt(variance)
-    cw_stat = mean_d_adjusted / se
+    if self_normalized:
+        # sqrt(n) * mean / sqrt(V): the self-normalizer is not divided by n.
+        cw_stat = np.sqrt(n) * mean_d_adjusted / np.sqrt(variance)
+    else:
+        cw_stat = mean_d_adjusted / np.sqrt(variance)
 
-    # Apply Harvey et al. (1997) small-sample correction
-    if harvey_correction and h > 1:
+    if harvey_applied:
         # Adjustment factor: sqrt((n + 1 - 2h + h(h-1)/n) / n)
         adjustment_factor = np.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
         cw_stat = cw_stat * adjustment_factor
@@ -1508,14 +1589,9 @@ def cw_test(
     # Compute p-value from standard normal distribution
     # Under H0, CW statistic is asymptotically N(0,1)
     if variance_method == "hac":
-        if alternative == "two-sided":
-            pvalue = 2 * (1 - stats.norm.cdf(abs(cw_stat)))
-        elif alternative == "less":
-            # H1: Unrestricted model is better (lower loss) → mean_d_adjusted < 0
-            pvalue = stats.norm.cdf(cw_stat)
-        else:  # greater
-            # H1: Restricted model is better → mean_d_adjusted > 0
-            pvalue = 1 - stats.norm.cdf(cw_stat)
+        # "less": the unrestricted model is better (mean_d_adjusted < 0);
+        # "greater": the restricted model is better (mean_d_adjusted > 0).
+        pvalue = _tail_pvalue(cw_stat, alternative, stats.norm)
     else:  # self_normalized
         # Use self-normalized critical values
         pvalue = _sn_pvalue(cw_stat, alternative)
@@ -1529,7 +1605,7 @@ def cw_test(
         n=n,
         loss=loss,
         alternative=alternative,
-        harvey_adjusted=harvey_correction and h > 1,
+        harvey_adjusted=harvey_applied,
         mean_loss_diff=mean_d_unadjusted,
         mean_loss_diff_adjusted=mean_d_adjusted,
         adjustment_magnitude=mean_adjustment,
@@ -1688,6 +1764,7 @@ def pt_test(
         # Note: The * 4 factor is a [T3] approximation for 3-class case
         var_p_hat = p_star * (1 - p_star) / n_effective
         var_p_star = p_star * (1 - p_star) / n_effective * 4
+        var_total = var_p_hat + var_p_star
 
     else:
         # 2-class: exclude zeros (undefined direction)
@@ -1720,22 +1797,31 @@ def pt_test(
         # Expected accuracy under independence
         p_star = p_y_pos * p_x_pos + (1 - p_y_pos) * (1 - p_x_pos)
 
-        # Variance estimates (2-class formula from PT 1992, equation 8) [T1]
+        # Variance estimates, Pesaran and Timmermann (1992) [T1]:
+        #   V(P_hat)  = P*(1 - P*) / n
+        #   V(P*_hat) = (2 p_y - 1)^2 p_x (1 - p_x) / n + (2 p_x - 1)^2 p_y (1 - p_y) / n
+        #               + 4 p_y p_x (1 - p_y)(1 - p_x) / n^2
+        #   S_n = (P_hat - P*_hat) / sqrt(V(P_hat) - V(P*_hat))
+        # P*_hat is estimated from the same sample, so its variance is subtracted.
         var_p_hat = p_star * (1 - p_star) / n_effective
         term1 = (2 * p_y_pos - 1) ** 2 * p_x_pos * (1 - p_x_pos) / n_effective
         term2 = (2 * p_x_pos - 1) ** 2 * p_y_pos * (1 - p_y_pos) / n_effective
-        term3 = 4 * p_y_pos * p_x_pos * (1 - p_y_pos) * (1 - p_x_pos) / n_effective
+        term3 = 4 * p_y_pos * p_x_pos * (1 - p_y_pos) * (1 - p_x_pos) / n_effective**2
         var_p_star = term1 + term2 + term3
-
-    # Total variance under null
-    var_total = var_p_hat + var_p_star
+        if p_y_pos in (0.0, 1.0) or p_x_pos in (0.0, 1.0):
+            # A direction that never changes: the two variances are equal, so their
+            # difference is exactly zero. Computed in floating point it can come out
+            # as a small positive number, so it is set here.
+            var_total = 0.0
+        else:
+            var_total = var_p_hat - var_p_star
 
     if var_total <= 0:
         warnings.warn(
-            f"PT test total variance is non-positive (var_total={var_total:.2e}). "
-            "This can occur with degenerate probability estimates. "
-            "Returning pvalue=1.0 (cannot reject null). "
-            "Check that predictions have variance.",
+            f"PT test variance is non-positive (var_total={var_total:.2e}). "
+            "This occurs when the predicted or the actual direction never changes, "
+            "so the sample holds no evidence about directional skill. "
+            "Returning pvalue=1.0 (cannot reject null).",
             UserWarning,
             stacklevel=2,
         )
@@ -1751,8 +1837,9 @@ def pt_test(
     # PT statistic (z-score)
     pt_stat = (p_hat - p_star) / np.sqrt(var_total)
 
-    # One-sided p-value (testing if better than random)
-    pvalue = 1 - stats.norm.cdf(pt_stat)
+    # One-sided p-value (testing if better than random). The survival function
+    # keeps small p-values that 1 - cdf rounds to zero.
+    pvalue = stats.norm.sf(pt_stat)
 
     return PTTestResult(
         statistic=float(pt_stat),
@@ -1777,18 +1864,21 @@ class MultiModelComparisonResult:
     Attributes
     ----------
     pairwise_results : Dict[Tuple[str, str], DMTestResult]
-        Mapping from (model_a, model_b) to DM test result.
-        Tests are ordered so model_a vs model_b tests if A is better (lower loss).
+        Mapping from (model_a, model_b) to the two-sided DM test result.
+        In each key model_a is the model with the lower mean loss, so the
+        statistic is negative.
     best_model : str
         Model with lowest mean loss.
     bonferroni_alpha : float
-        Corrected significance level (alpha / n_comparisons).
+        ``alpha / n_comparisons``: the level Holm's procedure applies to the
+        smallest p-value. Larger p-values meet larger thresholds.
     original_alpha : float
-        Original significance level before Bonferroni correction.
+        The family-wise significance level requested.
     model_rankings : List[Tuple[str, float]]
         Models sorted by mean loss (ascending), with (name, mean_loss) pairs.
     significant_pairs : List[Tuple[str, str]]
-        Pairs where model_a is significantly better than model_b at corrected alpha.
+        Pairs whose difference Holm's step-down procedure finds significant at
+        ``original_alpha``; model_a is the one with the lower mean loss.
 
     Examples
     --------
@@ -1846,14 +1936,15 @@ class MultiModelComparisonResult:
 
     @property
     def n_significant(self) -> int:
-        """Number of significant differences at Bonferroni-corrected level."""
+        """Number of differences that Holm's procedure finds significant."""
         return len(self.significant_pairs)
 
     def summary(self) -> str:
         """Generate human-readable summary of comparison results."""
         lines = [
             f"Multi-Model Comparison ({len(self.model_rankings)} models, {self.n_comparisons} pairs)",
-            f"Bonferroni-corrected α = {self.bonferroni_alpha:.4f} (original α = {self.original_alpha:.2f})",
+            f"Two-sided tests, Holm step-down at α = {self.original_alpha:.2f} "
+            f"(smallest p-value compared with {self.bonferroni_alpha:.4f})",
             "",
             "Model Rankings (by mean loss):",
         ]
@@ -1870,7 +1961,7 @@ class MultiModelComparisonResult:
                 result = self.pairwise_results[(model_a, model_b)]
                 lines.append(f"  {model_a} > {model_b}: p={result.pvalue:.4f}")
         else:
-            lines.append("No significant differences at corrected α level.")
+            lines.append("No significant differences after the Holm correction.")
 
         return "\n".join(lines)
 
@@ -1891,10 +1982,10 @@ def compare_multiple_models(
     harvey_correction: bool = True,
 ) -> MultiModelComparisonResult:
     """
-    Compare multiple models using pairwise DM tests with Bonferroni correction.
+    Compare multiple models using pairwise two-sided DM tests with Holm's correction.
 
-    Performs all pairwise comparisons and applies Bonferroni correction to
-    control family-wise error rate.
+    Performs all pairwise comparisons and applies Holm's step-down procedure,
+    which controls the family-wise error rate at ``alpha``.
 
     Parameters
     ----------
@@ -1904,7 +1995,7 @@ def compare_multiple_models(
     h : int, default=1
         Forecast horizon for DM test HAC bandwidth.
     alpha : float, default=0.05
-        Significance level (before Bonferroni correction).
+        Family-wise significance level.
     loss : {"squared", "absolute"}, default="squared"
         Loss function for DM test.
     harvey_correction : bool, default=True
@@ -1922,8 +2013,16 @@ def compare_multiple_models(
 
     Notes
     -----
-    Bonferroni correction: α_corrected = α / n_comparisons where
-    n_comparisons = n_models * (n_models - 1) / 2.
+    Every pair is tested two-sided. Which model of a pair has the lower loss is
+    read from the same data, so a one-sided test in that direction would reject
+    twice as often as its level.
+
+    Holm's step-down procedure (Holm 1979): sort the m = k(k-1)/2 p-values in
+    ascending order and compare the i-th smallest with α / (m - i + 1). Stop at
+    the first that exceeds its threshold; the pairs before it are significant.
+    The smallest p-value meets α / m, the Bonferroni level, reported as
+    ``bonferroni_alpha``. Holm's procedure rejects every pair that Bonferroni's
+    rejects, and sometimes more.
 
     For k models, there are k(k-1)/2 pairwise comparisons:
     - 2 models: 1 comparison
@@ -1931,8 +2030,10 @@ def compare_multiple_models(
     - 5 models: 10 comparisons
     - 10 models: 45 comparisons
 
-    Alternative multiple testing corrections (e.g., Holm, FDR) could be
-    more powerful but Bonferroni is most conservative and widely accepted.
+    References
+    ----------
+    Holm, S. (1979). A simple sequentially rejective multiple test procedure.
+    Scandinavian Journal of Statistics, 6(2), 65-70.
 
     Examples
     --------
@@ -1956,6 +2057,8 @@ def compare_multiple_models(
     --------
     dm_test : Pairwise comparison between two models.
     """
+    _check_option("loss", loss, _LOSSES)
+
     model_names = list(errors_dict.keys())
     n_models = len(model_names)
 
@@ -1987,31 +2090,36 @@ def compare_multiple_models(
     n_comparisons = n_models * (n_models - 1) // 2
     bonferroni_alpha = alpha / n_comparisons
 
-    # Run all pairwise DM tests
+    # Run all pairwise DM tests, two-sided: the direction of each pair is read
+    # from the same data, so a one-sided test would double its error rate.
     pairwise_results: dict[tuple[str, str], DMTestResult] = {}
-    significant_pairs: list[tuple[str, str]] = []
 
     for i, name_a in enumerate(model_names):
         for name_b in model_names[i + 1 :]:
-            # Order so lower-loss model is first (tests if A is better)
+            # Order the key so the lower-loss model is first
             if mean_losses[name_a] < mean_losses[name_b]:
                 better, worse = name_a, name_b
             else:
                 better, worse = name_b, name_a
 
-            result = dm_test(
+            pairwise_results[(better, worse)] = dm_test(
                 errors_dict[better],
                 errors_dict[worse],
                 h=h,
                 loss=loss,
-                alternative="less",  # Test if better model has lower loss
+                alternative="two-sided",
                 harvey_correction=harvey_correction,
             )
 
-            pairwise_results[(better, worse)] = result
-
-            if result.pvalue < bonferroni_alpha:
-                significant_pairs.append((better, worse))
+    # Holm's step-down: the i-th smallest p-value (i = 0, 1, ...) is compared
+    # with alpha / (m - i); stop at the first that exceeds its threshold.
+    rejected: set[tuple[str, str]] = set()
+    by_pvalue = sorted(pairwise_results, key=lambda pair: pairwise_results[pair].pvalue)
+    for i, pair in enumerate(by_pvalue):
+        if not pairwise_results[pair].pvalue <= alpha / (n_comparisons - i):
+            break  # also stops at a p-value that is not a number
+        rejected.add(pair)
+    significant_pairs = [pair for pair in pairwise_results if pair in rejected]
 
     return MultiModelComparisonResult(
         pairwise_results=pairwise_results,
@@ -2442,6 +2550,10 @@ def compare_horizons(
     dm_test : Underlying test for each horizon.
     compare_models_horizons : Multi-model version.
     """
+    _check_option("alternative", alternative, _ALTERNATIVES)
+    _check_option("loss", loss, _LOSSES)
+    _check_option("variance_method", variance_method, _VARIANCE_METHODS)
+
     errors_1 = np.asarray(errors_1, dtype=np.float64)
     errors_2 = np.asarray(errors_2, dtype=np.float64)
 
@@ -2551,6 +2663,8 @@ def compare_models_horizons(
     compare_multiple_models : Multi-model comparison at single horizon.
     compare_horizons : Two-model comparison across horizons.
     """
+    _check_option("loss", loss, _LOSSES)
+
     # Validate inputs
     model_names = tuple(errors_dict.keys())
     if len(model_names) < 2:
@@ -2603,9 +2717,10 @@ class EncompassingTestResult:
     Attributes
     ----------
     lambda_coef : float
-        Regression coefficient λ. If λ ≠ 0, B contains information not in A.
+        Coefficient λ of the regression of A's errors on (ŷ_B - ŷ_A), with no
+        constant. If λ ≠ 0, B contains information not in A.
     statistic : float
-        t-statistic for H₀: λ = 0
+        MHLN statistic for H₀: λ = 0 (Harvey, Leybourne and Newbold 1998)
     pvalue : float
         P-value for the test
     encompasses : bool
@@ -2672,6 +2787,47 @@ class BidirectionalEncompassingResult:
         return result_to_dict(self)
 
 
+def _mhln_statistic(error_a: np.ndarray, error_b: np.ndarray, h: int) -> float:
+    """
+    Modified encompassing statistic of Harvey, Leybourne and Newbold (1998).
+
+    A Diebold-Mariano-type statistic on ``d_t = e_A,t * (e_A,t - e_B,t)``, whose
+    mean is zero when forecast A encompasses forecast B. The long-run variance
+    of ``d`` uses the autocovariances up to lag ``h - 1`` with unit weights, and
+    the statistic carries the small-sample factor of Harvey, Leybourne and
+    Newbold (1997). Compare it with Student's t on ``n - 1`` degrees of freedom.
+
+    When ``d`` does not vary the statistic has no denominator. It is then ``nan``
+    if ``d`` is zero throughout, which is what identical forecasts give, and
+    infinite with the sign of ``d`` otherwise, because a constant non-zero ``d``
+    contradicts the null without sampling error.
+    """
+    d = error_a * (error_a - error_b)
+    n = d.size
+    if np.ptp(d) == 0.0:
+        return float("nan") if d[0] == 0.0 else float(np.copysign(np.inf, d[0]))
+    centred = d - d.mean()
+    gamma = np.array([np.dot(centred[k:], centred[: n - k]) / n for k in range(h)])
+
+    variance = float(gamma[0] + 2.0 * gamma[1:].sum())
+    if variance <= 0 and gamma[0] > 0:
+        # Unit weights do not guarantee a positive estimate. Bartlett weights do.
+        warnings.warn(
+            f"Encompassing test: the long-run variance with unit weights to lag {h - 1} "
+            f"is non-positive ({variance:.2e}). Using Bartlett weights instead, which "
+            "makes the test reject more often than its nominal level.",
+            UserWarning,
+            stacklevel=3,
+        )
+        weights = 1.0 - np.arange(1, h) / h
+        variance = float(gamma[0] + 2.0 * np.dot(weights, gamma[1:]))
+    if variance <= 0:
+        return float("nan")
+
+    correction = np.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
+    return float(d.mean() / np.sqrt(variance / n) * correction)
+
+
 def forecast_encompassing_test(
     actual: ArrayLike,
     forecast_a: ArrayLike,
@@ -2683,13 +2839,17 @@ def forecast_encompassing_test(
     """
     Harvey-Leybourne-Newbold forecast encompassing test.
 
-    Tests whether forecast A encompasses forecast B by regressing A's errors
-    on the forecast differential:
+    Tests whether forecast A encompasses forecast B. The combination weight λ
+    is the coefficient of A's errors on the forecast differential, with no
+    constant:
 
-        e_A,t = α + λ(ŷ_B,t - ŷ_A,t) + ε_t
+        e_A,t = λ(ŷ_B,t - ŷ_A,t) + ε_t
 
     If λ = 0, forecast A encompasses B (B adds no information).
     If λ ≠ 0, B contains information not in A → consider combining.
+
+    The statistic is the modified statistic MHLN of Harvey, Leybourne and
+    Newbold (1998) at every horizon.
 
     Parameters
     ----------
@@ -2700,12 +2860,16 @@ def forecast_encompassing_test(
     forecast_b : np.ndarray
         Forecasts from model B
     h : int, default=1
-        Forecast horizon (for HAC variance correction)
+        Forecast horizon. The errors of an optimal h-step forecast are
+        autocorrelated to lag ``h - 1``, and the variance in the statistic
+        uses the autocovariances to that lag.
     alpha : float, default=0.05
         Significance level for encompassing decision
     alternative : str, default="two-sided"
-        - "two-sided": λ ≠ 0 (test if forecasts differ)
-        - "a-encompasses-b": λ = 0 (null is A encompasses B)
+        The null is λ = 0 (A encompasses B) in both cases.
+
+        - "two-sided": the alternative is λ ≠ 0
+        - "a-encompasses-b": the alternative is λ > 0 (one-sided)
 
     Returns
     -------
@@ -2714,12 +2878,33 @@ def forecast_encompassing_test(
 
     Notes
     -----
-    [T1] The test regresses e_A on (ŷ_B - ŷ_A). Under H₀ (A encompasses B),
-    λ = 0 since the forecast differential adds no explanatory power.
+    [T1] Under H₀ (A encompasses B), λ = 0: the forecast differential explains
+    none of A's error, and the best combination (1-λ)ŷ_A + λŷ_B is ŷ_A itself.
 
-    The optimal combined forecast is: (1-λ)ŷ_A + λŷ_B
+    With ``d_t = e_A,t (e_A,t - e_B,t) = e_A,t (ŷ_B,t - ŷ_A,t)``, the null is
+    E[d] = 0, and the statistic is
 
-    For h > 1, uses HAC standard errors (Newey-West with bandwidth h-1).
+        MHLN = sqrt((n + 1 - 2h + h(h-1)/n) / n) * mean(d) / sqrt(V / n),
+        V = γ_0 + 2 (γ_1 + ... + γ_{h-1}),
+
+    where γ_k are the autocovariances of ``d``. It is compared with t(n-1), and
+    it does not depend on the units of the data. At ``h = 1`` it is the
+    one-sample t-statistic of ``d``. If ``V`` is not positive, Bartlett weights
+    are used with a warning.
+
+    ``lambda_coef`` is Σ e_A (ŷ_B - ŷ_A) / Σ (ŷ_B - ŷ_A)², so that
+    mean(d) = λ̂ · mean((ŷ_B - ŷ_A)²): the estimate and the statistic have the
+    same sign and the same zero.
+
+    The regression has no constant, because the combination has none. If A is
+    biased and B differs from A on average, B corrects part of the bias, λ is
+    not zero, and the test rejects. Remove a known bias from both forecasts
+    first if the question is whether B adds information beyond a level shift.
+
+    Until 2.4.1 the ``h = 1`` statistic was the t-statistic of an OLS regression
+    with a constant. Its standard error assumed errors of constant conditional
+    variance: with a volatility common to both forecasts' errors it rejected a
+    true null in 32% to 40% of samples at the 5% level.
 
     Examples
     --------
@@ -2741,59 +2926,77 @@ def forecast_encompassing_test(
          Tests for Forecast Encompassing. Journal of Business &
          Economic Statistics, 16(2), 254-259.
     """
-    actual = np.asarray(actual)
-    forecast_a = np.asarray(forecast_a)
-    forecast_b = np.asarray(forecast_b)
+    _check_option("alternative", alternative, ("two-sided", "a-encompasses-b"))
+
+    # float64 before any arithmetic: integer inputs overflow in the products below
+    actual = np.asarray(actual, dtype=np.float64)
+    forecast_a = np.asarray(forecast_a, dtype=np.float64)
+    forecast_b = np.asarray(forecast_b, dtype=np.float64)
 
     n = len(actual)
     if n < 20:
         raise ValueError(f"Need at least 20 observations, got {n}")
     if len(forecast_a) != n or len(forecast_b) != n:
         raise ValueError("All arrays must have same length")
+    for name, values in (
+        ("actual", actual),
+        ("forecast_a", forecast_a),
+        ("forecast_b", forecast_b),
+    ):
+        if not np.all(np.isfinite(values)):
+            raise ValueError(
+                f"{name} contains NaN or infinite values. Clean data before processing."
+            )
+    if h < 1:
+        raise ValueError(f"h must be >= 1, got {h}")
+    if h >= n:
+        raise ValueError(f"h must be less than the number of observations ({n}), got {h}")
 
     # Compute errors and forecast differential
     error_a = actual - forecast_a
     diff = forecast_b - forecast_a  # ŷ_B - ŷ_A
 
-    # OLS regression: e_A = α + λ(ŷ_B - ŷ_A) + ε
-    # Using normal equations for simplicity
-    X = np.column_stack([np.ones(n), diff])
-    beta = np.linalg.lstsq(X, error_a, rcond=None)[0]
-    lambda_coef = beta[1]
+    # λ of e_A = λ (ŷ_B - ŷ_A) + ε, the regression without a constant. It is the
+    # coefficient MHLN tests: mean(d) = lambda * mean(diff**2).
+    sum_sq_diff = float(np.dot(diff, diff))
+    lambda_coef = float(np.dot(error_a, diff)) / sum_sq_diff if sum_sq_diff > 0 else 0.0
 
-    # Residuals
-    residuals = error_a - X @ beta
-
-    # HAC variance for λ coefficient
-    # Var(β̂) = (X'X)^(-1) X' Ω X (X'X)^(-1) where Ω is HAC
-    XtX_inv = np.linalg.inv(X.T @ X)
-
-    # Use HAC for h > 1, otherwise use standard OLS variance
-    if h > 1:
-        bandwidth = h - 1
-        # Compute "meat" of sandwich estimator using HAC
-        u_X = residuals[:, np.newaxis] * X  # n x 2 matrix of u_t * X_t
-        # HAC on each column
-        meat = np.zeros((2, 2))
-        for i in range(2):
-            for j in range(2):
-                # Compute covariance with HAC
-                u_X[:, i] * u_X[:, j] / n
-                meat[i, j] = compute_hac_variance(u_X[:, i] * u_X[:, j], bandwidth=bandwidth) * n
-        var_beta = XtX_inv @ meat @ XtX_inv
-    else:
-        # Standard OLS variance: σ² (X'X)^(-1)
-        sigma2 = np.sum(residuals**2) / (n - 2)
-        var_beta = sigma2 * XtX_inv
-
-    se_lambda = np.sqrt(var_beta[1, 1])
-    t_stat = lambda_coef / se_lambda
+    # MHLN (Harvey, Leybourne and Newbold 1998): a DM-type statistic on
+    # d_t = e_A,t (e_A,t - e_B,t), with t(n-1). It has no units.
+    t_stat = _mhln_statistic(error_a, actual - forecast_b, h)
+    df = n - 1
+    if np.isinf(t_stat):
+        warnings.warn(
+            "Encompassing test: e_A * (e_A - e_B) is constant and not zero, so the "
+            "statistic is infinite and the p-value is 0 or 1. Check the inputs: "
+            "real forecast errors do not give a constant product.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if np.isnan(t_stat):
+        warnings.warn(
+            "Encompassing test: e_A * (e_A - e_B) is zero throughout or has no usable "
+            "variance, so the statistic is undefined. The two forecasts may be "
+            "identical. Returning pvalue=1.0.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return EncompassingTestResult(
+            lambda_coef=lambda_coef,
+            statistic=float("nan"),
+            pvalue=1.0,
+            encompasses=True,
+            optimal_weight_b=lambda_coef,
+            direction="a_encompasses_b",
+            n=n,
+            h=h,
+        )
 
     # P-value
     if alternative == "two-sided":
-        pvalue = 2 * (1 - stats.t.cdf(abs(t_stat), df=n - 2))
+        pvalue = 2 * stats.t.sf(abs(t_stat), df=df)
     else:  # a-encompasses-b (one-sided)
-        pvalue = 1 - stats.t.cdf(t_stat, df=n - 2)
+        pvalue = stats.t.sf(t_stat, df=df)
 
     encompasses = pvalue >= alpha
 
@@ -3136,6 +3339,8 @@ def reality_check_test(
     [T1] Politis, D.N. & Romano, J.P. (1994). The Stationary Bootstrap.
          JASA, 89(428), 1303-1313.
     """
+    _check_option("loss", loss, _LOSSES)
+
     benchmark_errors = np.asarray(benchmark_errors)
     n = len(benchmark_errors)
 
@@ -3288,6 +3493,8 @@ def spa_test(
     [T1] Hansen, P.R. (2005). A Test for Superior Predictive Ability.
          Journal of Business & Economic Statistics, 23(4), 365-380.
     """
+    _check_option("loss", loss, _LOSSES)
+
     benchmark_errors = np.asarray(benchmark_errors)
     n = len(benchmark_errors)
 

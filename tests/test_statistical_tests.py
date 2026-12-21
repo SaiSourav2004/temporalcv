@@ -371,7 +371,7 @@ class TestDMTest:
         """Should raise error with invalid loss function."""
         errors_1, errors_2 = correlated_errors
 
-        with pytest.raises(ValueError, match="Unknown loss"):
+        with pytest.raises(ValueError, match="loss must be one of 'squared', 'absolute'"):
             dm_test(errors_1, errors_2, loss="invalid")  # type: ignore
 
     def test_invalid_horizon(self, correlated_errors: tuple) -> None:
@@ -452,8 +452,11 @@ class TestPTTest:
         # Persistence predicts 0 (no change)
         predicted = np.zeros(n)
 
-        # Without threshold: persistence always wrong (sign of 0 is 0)
-        pt_test(actual, predicted, move_threshold=None)
+        # Without threshold: the predicted direction never changes, so the sample
+        # holds no evidence about directional skill and the test says so.
+        with pytest.warns(UserWarning, match="variance is non-positive"):
+            result_2class = pt_test(actual, predicted, move_threshold=None)
+        assert result_2class.pvalue == 1.0
 
         # With threshold: persistence gets credit for "FLAT" predictions
         result_thresh = pt_test(actual, predicted, move_threshold=0.5)
@@ -551,11 +554,12 @@ class TestIntegration:
 
 class TestPTTestVarianceRegression:
     """
-    Regression test for PT test variance formula fix.
+    Regression tests for the two-class PT variance.
 
-    Bug: n_effective**2 denominator instead of n_effective (2025-12-23)
-    Impact: P-values were too small (anticonservative), test rejected H0 too often.
-    Fix: Changed n_effective**2 to n_effective per PT 1992 equation 8.
+    History: a change of 2025-12-23 divided every term of V(P*_hat) by n, and the code
+    added V(P*_hat) to V(P_hat). Pesaran and Timmermann (1992) subtract it, and its third
+    term carries n^-2. With the sum the test rejected about 1% of null samples at the 5%
+    level. Release 2.5.0 uses the paper's formula (#79).
     """
 
     def test_variance_scales_with_n(self) -> None:
@@ -594,66 +598,52 @@ class TestPTTestVarianceRegression:
 
     def test_50_50_accuracy_not_significant(self) -> None:
         """
-        Random guessing (50% accuracy) should not be significant.
+        Independent predictions are rejected about 5% of the time at the 5% level.
 
-        With bug, even random data could appear significant due to
-        underestimated variance.
+        A single null sample proves nothing: a calibrated test rejects one in twenty.
+        (The sample of seed 123 used here until 2.4.1 has accuracy 0.59 and p = 0.036.)
         """
         rng = np.random.default_rng(123)
-        n = 100
+        n, reps = 100, 1000
 
-        # Pure random: 50% correct direction expected
-        actual = rng.standard_normal(n)
-        predicted = rng.standard_normal(n)  # Independent of actual
+        pvalues = []
+        accuracies = []
+        for _ in range(reps):
+            result = pt_test(rng.standard_normal(n), rng.standard_normal(n))
+            pvalues.append(result.pvalue)
+            accuracies.append(result.accuracy)
 
-        result = pt_test(actual, predicted)
-
-        # Should NOT be significant (p > 0.05)
-        assert result.pvalue > 0.05, (
-            f"Random guessing should not be significant, but p={result.pvalue:.4f}"
-        )
-        # Accuracy should be near 50%
-        assert 0.35 < result.accuracy < 0.65, (
-            f"Random accuracy should be near 50%, got {result.accuracy:.2f}"
-        )
+        rate = float(np.mean(np.array(pvalues) <= 0.05))
+        assert 0.03 <= rate <= 0.07, f"rejection rate {rate:.3f} under the null"
+        assert 0.48 < float(np.mean(accuracies)) < 0.52
 
     def test_2class_variance_formula_correct(self) -> None:
         """
-        Verify 2-class variance formula matches PT 1992 equation 8.
+        The statistic uses V(P_hat) - V(P*_hat), with the n^-2 term (PT 1992).
 
-        V(P*) = term1 + term2 + term3 where all terms have 1/n denominator.
+        Hand-worked cases are in tests/known_answer/test_pt_paper_values.py.
         """
         rng = np.random.default_rng(456)
         n = 100
 
-        # Create data where we can manually verify variance (2-class = no zeros)
         actual = rng.choice([-1.0, 1.0], size=n)
         predicted = actual * rng.choice([1.0, -1.0], size=n, p=[0.7, 0.3])
 
-        # pt_test auto-detects 2-class when move_threshold is None and no zeros
         result = pt_test(actual, predicted)
 
-        # Manual calculation of expected variance components
-        nonzero = actual != 0
-        n_eff = int(np.sum(nonzero))
-        p_y_pos = float(np.mean(actual[nonzero] > 0))
-        p_x_pos = float(np.mean(predicted[nonzero] > 0))
-        p_star = p_y_pos * p_x_pos + (1 - p_y_pos) * (1 - p_x_pos)
+        p_y = float(np.mean(actual > 0))
+        p_x = float(np.mean(predicted > 0))
+        p_star = p_y * p_x + (1 - p_y) * (1 - p_x)
+        var_p_hat = p_star * (1 - p_star) / n
+        var_p_star = (
+            (2 * p_y - 1) ** 2 * p_x * (1 - p_x) / n
+            + (2 * p_x - 1) ** 2 * p_y * (1 - p_y) / n
+            + 4 * p_y * p_x * (1 - p_y) * (1 - p_x) / n**2
+        )
+        expected = (result.accuracy - p_star) / np.sqrt(var_p_hat - var_p_star)
 
-        # Correct formula: all terms have 1/n_eff (not 1/n_eff²)
-        var_p_hat = p_star * (1 - p_star) / n_eff
-        term1 = (2 * p_y_pos - 1) ** 2 * p_x_pos * (1 - p_x_pos) / n_eff
-        term2 = (2 * p_x_pos - 1) ** 2 * p_y_pos * (1 - p_y_pos) / n_eff
-        term3 = 4 * p_y_pos * p_x_pos * (1 - p_y_pos) * (1 - p_x_pos) / n_eff
-        expected_var = var_p_hat + term1 + term2 + term3
-
-        # Variance should be O(1/n), not O(1/n²)
-        # For n=100, variance should be O(0.01), not O(0.0001)
-        assert expected_var > 1e-4, f"Variance {expected_var:.6f} is too small (likely n² bug)"
-
-        # Also verify that the test produces a reasonable result
-        assert 0 < result.pvalue < 1, f"P-value should be in (0,1), got {result.pvalue}"
-        assert result.n == n_eff, f"Expected n={n_eff}, got {result.n}"
+        assert result.n == n
+        assert result.statistic == pytest.approx(expected, rel=1e-10)
 
 
 # =============================================================================
@@ -910,7 +900,7 @@ class TestCompareMultipleModels:
             assert isinstance(dm_result, DMTestResult)
             assert 0 <= dm_result.pvalue <= 1
             assert dm_result.n == n
-            assert dm_result.alternative == "less"  # Tests if first is better
+            assert dm_result.alternative == "two-sided"  # direction is read from the data
 
 
 # =============================================================================
@@ -1074,7 +1064,7 @@ class TestDMTestSelfNormalized:
         errors_1 = rng.normal(0, 1, n)
         errors_2 = rng.normal(0, 1.5, n)
 
-        with pytest.raises(ValueError, match="Unknown variance_method"):
+        with pytest.raises(ValueError, match="variance_method must be one of"):
             dm_test(errors_1, errors_2, variance_method="unknown")  # type: ignore
 
     def test_harvey_not_applied_for_sn(self) -> None:
@@ -1386,7 +1376,7 @@ class TestGWTest:
         """Should raise error with invalid loss function."""
         errors_1, errors_2 = correlated_errors
 
-        with pytest.raises(ValueError, match="Unknown loss"):
+        with pytest.raises(ValueError, match="loss must be one of 'squared', 'absolute'"):
             gw_test(errors_1, errors_2, loss="invalid")  # type: ignore
 
     def test_nan_in_errors_1(self) -> None:
@@ -1850,7 +1840,7 @@ class TestCWTest:
         # Restricted is better, so mean_loss_diff_adjusted > 0 (unrestricted has higher loss)
 
     def test_absolute_loss(self) -> None:
-        """Should work with absolute loss function."""
+        """Absolute loss raises: the Clark-West adjustment is derived for squared loss (#97)."""
         from temporalcv.statistical_tests import cw_test
 
         rng = np.random.default_rng(42)
@@ -1863,16 +1853,14 @@ class TestCWTest:
         errors_restricted = actuals[1:] - preds_restricted
         errors_unrestricted = actuals[1:] - preds_unrestricted
 
-        result = cw_test(
-            errors_unrestricted=errors_unrestricted,
-            errors_restricted=errors_restricted,
-            predictions_unrestricted=preds_unrestricted,
-            predictions_restricted=preds_restricted,
-            loss="absolute",
-        )
-
-        assert result.loss == "absolute"
-        assert isinstance(result.statistic, float)
+        with pytest.raises(ValueError, match="supports loss='squared' only"):
+            cw_test(
+                errors_unrestricted=errors_unrestricted,
+                errors_restricted=errors_restricted,
+                predictions_unrestricted=preds_unrestricted,
+                predictions_restricted=preds_restricted,
+                loss="absolute",  # type: ignore[arg-type]
+            )
 
     def test_harvey_correction_applied(self) -> None:
         """Should apply Harvey correction for h > 1."""
@@ -2125,7 +2113,7 @@ class TestCWTest:
         errors = rng.normal(0, 1, n)
         preds = np.ones(n)
 
-        with pytest.raises(ValueError, match="Unknown loss function"):
+        with pytest.raises(ValueError, match="loss must be one of 'squared'"):
             cw_test(
                 errors_unrestricted=errors,
                 errors_restricted=errors,
