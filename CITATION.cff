@@ -7,7 +7,7 @@ authors:
   - family-names: Behring
     given-names: Brandon
 repository-code: "https://github.com/brandon-behring/temporalcv"
-url: "https://temporalcv.readthedocs.io"
+url: "https://brandon-behring.github.io/temporalcv/"
 license: MIT
 version: "2.4.0"
 date-released: "2026-12-17"

@@ -93,7 +93,7 @@ all = [
 
 [project.urls]
 Homepage = "https://github.com/brandon-behring/temporalcv"
-Documentation = "https://github.com/brandon-behring/temporalcv#readme"
+Documentation = "https://brandon-behring.github.io/temporalcv/"
 Repository = "https://github.com/brandon-behring/temporalcv"
 Issues = "https://github.com/brandon-behring/temporalcv/issues"
 
