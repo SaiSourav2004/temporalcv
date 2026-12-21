@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No unreleased changes.
+### Fixed
+
+- `compute_crps` now returns mean empirical CRPS. For a standard normal forecast at zero,
+  the score changes from about 0.684 to 0.2337. The previous energy distance could favor
+  forecasts with too little spread. Recompute stored scores before comparing models across
+  versions ([#84](https://github.com/brandon-behring/temporalcv/issues/84)).
 
 ---
 

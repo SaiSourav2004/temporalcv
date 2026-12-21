@@ -14,7 +14,6 @@ Knowledge Tiers
 [T1] CRPS as proper scoring rule (Gneiting & Raftery 2007)
 [T1] Interval score (Gneiting & Raftery 2007, equation 43)
 [T2] CRPS sample approximation (standard practice when CDF unavailable)
-[T3] scipy.stats CRPS availability detection (implementation detail)
 
 Example
 -------
@@ -179,8 +178,9 @@ def compute_crps(
     For sample-based approximation:
         CRPS ≈ mean|samples - y| - 0.5 * mean|samples_i - samples_j|
 
-    This implementation uses scipy.stats.energy_distance if available,
-    otherwise falls back to a sample-based approximation.
+    Each sample has equal mass. The empirical score includes all ordered
+    pairs, including self-pairs. A single sample gives absolute error.
+    Sorting each row takes O(m log m) time and O(m) extra space for m samples.
 
     Lower CRPS indicates better probabilistic calibration. CRPS has the
     same units as the observations.
@@ -215,52 +215,22 @@ def compute_crps(
             f"Got {n_obs} actuals but {forecast_samples.shape[0]} sample rows"
         )
 
-    if n_obs == 0:
+    n_samples = forecast_samples.shape[1]
+    if n_obs == 0 or n_samples == 0:
         raise ValueError("Arrays cannot be empty")
 
-    # Try to use scipy for energy distance (more efficient)
-    try:
-        from scipy import stats
+    # CRPS is twice the integral of pinball loss over quantile levels.
+    # The empirical quantile is constant on each interval of width 1/m,
+    # so the loss is linear there and midpoint integration is exact.
+    levels = (np.arange(n_samples) + 0.5) / n_samples
+    total = 0.0
+    for actual, samples in zip(actuals, forecast_samples):
+        errors = actual - np.sort(samples)
+        # Reversing the levels gives 1 - levels without subtracting near 1.
+        weights = np.where(errors >= 0, levels, levels[::-1])
+        total += float(np.mean(weights * np.abs(errors)))
 
-        # Check if energy_distance is available (scipy >= 1.0)
-        if hasattr(stats, "energy_distance"):
-            crps_values = np.zeros(n_obs)
-            for i in range(n_obs):
-                # Energy distance between samples and point mass at actual
-                samples = forecast_samples[i]
-                actual_point = np.array([actuals[i]])
-                crps_values[i] = stats.energy_distance(samples, actual_point)
-            return float(np.mean(crps_values))
-    except ImportError:
-        pass
-
-    # Fallback: sample-based CRPS approximation
-    # CRPS = E|X - y| - 0.5 * E|X - X'|
-    crps_values = np.zeros(n_obs)
-
-    for i in range(n_obs):
-        samples = forecast_samples[i]
-        y = actuals[i]
-
-        # E|X - y|
-        term1 = np.mean(np.abs(samples - y))
-
-        # E|X - X'| using all pairs
-        n_samples = len(samples)
-        if n_samples > 1:
-            # Efficient computation using sorted samples
-            sorted_samples = np.sort(samples)
-            # E|X - X'| = 2 * sum_i (2*i - n - 1) * x_{(i)} / n^2
-            indices = np.arange(1, n_samples + 1)
-            term2 = (
-                2 * np.sum((2 * indices - n_samples - 1) * sorted_samples) / (n_samples * n_samples)
-            )
-        else:
-            term2 = 0.0
-
-        crps_values[i] = term1 - 0.5 * abs(term2)
-
-    return float(np.mean(crps_values))
+    return 2.0 * (total / n_obs)
 
 
 def compute_interval_score(

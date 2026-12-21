@@ -662,7 +662,7 @@ Compute Continuous Ranked Probability Score.
 
 **Notes**:
 - CRPS = E|X - y| - 0.5 * E|X - X'| where X, X' are forecast samples
-- Uses `scipy.stats.energy_distance` if available, otherwise sample approximation
+- Each row is an equally weighted empirical distribution. A single sample per row gives mean absolute error.
 - Proper scoring rule for probabilistic forecasts
 - Reference: Gneiting & Raftery (2007)
 
