@@ -84,24 +84,30 @@ in `docs/audits/2026-12-08/evidence/`.
     1.3% of samples. It is now rejected in 24%, 61% and 92%.
   - The test remains valid for one-step forecasts only. At `h > 1` it over-rejects; that is fixed
     in 2.6.0.
-- **`forecast_encompassing_test` at `h > 1`**
-  ([#82](https://github.com/brandon-behring/temporalcv/issues/82)). The statistic is now MHLN of
-  Harvey, Leybourne and Newbold (1998), compared with t(n − 1). The old sandwich variance was a
-  fourth-moment quantity, so the result depended on the units of the data.
-  - One sample (n = 200, h = 4): t = −7975.25, −6.24 and −0.0007 when y was multiplied by 0.01, 1
-    and 100. It is now −0.871116 at every scale.
-  - Two-sided rejection under the null over 12 designs (h = 2 and 4, n = 50 to 200, Gaussian and t₅
-    errors): 59% to 80% becomes 4.4% to 7.4% (`multistep/e4_enc_size.py`).
-  - `forecast_encompassing_bidirectional` inherits the fix, so its recommendation no longer depends
-    on units. The `h = 1` statistic and coefficient are unchanged.
-  - MHLN tests E[e_A (ŷ_B − ŷ_A)] = 0, the regression without a constant, and at `h > 1`
-    `lambda_coef` is now that regression's coefficient, Σ e_A (ŷ_B − ŷ_A) / Σ (ŷ_B − ŷ_A)², so the
-    estimate and the statistic agree in sign. The `h = 1` test keeps its constant. The two differ
-    when a forecast is biased: with e_A and ŷ_B − ŷ_A independent and each of mean 0.5 (n = 200,
-    h = 2), the `h > 1` test rejects in 64% of samples, because B offsets part of A's bias. Remove
-    a known bias first if that is not the question.
+- **`forecast_encompassing_test`** ([#82](https://github.com/brandon-behring/temporalcv/issues/82)).
+  The statistic is now MHLN of Harvey, Leybourne and Newbold (1998) at every horizon, compared with
+  t(n − 1). It tests E[e_A (ŷ_B − ŷ_A)] = 0, the regression of A's errors on the forecast
+  differential without a constant, and `lambda_coef` is that regression's coefficient,
+  Σ e_A (ŷ_B − ŷ_A) / Σ (ŷ_B − ŷ_A)².
+  - At `h > 1` the old sandwich variance was a fourth-moment quantity, so the result depended on the
+    units of the data. One sample (n = 200, h = 4): t = −7975.25, −6.24 and −0.0007 when y was
+    multiplied by 0.01, 1 and 100. It is now −0.871116 at every scale.
+  - At `h > 1`, two-sided rejection under the null over 12 designs (h = 2 and 4, n = 50 to 200,
+    Gaussian and t₅ errors): 59% to 80% becomes 4.4% to 7.4% (`multistep/e4_enc_size.py`).
+  - At `h = 1` the statistic was the t-statistic of an OLS regression with a constant, compared with
+    t(n − 2); its standard error assumed errors of constant conditional variance. It is now the
+    one-sample t-statistic of e_A (e_A − e_B). One sample (seed 21, n = 120): t = 9.5268 becomes
+    6.1145, and `lambda_coef` 0.5163 becomes 0.5259. With Gaussian errors both reject a true null in
+    about 5% of samples. With a volatility common to both forecasts' errors the old test rejected
+    32%, 36% and 40% at n = 50, 100 and 200; the new one rejects 2.6%, 2.6% and 3.8%.
+  - The null has no constant, because the combination (1 − λ)ŷ_A + λŷ_B has none. A biased A is
+    therefore not encompassing when B offsets part of the bias: with e_A and ŷ_B − ŷ_A independent
+    and each of mean 0.5 (n = 200, h = 2), the test rejects in 64% of samples. Remove a known bias
+    first if that is not the question.
   - A product e_A (e_A − e_B) that is constant and not zero gives an infinite statistic and p = 0,
-    with a warning. It was reported as "no variance" with p = 1.
+    with a warning. Identical forecasts give p = 1 with a warning at every horizon.
+  - `forecast_encompassing_bidirectional` inherits the changes, so its recommendation no longer
+    depends on units.
 - **Small p-values are no longer rounded to zero.** `dm_test`, `cw_test`, `pt_test`, `gw_test` and
   `forecast_encompassing_test` take upper tails from the survival function, not from `1 − cdf`.
   Against R's `forecast::dm.test` on identical data, two p-values that were returned as 0 are now

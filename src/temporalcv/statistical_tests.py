@@ -2717,9 +2717,10 @@ class EncompassingTestResult:
     Attributes
     ----------
     lambda_coef : float
-        Regression coefficient λ. If λ ≠ 0, B contains information not in A.
+        Coefficient λ of the regression of A's errors on (ŷ_B - ŷ_A), with no
+        constant. If λ ≠ 0, B contains information not in A.
     statistic : float
-        t-statistic for H₀: λ = 0
+        MHLN statistic for H₀: λ = 0 (Harvey, Leybourne and Newbold 1998)
     pvalue : float
         P-value for the test
     encompasses : bool
@@ -2839,17 +2840,16 @@ def forecast_encompassing_test(
     Harvey-Leybourne-Newbold forecast encompassing test.
 
     Tests whether forecast A encompasses forecast B. The combination weight λ
-    comes from regressing A's errors on the forecast differential:
+    is the coefficient of A's errors on the forecast differential, with no
+    constant:
 
-        e_A,t = α + λ(ŷ_B,t - ŷ_A,t) + ε_t
+        e_A,t = λ(ŷ_B,t - ŷ_A,t) + ε_t
 
     If λ = 0, forecast A encompasses B (B adds no information).
     If λ ≠ 0, B contains information not in A → consider combining.
 
-    At ``h = 1`` the statistic is the regression t-statistic of λ. At ``h > 1``
-    it is the modified statistic MHLN of Harvey, Leybourne and Newbold (1998),
-    which tests the same regression without the constant α. The two nulls agree
-    when the forecasts are unbiased and differ when they are not: see Notes.
+    The statistic is the modified statistic MHLN of Harvey, Leybourne and
+    Newbold (1998) at every horizon.
 
     Parameters
     ----------
@@ -2860,8 +2860,9 @@ def forecast_encompassing_test(
     forecast_b : np.ndarray
         Forecasts from model B
     h : int, default=1
-        Forecast horizon. For ``h > 1`` the errors of an optimal forecast
-        are autocorrelated to lag ``h - 1``, and the MHLN statistic is used.
+        Forecast horizon. The errors of an optimal h-step forecast are
+        autocorrelated to lag ``h - 1``, and the variance in the statistic
+        uses the autocovariances to that lag.
     alpha : float, default=0.05
         Significance level for encompassing decision
     alternative : str, default="two-sided"
@@ -2877,36 +2878,33 @@ def forecast_encompassing_test(
 
     Notes
     -----
-    [T1] The test regresses e_A on (ŷ_B - ŷ_A). Under H₀ (A encompasses B),
-    λ = 0 since the forecast differential adds no explanatory power.
+    [T1] Under H₀ (A encompasses B), λ = 0: the forecast differential explains
+    none of A's error, and the best combination (1-λ)ŷ_A + λŷ_B is ŷ_A itself.
 
-    The optimal combined forecast is: (1-λ)ŷ_A + λŷ_B
-
-    For ``h = 1`` the statistic is λ̂ over its OLS standard error, compared with
-    t(n-2). That standard error assumes errors with constant conditional variance.
-
-    For ``h > 1`` the statistic is MHLN: with ``d_t = e_A,t (e_A,t - e_B,t)``,
+    With ``d_t = e_A,t (e_A,t - e_B,t) = e_A,t (ŷ_B,t - ŷ_A,t)``, the null is
+    E[d] = 0, and the statistic is
 
         MHLN = sqrt((n + 1 - 2h + h(h-1)/n) / n) * mean(d) / sqrt(V / n),
         V = γ_0 + 2 (γ_1 + ... + γ_{h-1}),
 
     where γ_k are the autocovariances of ``d``. It is compared with t(n-1), and
-    it does not depend on the units of the data. If ``V`` is not positive,
-    Bartlett weights are used with a warning.
+    it does not depend on the units of the data. At ``h = 1`` it is the
+    one-sample t-statistic of ``d``. If ``V`` is not positive, Bartlett weights
+    are used with a warning.
 
-    The two horizons do not test the same null when a forecast is biased:
+    ``lambda_coef`` is Σ e_A (ŷ_B - ŷ_A) / Σ (ŷ_B - ŷ_A)², so that
+    mean(d) = λ̂ · mean((ŷ_B - ŷ_A)²): the estimate and the statistic have the
+    same sign and the same zero.
 
-    - ``h = 1`` tests λ = 0 in the regression with a constant, that is,
-      Cov(e_A, ŷ_B - ŷ_A) = 0. The constant absorbs a bias.
-    - ``h > 1`` tests E[e_A (ŷ_B - ŷ_A)] = 0, the regression without a constant,
-      which is the combination (1-λ)ŷ_A + λŷ_B exactly. If A is biased and B
-      differs from A on average, B corrects part of the bias, λ is not zero, and
-      the test rejects. ``lambda_coef`` is the no-constant estimate
-      Σ e_A (ŷ_B - ŷ_A) / Σ (ŷ_B - ŷ_A)² at ``h > 1`` and the with-constant OLS
-      estimate at ``h = 1``.
+    The regression has no constant, because the combination has none. If A is
+    biased and B differs from A on average, B corrects part of the bias, λ is
+    not zero, and the test rejects. Remove a known bias from both forecasts
+    first if the question is whether B adds information beyond a level shift.
 
-    Remove a known bias from both forecasts first if the question is whether B
-    adds information beyond a level shift.
+    Until 2.4.1 the ``h = 1`` statistic was the t-statistic of an OLS regression
+    with a constant. Its standard error assumed errors of constant conditional
+    variance: with a volatility common to both forecasts' errors it rejected a
+    true null in 32% to 40% of samples at the 5% level.
 
     Examples
     --------
@@ -2958,58 +2956,41 @@ def forecast_encompassing_test(
     error_a = actual - forecast_a
     diff = forecast_b - forecast_a  # ŷ_B - ŷ_A
 
-    # OLS regression: e_A = α + λ(ŷ_B - ŷ_A) + ε
-    # Using normal equations for simplicity
-    X = np.column_stack([np.ones(n), diff])
-    beta = np.linalg.lstsq(X, error_a, rcond=None)[0]
-    lambda_coef = beta[1]
+    # λ of e_A = λ (ŷ_B - ŷ_A) + ε, the regression without a constant. It is the
+    # coefficient MHLN tests: mean(d) = lambda * mean(diff**2).
+    sum_sq_diff = float(np.dot(diff, diff))
+    lambda_coef = float(np.dot(error_a, diff)) / sum_sq_diff if sum_sq_diff > 0 else 0.0
 
-    # Residuals
-    residuals = error_a - X @ beta
-
-    if h > 1:
-        # MHLN (Harvey, Leybourne and Newbold 1998): a DM-type statistic on
-        # d_t = e_A,t (e_A,t - e_B,t), with t(n-1). It has no units.
-        # Its null is E[d] = 0, the zero of the regression WITHOUT a constant, so that
-        # is the coefficient reported here: mean(d) = lambda * mean(diff**2).
-        sum_sq_diff = float(np.dot(diff, diff))
-        if sum_sq_diff > 0:
-            lambda_coef = float(np.dot(error_a, diff)) / sum_sq_diff
-        t_stat = _mhln_statistic(error_a, actual - forecast_b, h)
-        df = n - 1
-        if np.isinf(t_stat):
-            warnings.warn(
-                "Encompassing test: e_A * (e_A - e_B) is constant and not zero, so the "
-                "statistic is infinite and the p-value is 0 or 1. Check the inputs: "
-                "real forecast errors do not give a constant product.",
-                UserWarning,
-                stacklevel=2,
-            )
-        if np.isnan(t_stat):
-            warnings.warn(
-                "Encompassing test: e_A * (e_A - e_B) is zero throughout or has no usable "
-                "variance, so the statistic is undefined. The two forecasts may be "
-                "identical. Returning pvalue=1.0.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return EncompassingTestResult(
-                lambda_coef=float(lambda_coef),
-                statistic=float("nan"),
-                pvalue=1.0,
-                encompasses=True,
-                optimal_weight_b=float(lambda_coef),
-                direction="a_encompasses_b",
-                n=n,
-                h=h,
-            )
-    else:
-        # h = 1: regression t-statistic with the OLS variance σ² (X'X)^(-1)
-        XtX_inv = np.linalg.inv(X.T @ X)
-        sigma2 = np.sum(residuals**2) / (n - 2)
-        se_lambda = np.sqrt(sigma2 * XtX_inv[1, 1])
-        t_stat = lambda_coef / se_lambda
-        df = n - 2
+    # MHLN (Harvey, Leybourne and Newbold 1998): a DM-type statistic on
+    # d_t = e_A,t (e_A,t - e_B,t), with t(n-1). It has no units.
+    t_stat = _mhln_statistic(error_a, actual - forecast_b, h)
+    df = n - 1
+    if np.isinf(t_stat):
+        warnings.warn(
+            "Encompassing test: e_A * (e_A - e_B) is constant and not zero, so the "
+            "statistic is infinite and the p-value is 0 or 1. Check the inputs: "
+            "real forecast errors do not give a constant product.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if np.isnan(t_stat):
+        warnings.warn(
+            "Encompassing test: e_A * (e_A - e_B) is zero throughout or has no usable "
+            "variance, so the statistic is undefined. The two forecasts may be "
+            "identical. Returning pvalue=1.0.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return EncompassingTestResult(
+            lambda_coef=lambda_coef,
+            statistic=float("nan"),
+            pvalue=1.0,
+            encompasses=True,
+            optimal_weight_b=lambda_coef,
+            direction="a_encompasses_b",
+            n=n,
+            h=h,
+        )
 
     # P-value
     if alternative == "two-sided":

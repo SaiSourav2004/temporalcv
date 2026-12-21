@@ -246,7 +246,7 @@ class TestEncompassingMultiStep:
         assert not result.encompasses
 
     def test_coefficient_is_the_one_the_statistic_tests(self) -> None:
-        """At h > 1 lambda is the no-constant estimate, so its sign and zero are MHLN's."""
+        """Lambda is the no-constant estimate, so its sign and zero are MHLN's."""
         rng = np.random.default_rng(17)
         y, f_a, f_b = _encompassing_null(rng, 200, 2)
         f_a = f_a - 0.5  # A is biased
@@ -261,7 +261,7 @@ class TestEncompassingMultiStep:
 
     def test_bias_that_b_offsets_is_rejected(self) -> None:
         """
-        The h > 1 null has no constant: a biased A is not encompassing if B offsets the bias.
+        The null has no constant: a biased A is not encompassing if B offsets the bias.
 
         e_A and (f_B - f_A) are independent here, each with mean 0.5, so their covariance
         is zero and the regression with a constant has slope zero. The combination
@@ -328,10 +328,41 @@ class TestEncompassingMultiStep:
             forecast_encompassing_test(y, y + rng.standard_normal(40), y - 1.0, h=40)
 
 
-class TestEncompassingOneStepUnchanged:
-    """At h = 1 the statistic is still the OLS t-statistic of lambda, with t(n - 2)."""
+class TestEncompassingOneStep:
+    """
+    At h = 1 MHLN is the one-sample t-statistic of d = e_A (e_A - e_B), with t(n - 1).
 
-    def test_matches_statsmodels_ols(self) -> None:
+    Until 2.4.1 the h = 1 statistic was the t-statistic of an OLS regression with a
+    constant, compared with t(n - 2).
+    """
+
+    def test_is_the_one_sample_t_test_of_d(self) -> None:
+        rng = np.random.default_rng(21)
+        y = rng.standard_normal(120)
+        f_a = y + rng.standard_normal(120)
+        f_b = y + rng.standard_normal(120)
+
+        result = forecast_encompassing_test(y, f_a, f_b, h=1)
+
+        reference = stats.ttest_1samp((y - f_a) * (f_b - f_a), 0.0)
+        assert_allclose(result.statistic, reference.statistic, rtol=1e-12)
+        assert_allclose(result.pvalue, reference.pvalue, rtol=1e-10)
+
+    def test_recorded_value(self) -> None:
+        """Seed 21, n = 120: t = 6.114526 (p = 1.268e-08). The OLS statistic was 9.526757."""
+        rng = np.random.default_rng(21)
+        y = rng.standard_normal(120)
+        f_a = y + rng.standard_normal(120)
+        f_b = y + rng.standard_normal(120)
+
+        result = forecast_encompassing_test(y, f_a, f_b, h=1)
+
+        assert_allclose(result.statistic, 6.114526471, rtol=1e-9)
+        assert_allclose(result.pvalue, 1.2684112e-08, rtol=1e-6)
+        assert_allclose(result.lambda_coef, 0.5259489697, rtol=1e-9)
+
+    def test_differs_from_the_regression_with_a_constant(self) -> None:
+        """The old statistic, from statsmodels, is not the one returned."""
         sm = pytest.importorskip("statsmodels.api")
         rng = np.random.default_rng(21)
         y = rng.standard_normal(120)
@@ -341,9 +372,42 @@ class TestEncompassingOneStepUnchanged:
         result = forecast_encompassing_test(y, f_a, f_b, h=1)
 
         fit = sm.OLS(y - f_a, sm.add_constant(f_b - f_a)).fit()
-        assert_allclose(result.lambda_coef, fit.params[1], rtol=1e-10)
-        assert_allclose(result.statistic, fit.tvalues[1], rtol=1e-10)
-        assert_allclose(result.pvalue, fit.pvalues[1], rtol=1e-9)
+        assert_allclose(fit.tvalues[1], 9.526757117, rtol=1e-9)
+        assert abs(result.statistic - fit.tvalues[1]) > 3.0
+
+    @pytest.mark.parametrize("design", ["gaussian", "common volatility"])
+    def test_size(self, design: str) -> None:
+        """
+        Size under a volatility common to both forecasts' errors.
+
+        e_A = s z1 and e_B = e_A + s z2, so A encompasses B. With s constant both the
+        old and the new statistic reject about 5%. With s = exp(0.75 z) the OLS t-test
+        rejected 36% at n = 100; MHLN rejects 2.6%.
+        """
+        rng = np.random.default_rng(20261221)
+        n, reps, hits = 100, 2000, 0
+        for _ in range(reps):
+            s = np.ones(n) if design == "gaussian" else np.exp(0.75 * rng.standard_normal(n))
+            e_a = s * rng.standard_normal(n)
+            e_b = e_a + s * rng.standard_normal(n)
+            y = rng.standard_normal(n)
+            hits += forecast_encompassing_test(y, y - e_a, y - e_b, h=1).pvalue <= 0.05
+
+        low, high = (0.035, 0.065) if design == "gaussian" else (0.010, 0.060)
+        assert low <= hits / reps <= high, f"size {hits / reps:.4f} ({design})"
+
+    def test_identical_forecasts_warn(self) -> None:
+        """With no forecast differential the old code divided by a zero standard error."""
+        rng = np.random.default_rng(22)
+        y = rng.standard_normal(60)
+        f = y + rng.standard_normal(60)
+
+        with pytest.warns(UserWarning, match="zero throughout"):
+            result = forecast_encompassing_test(y, f, f.copy(), h=1)
+
+        assert math.isnan(result.statistic)
+        assert result.pvalue == 1.0
+        assert result.lambda_coef == 0.0
 
 
 # =============================================================================
