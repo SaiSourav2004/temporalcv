@@ -492,15 +492,11 @@ FLAT: |value| <= threshold
 
 ---
 
-## 8. Exit Codes (CLI) [T1]
+## 8. (Removed)
 
-| Code | Constant | Meaning |
-|------|----------|---------|
-| 0 | EXIT_OK | All gates passed |
-| 1 | EXIT_HALT | Critical failure - stop pipeline |
-| 2 | EXIT_WARN | Warning - proceed with caution |
-| 3 | EXIT_SKIP | Insufficient data - gate skipped |
-| 4 | EXIT_ERROR | Unexpected error |
+This section listed exit codes for a command-line interface. temporalcv has no command-line
+interface and defines no such constants, so the section was removed on 2026-12-21. The later
+sections keep their numbers.
 
 ---
 
@@ -590,6 +586,7 @@ ci_upper = percentile(bootstrap_metrics, (1 - alpha/2) * 100)
 | 2025-12-23 | All | Initial specification | v1.0 preparation |
 | 2025-12-23 | 1.2, 5.2, 6 | Sync spec to match code: n_shuffles=5, DM min=30, block_len=n^(1/3) | Codex audit resolution - spec drift |
 | 2025-12-31 | 9 | Add Block Bootstrap CI Parameters section | ROADMAP v1.1.0 feature |
+| 2026-12-21 | 8 | Remove the CLI exit codes | No CLI exists (2026-12-08 audit) |
 
 ---
 

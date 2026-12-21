@@ -1,48 +1,51 @@
 # Lag Selection
 
-Optimal lag order selection for AR models.
+Lag order selection for AR models, and a cross-validation gap derived from it.
 
 ## Overview
 
-Provides methods to select optimal lag order using:
-- **PACF**: Partial autocorrelation significance cutoff
-- **AIC**: Akaike Information Criterion minimization
-- **BIC**: Bayesian Information Criterion minimization
+| Function | What it does |
+|----------|--------------|
+| `select_lag_pacf(series, max_lag=None, alpha=0.05)` | The last lag of the run of significant partial autocorrelations that starts at lag 1; 0 if lag 1 is not significant |
+| `select_lag_aic(series, max_lag=None)` | Fits AR(p) for p = 1, ..., `max_lag` and keeps the lowest finite AIC |
+| `select_lag_bic(series, max_lag=None)` | The same with BIC, which penalises extra lags more |
+| `auto_select_lag(series, method="bic", max_lag=None, alpha=0.05)` | Returns only the selected lag |
+| `suggest_cv_gap(series, horizon=1, method="bic")` | `max(horizon, selected lag)` |
 
-## Data Classes
+The first three return a `LagSelectionResult` with the fields `optimal_lag` (int), `criterion_values`
+(a dict from lag to score), `method` and `all_lags_tested`. All three raise `ValueError` on a series
+that is constant to numerical precision, and AIC and BIC also raise when no candidate lag has a finite
+score. AIC and BIC never consider lag 0, so on
+white noise the gap they suggest is one lag larger than needed (see [Known issues](../known_issues.md)).
 
-### `LagSelectionResult`
-
-```python
-@dataclass(frozen=True)
-class LagSelectionResult:
-    optimal_lag: int                    # Selected optimal lag order
-    criterion_values: dict[int, float]  # Criterion values per lag
-    method: str                         # Method used ('aic', 'bic', 'pacf')
-    all_lags_tested: list[int]         # All lags evaluated
-```
+When `max_lag` is `None`, it is `min(10·log10(n), n/4)`.
 
 ## Usage
 
 ```python
-from temporalcv.lag_selection import select_lag_order
+import numpy as np
+from temporalcv.lag_selection import select_lag_aic, select_lag_bic, select_lag_pacf
 
-# Select using AIC
-result = select_lag_order(series, method='aic', max_lag=20)
-print(f"Optimal lag: {result.optimal_lag}")
+rng = np.random.default_rng(42)
+series = np.zeros(300)
+for t in range(2, 300):
+    series[t] = 0.5 * series[t - 1] + 0.3 * series[t - 2] + rng.standard_normal()
 
-# Select using PACF significance
-result = select_lag_order(series, method='pacf', alpha=0.05)
+result = select_lag_aic(series, max_lag=20)
+print(f"AIC lag: {result.optimal_lag}")
 
-# Select using BIC (more parsimonious)
-result = select_lag_order(series, method='bic', max_lag=20)
+result = select_lag_pacf(series, alpha=0.05)
+print(f"PACF lag: {result.optimal_lag}")
+
+result = select_lag_bic(series, max_lag=20)
+print(f"BIC lag: {result.optimal_lag}")
 ```
 
 ## Method Comparison
 
 | Method | Pros | Cons |
 |--------|------|------|
-| **PACF** | Fast, no model fitting | Requires significance cutoff |
+| **PACF** | Fast, no model fitting | Requires a significance level |
 | **AIC** | Balances fit and complexity | Can overfit |
 | **BIC** | More parsimonious | May underfit |
 
@@ -50,65 +53,64 @@ result = select_lag_order(series, method='bic', max_lag=20)
 
 ```python
 import numpy as np
-from temporalcv.lag_selection import select_lag_order
+from temporalcv.lag_selection import select_lag_aic, select_lag_bic
 
-# Generate AR(3) process
-np.random.seed(42)
+# An AR(3) process
+rng = np.random.default_rng(42)
 n = 500
 y = np.zeros(n)
 for t in range(3, n):
-    y[t] = 0.5*y[t-1] + 0.2*y[t-2] + 0.1*y[t-3] + np.random.randn()
+    y[t] = 0.5 * y[t - 1] + 0.2 * y[t - 2] + 0.1 * y[t - 3] + rng.standard_normal()
 
-# Compare AIC and BIC
-aic_result = select_lag_order(y, method='aic', max_lag=10)
-bic_result = select_lag_order(y, method='bic', max_lag=10)
+aic_result = select_lag_aic(y, max_lag=10)
+bic_result = select_lag_bic(y, max_lag=10)
 
-print(f"True lag order: 3")
+print("True lag order: 3")
 print(f"AIC selected: {aic_result.optimal_lag}")
 print(f"BIC selected: {bic_result.optimal_lag}")
 
-# View criterion values
 print("\nCriterion values by lag:")
 print("Lag | AIC      | BIC")
 print("----|----------|----------")
 for lag in range(1, 6):
-    aic_val = aic_result.criterion_values.get(lag, float('nan'))
-    bic_val = bic_result.criterion_values.get(lag, float('nan'))
+    aic_val = aic_result.criterion_values.get(lag, float("nan"))
+    bic_val = bic_result.criterion_values.get(lag, float("nan"))
     marker = " *" if lag == aic_result.optimal_lag else ""
     print(f"{lag:3d} | {aic_val:8.2f} | {bic_val:8.2f}{marker}")
 ```
 
-## Using Lag Order for CV Gap
+## Using the Lag for the CV Gap
+
+`WalkForwardCV` leaves `horizon + extra_gap` rows between training and test. `suggest_cv_gap`
+returns the gap to aim for, so the forecast horizon goes in `horizon` and the rest in `extra_gap`:
 
 ```python
+import numpy as np
 from temporalcv import WalkForwardCV
-from temporalcv.lag_selection import select_lag_order
+from temporalcv.lag_selection import suggest_cv_gap
 
-# Select lag order
-result = select_lag_order(y, method='bic', max_lag=20)
-optimal_lag = result.optimal_lag
+rng = np.random.default_rng(42)
+y = np.zeros(300)
+for t in range(2, 300):
+    y[t] = 0.5 * y[t - 1] + 0.3 * y[t - 2] + rng.standard_normal()
 
-# Use as gap parameter in CV
-# For h-step forecasting, gap should be at least h
-cv = WalkForwardCV(
-    n_splits=5,
-    horizon=optimal_lag,  # Minimum gap = forecast horizon
-    extra_gap=0,          # Additional safety margin
-)
+horizon = 1
+gap = suggest_cv_gap(y, horizon=horizon, method="bic")
 
-print(f"CV configured with horizon={optimal_lag} based on BIC lag selection")
+cv = WalkForwardCV(n_splits=5, horizon=horizon, extra_gap=gap - horizon)
+print(f"Suggested gap {gap}: horizon={horizon}, extra_gap={gap - horizon}")
 ```
 
 ## Applications
 
-1. **AR order selection** - Determine lag order for forecasting
-2. **Gap parameter** - Inform gap settings in walk-forward CV
-3. **Memory analysis** - Understand series persistence
+1. **AR order selection**: the lag order for forecasting.
+2. **Gap parameter**: the gap in walk-forward CV.
+3. **Memory analysis**: how persistent the series is.
 
 ## See Also
 
-- [Walk-Forward CV](cv.md) - Configure gap based on selected lag
-- [Stationarity Tests](stationarity.md) - Test before lag selection
+- [Walk-Forward CV](cv.md): the gap in practice
+- [Stationarity Tests](stationarity.md): test before selecting a lag
 
 ## References
 

@@ -507,7 +507,8 @@ def compute_hac_variance(
 **Notes**:
 - Uses Newey-West estimator with Bartlett kernel
 - For h-step forecasts: `bandwidth = h - 1` is appropriate
-- Automatic bandwidth: `floor(4 * (n/100)^(2/9))`
+- Automatic lag count: `floor(4 * (n/100)^(2/9))`, Newey and West's (1994) pilot lag used directly as the
+  number of lags (as statsmodels does), not their data-driven bandwidth
 
 ---
 

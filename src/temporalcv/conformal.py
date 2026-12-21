@@ -11,10 +11,10 @@ Key concepts:
 
 Knowledge Tiers
 ---------------
-[T1] Split conformal prediction (Romano, Patterson & Candès 2019)
+[T1] Split conformal prediction (Lei et al. 2018)
 [T1] Finite-sample coverage guarantee: P(Y ∈ Ĉ) ≥ 1 - α (Vovk et al. 2005)
 [T1] Adaptive conformal inference for distribution shift (Gibbs & Candès 2021)
-[T1] Bellman conformal inference for optimal adaptation (Yang, Candès & Lei 2024)
+[T1] Bellman conformal inference for optimal adaptation (Yang, Candès & Lei 2024, arXiv v2)
 [T1] Quantile formula: q = ceil((n+1)(1-α))/n (standard conformal result)
 [T2] Bootstrap uncertainty as complementary approach (empirical)
 [T3] Default gamma=0.1 for adaptive conformal (recommended in paper, may need tuning)
@@ -46,8 +46,9 @@ True
 
 References
 ----------
-[T1] Romano, Y., Patterson, E. & Candès, E.J. (2019). Conformalized quantile
-     regression. NeurIPS.
+[T1] Lei, J., G'Sell, M., Rinaldo, A., Tibshirani, R.J. & Wasserman, L. (2018).
+     Distribution-free predictive inference for regression. JASA 113(523),
+     1094-1111. doi:10.1080/01621459.2017.1307116
 [T1] Gibbs, I. & Candès, E.J. (2021). Adaptive conformal inference under
      distribution shift. NeurIPS.
 [T1] Vovk, V., Gammerman, A., & Shafer, G. (2005). Algorithmic Learning in
@@ -158,7 +159,7 @@ class SplitConformalPredictor:
     Uses a calibration set to compute nonconformity scores,
     then applies to new predictions for valid prediction intervals.
 
-    [T1] Distribution-free finite-sample coverage guarantee (Romano et al. 2019)
+    [T1] Distribution-free finite-sample coverage guarantee (Lei et al. 2018)
 
     Parameters
     ----------
@@ -187,7 +188,8 @@ class SplitConformalPredictor:
 
     References
     ----------
-    Romano, Sesia, Candes (2019). "Conformalized Quantile Regression"
+    Lei, J., G'Sell, M., Rinaldo, A., Tibshirani, R.J. & Wasserman, L. (2018).
+    "Distribution-Free Predictive Inference for Regression." JASA 113(523), 1094-1111.
 
     See Also
     --------
@@ -627,8 +629,9 @@ class BellmanConformalPredictor:
 
     References
     ----------
-    Yang, R., Candès, E.J. & Lei, L. (2024). "Bellman Conformal Inference:
-    Calibrating Prediction Intervals For Time Series." arXiv:2402.05203.
+    Yang, Z., Candès, E.J. & Lei, L. (2024). "Bellman Conformal Inference:
+    Calibrating Prediction Intervals For Time Series." arXiv:2402.05203 (v2;
+    v3 of 2026 adds a fourth author).
 
     See Also
     --------
@@ -1347,7 +1350,8 @@ def walk_forward_conformal(
 
     Notes
     -----
-    [T1] Romano, Sesia, Candes (2019). "Conformalized Quantile Regression"
+    [T1] Lei et al. (2018), "Distribution-Free Predictive Inference for Regression":
+    split conformal calibrates on data held out from fitting.
 
     The key insight is that coverage must be evaluated on data NOT used
     for calibration. Using calibration data in coverage computation

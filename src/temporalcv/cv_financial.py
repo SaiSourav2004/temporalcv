@@ -34,6 +34,8 @@ here — so they make different assumptions about how the overlap window is
 defined and indexed. The two are deliberately kept separate per the hub
 pattern *universal-vs-unique.md* ("Two toolkits, same-named concept"):
 consolidate only a concept that is genuinely identical across domains (#17).
+The copy predates #38: as of eval-toolkit's main of 2026-06-13 its embargo is
+``int(embargo_pct * n)`` rows, truncated, where this module rounds up.
 """
 
 from __future__ import annotations

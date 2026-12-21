@@ -33,7 +33,7 @@ Key Concepts
 References
 ----------
 - Gibbs & Candès (2021) "Adaptive Conformal Inference Under Distribution Shift"
-- Romano et al. (2019) "Conformalized Quantile Regression"
+- Lei et al. (2018) "Distribution-Free Predictive Inference for Regression" (split conformal)
 """
 
 from __future__ import annotations
@@ -237,10 +237,10 @@ for regime in ["CALM", "CRASH", "RECOVERY"]:
     if regime in coverage_split.index:
         cov = coverage_split[regime]
         status = "✅" if 0.85 <= cov <= 0.95 else "❌"
-        print(f"   {regime:<12} Coverage: {cov*100:.1f}% (target: 90%) {status}")
+        print(f"   {regime:<12} Coverage: {cov * 100:.1f}% (target: 90%) {status}")
 
 overall_split = test_df_with_preds["covered"].mean()
-print(f"\n   Overall Coverage: {overall_split*100:.1f}%")
+print(f"\n   Overall Coverage: {overall_split * 100:.1f}%")
 print("   ⚠️  Coverage breaks down during CRASH — intervals too narrow!")
 
 # =============================================================================
@@ -316,10 +316,10 @@ for regime in ["CALM", "CRASH", "RECOVERY"]:
     if regime in coverage_adaptive.index:
         cov = coverage_adaptive[regime]
         status = "✅" if 0.80 <= cov <= 0.95 else "❌"
-        print(f"   {regime:<12} Coverage: {cov*100:.1f}% (target: 90%) {status}")
+        print(f"   {regime:<12} Coverage: {cov * 100:.1f}% (target: 90%) {status}")
 
 overall_adaptive = test_df_with_preds["covered_adaptive"].mean()
-print(f"\n   Overall Coverage: {overall_adaptive*100:.1f}%")
+print(f"\n   Overall Coverage: {overall_adaptive * 100:.1f}%")
 print("   ✅ Coverage is maintained across ALL regimes!")
 
 # =============================================================================
@@ -376,7 +376,7 @@ for regime in ["CALM", "CRASH", "RECOVERY"]:
         print(f"{regime:<15} {cov_split:<20.1f}% {cov_adapt:<20.1f}% {winner:<15}")
 
 print("-" * 70)
-print(f"{'OVERALL':<15} {overall_split*100:<20.1f}% {overall_adaptive*100:<20.1f}%")
+print(f"{'OVERALL':<15} {overall_split * 100:<20.1f}% {overall_adaptive * 100:<20.1f}%")
 
 # Interval width comparison
 width_split = (test_df_with_preds["upper"] - test_df_with_preds["lower"]).mean()

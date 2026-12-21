@@ -89,6 +89,33 @@ a leak. The comparison with the naive forecast can.
 
 ---
 
+## Known Issues
+
+Some functions return a wrong number or decision for some inputs, most of them silently. Each is
+scheduled for a named release; the [Known issues](https://brandon-behring.github.io/temporalcv/known_issues.html)
+page says what is wrong, how to avoid it until then, and links the evidence.
+
+- **Fixed in 2.5.0:**
+  - forecast comparison: `dm_test` and `cw_test` with `variance_method="self_normalized"`, `pt_test`
+    (2 classes), `gw_test` (h = 1), `forecast_encompassing_test` (h > 1), `compare_multiple_models`,
+    `cw_test(loss="absolute")`, and misspelled option strings in these tests;
+  - conformal and bootstrap: `SplitConformalPredictor`, `wild_cluster_bootstrap`, `BootstrapUncertainty`,
+    `TimeSeriesBagger` seeds, shared `FeatureBagging` objects;
+  - metrics: `compute_crps`, column-vector input to the point metrics, `compute_pr_auc` with ties,
+    `compute_hit_rate`, `compute_max_drawdown`, `compare_to_baseline` on direction accuracy;
+  - splitters: `TimeSeriesCrossValidator(expanding=False)`, `WalkForwardCV` fold counts and sizes, the
+    embargo of `PurgedKFold` and `CombinatorialPurgedCV`;
+  - gates and diagnostics: `run_gates_stratified(regimes="auto")`, `check_against_ar1_bounds`,
+    `gap_sensitivity_analysis`, `compute_dm_influence`, `create_regime_indicators`,
+    `classify_regimes_from_changepoints`, `detect_changepoints_pelt`, lag 0 in `select_lag_aic` and
+    `select_lag_bic`.
+- **Fixed in 2.6.0:** `spa_test` and `reality_check_test`, `pp_test`, `dm_test` and `gw_test` at h > 1,
+  `pt_test` with 3 classes, `AdaptiveConformalPredictor`, `BellmanConformalPredictor`,
+  `ResidualBootstrap`, `gate_theoretical_bounds`, the quadratic-spectral HAC kernel, and the M4
+  benchmark table.
+
+---
+
 ## Why temporalcv?
 
 Standard cross-validation shuffles data randomly. For time series, this means training on future data to predict the past — a form of data leakage that inflates metrics.

@@ -110,6 +110,47 @@ class TestToDict:
         assert isinstance(d["outer_scores"], list)
         assert d["best_params"] == {"alpha": 1.0}
 
+    def test_nested_to_dict_converts_numpy_scalars_in_inner_results(self) -> None:
+        # The fixture above holds no numpy values; a real fit stores np.int64 and np.float64
+        # in inner_cv_results, which json.dumps rejected (2026-12-08 audit, G07).
+        result = NestedCVResult(
+            best_params={"alpha": np.float64(1.0)},
+            outer_scores=np.array([0.1, 0.2]),
+            mean_outer_score=0.15,
+            std_outer_score=0.05,
+            inner_cv_results=[
+                {"best_idx": np.int64(1), "results": [{"scores": [np.float64(0.5)]}]}
+            ],
+            n_outer_splits=2,
+            n_inner_splits=2,
+            scoring="neg_mae",
+            best_params_per_fold=[{"alpha": np.float64(1.0)}],
+            params_stability=1.0,
+        )
+        d = json.loads(json.dumps(result.to_dict()))
+        assert d["inner_cv_results"][0]["best_idx"] == 1
+        assert d["inner_cv_results"][0]["results"][0]["scores"] == [0.5]
+        assert d["best_params_per_fold"] == [{"alpha": 1.0}]
+
+    def test_nested_walk_forward_fit_result_is_json_serializable(self) -> None:
+        from sklearn.linear_model import Ridge
+
+        from temporalcv import NestedWalkForwardCV
+
+        rng = np.random.default_rng(0)
+        X = rng.standard_normal((200, 3))
+        y = X[:, 0] * 0.5 + rng.standard_normal(200) * 0.1
+        ncv = NestedWalkForwardCV(
+            estimator=Ridge(),
+            param_grid={"alpha": [0.1, 1.0]},
+            n_outer_splits=3,
+            n_inner_splits=5,
+            horizon=2,
+        )
+        ncv.fit(X, y)
+        d = json.loads(json.dumps(ncv.get_result().to_dict()))
+        assert all(isinstance(r["best_idx"], int) for r in d["inner_cv_results"])
+
     def test_dates_serialize_to_iso(self) -> None:
         # The datetime -> ISO branch of _date_to_json (review R3: previously 0 coverage).
         info = SplitInfo(
