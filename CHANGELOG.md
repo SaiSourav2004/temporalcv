@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `compute_crps` now returns mean empirical CRPS. For a standard normal forecast at zero,
+  the score changes from about 0.684 to 0.2337. The previous energy distance could favor
+  forecasts with too little spread. Recompute stored scores before comparing models across
+  versions ([#84](https://github.com/brandon-behring/temporalcv/issues/84)).
+
 - **The documentation's EPUB build passes.** `docs/conf.py` set `release` and left `version` empty,
   and Sphinx's EPUB3 builder warns about an empty `version`. Read the Docs builds EPUB with warnings
   as errors, and its build of 2026-09-08 failed on that warning alone. `version` is now derived from

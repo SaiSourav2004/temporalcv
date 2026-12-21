@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.stats import norm
 
 from temporalcv.metrics.quantile import (
     compute_crps,
@@ -211,27 +212,36 @@ class TestComputeCRPS:
 
         assert crps_unbiased < crps_biased
 
+    def test_crps_matches_gaussian_closed_form(self):
+        """Midpoint quantiles approximate N(0, 1) without Monte Carlo noise."""
+        samples = norm.ppf((np.arange(4096) + 0.5) / 4096)
+        expected = (np.sqrt(2) - 1) / np.sqrt(np.pi)
+        assert compute_crps([0.0], samples[None, :]) == pytest.approx(expected, abs=1e-6)
+
     def test_crps_is_proper_scoring_rule(self):
-        """CRPS is minimized when forecast matches true distribution."""
-        rng = np.random.default_rng(42)
-        n_obs = 50
-        n_samples = 500
+        """The true spread beats both overconfident and diffuse forecasts."""
+        actuals = norm.ppf((np.arange(256) + 0.5) / 256)
 
-        # True distribution: N(0, 1)
-        actuals = rng.normal(0, 1, size=n_obs)
+        def score(scale):
+            samples = np.broadcast_to(scale * actuals, (actuals.size, actuals.size))
+            return compute_crps(actuals, samples)
 
-        # Correct forecast: samples from N(0, 1)
-        correct_forecast = rng.normal(0, 1, size=(n_obs, n_samples))
+        assert score(0.75) > score(1.0) < score(1.25)
 
-        # Incorrect forecast: samples from N(0, 2)
-        incorrect_forecast = rng.normal(0, 2, size=(n_obs, n_samples))
+    def test_crps_matches_pairwise_definition(self):
+        """Include ties, unsorted samples and observations outside the ensemble."""
+        actuals = np.array([0.0, 4.0, -3.0])
+        samples = np.array([[2, -1, 2, 0], [1, 2, 0, 3], [1, 1, 1, 1]])
+        distances = np.abs(samples[:, :, None] - samples[:, None, :])
+        expected = np.mean(np.abs(samples - actuals[:, None])) - 0.5 * np.mean(distances)
+        assert compute_crps(actuals, samples) == pytest.approx(expected)
+        offset = 2**48
+        assert compute_crps(actuals + offset, samples + offset) == pytest.approx(expected)
 
-        crps_correct = compute_crps(actuals, correct_forecast)
-        crps_incorrect = compute_crps(actuals, incorrect_forecast)
-
-        # Correct forecast should have lower CRPS (on average)
-        # Note: stochastic, but with enough samples should hold
-        assert crps_correct < crps_incorrect * 1.2  # Allow some tolerance
+    def test_empty_ensemble(self):
+        """Each observation needs at least one sample."""
+        with pytest.raises(ValueError, match="empty"):
+            compute_crps([0.0], [[]])
 
     def test_crps_non_negative(self):
         """CRPS is always non-negative."""
@@ -274,13 +284,11 @@ class TestComputeCRPS:
     def test_single_sample_per_observation(self):
         """Works with single sample per observation (edge case)."""
         actuals = np.array([1.0, 2.0, 3.0])
-        forecast_samples = np.array([[1.5], [2.5], [3.5]])
+        forecast_samples = np.array([[1.0], [2.5], [6.0]])
 
-        crps = compute_crps(actuals, forecast_samples)
-        # scipy.stats.energy_distance returns 2*|sample - actual| for point masses
-        # This is consistent with the energy distance formula
-        expected = np.mean(2 * np.abs(forecast_samples[:, 0] - actuals))
-        assert crps == pytest.approx(expected, rel=1e-4)
+        # A point forecast has no ensemble spread, so CRPS reduces to MAE.
+        expected = np.mean(np.abs(forecast_samples[:, 0] - actuals))
+        assert compute_crps(actuals, forecast_samples) == pytest.approx(expected)
 
 
 # =============================================================================
