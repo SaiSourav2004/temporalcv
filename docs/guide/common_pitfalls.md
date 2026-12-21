@@ -226,18 +226,19 @@ print(f"MAE: {mae:.2f}")  # Looks good, but is it better than naive?
 ### Do
 
 ```python
-from temporalcv.persistence import compute_persistence_metrics, compare_to_naive
+from temporalcv.metrics import compute_mase, compute_naive_error, compute_theils_u
 
 # RIGHT: Compare to naive baseline
-results = compare_to_naive(
-    y_test,
+naive_mae = compute_naive_error(y_train)  # MAE of "predict the last value", on training data
+score = compute_mase(predictions, y_test, naive_mae)  # Mean Absolute Scaled Error
+u = compute_theils_u(
     predictions,
+    y_test,
     naive_predictions=y_test_shifted,  # Previous value
-    metric='mase'  # Mean Absolute Scaled Error
 )
 
-print(f"MASE: {results['mase']:.3f}")  # <1 means better than naive
-print(f"Skill Score: {results['skill_score']:.1%}")  # % improvement over naive
+print(f"MASE: {score:.3f}")  # <1 means better than naive
+print(f"Theil's U: {u:.3f}")  # RMSE over the naive RMSE; <1 means better than naive
 ```
 
 ### Statistical Test

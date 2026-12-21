@@ -222,15 +222,17 @@ computed it when the forecast was made. The
 If you're beating persistence by >20% on high-persistence data, investigate.
 
 ```python
-from temporalcv import compute_mase, compute_acf
+import numpy as np
+from temporalcv import compute_mase, compute_naive_error
 
 # Check persistence level
-acf1 = compute_acf(y_train, max_lag=1)[1]  # ACF at lag 1
+acf1 = np.corrcoef(y_train[:-1], y_train[1:])[0, 1]  # ACF at lag 1
 if acf1 > 0.9:
     print(f"High persistence series (ACF(1)={acf1:.2f})")
 
 # If MASE < 0.8 on high-persistence data, be suspicious
-mase = compute_mase(predictions, actuals, y_train)
+naive_mae = compute_naive_error(y_train)  # the naive error, from training data only
+mase = compute_mase(predictions, actuals, naive_mae)
 if mase < 0.8 and acf1 > 0.9:
     print("WARNING: Suspiciously good performance")
     print("Leave each feature out in turn before proceeding")
@@ -243,8 +245,8 @@ If h=1 is dramatically better than h=2,3,4, you may have gap issues.
 ```python
 # If gap=0, the h=1 prediction can "see" y[t] in features
 # Compare performance across horizons
-mase_h1 = compute_mase(preds_h1, actuals_h1, y_train)
-mase_h4 = compute_mase(preds_h4, actuals_h4, y_train)
+mase_h1 = compute_mase(preds_h1, actuals_h1, naive_mae)
+mase_h4 = compute_mase(preds_h4, actuals_h4, naive_mae)
 
 if mase_h1 < 0.5 * mase_h4:
     print("WARNING: h=1 >> h=4 suggests gap enforcement issue")

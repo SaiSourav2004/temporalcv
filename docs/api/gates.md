@@ -305,8 +305,10 @@ def gate_synthetic_ar1(
     n_samples: int = 500,
     n_lags: int = 5,
     tolerance: float = 1.5,
+    n_cv_splits: int = 3,
     random_state: Optional[int] = None,
-    # Bootstrap CI parameters
+    *,
+    # Bootstrap CI parameters (keyword-only)
     bootstrap_ci: bool = False,
     n_bootstrap: int = 100,
     bootstrap_alpha: float = 0.05,
@@ -324,6 +326,7 @@ def gate_synthetic_ar1(
 | `n_samples` | `int` | `500` | Samples to generate |
 | `n_lags` | `int` | `5` | Lag features to create |
 | `tolerance` | `float` | `1.5` | How much better model can be than theoretical |
+| `n_cv_splits` | `int` | `3` | Walk-forward splits for the out-of-sample MAE |
 | `random_state` | `int` | `None` | Random seed |
 | `bootstrap_ci` | `bool` | `False` | Enable block bootstrap confidence intervals |
 | `n_bootstrap` | `int` | `100` | Number of bootstrap replications |

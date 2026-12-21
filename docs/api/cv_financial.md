@@ -28,18 +28,25 @@ large where `embargo_pct * n_samples` overshoots an integer in floating point (`
 K-fold with purging and embargo:
 
 ```python
+import numpy as np
 from temporalcv.cv_financial import PurgedKFold
+
+X = np.zeros((500, 3))  # one row per period, in time order
 
 cv = PurgedKFold(
     n_splits=5,
-    purge_gap=5,    # Days to purge around test set
-    embargo_pct=0.01,  # 1% embargo after test
+    purge_gap=5,    # Rows to purge around the test set (5 days of daily data)
+    embargo_pct=0.01,  # 1% of the rows embargoed after each test block
 )
 
-for train_idx, test_idx in cv.split(X, y, times=timestamps):
+for train_idx, test_idx in cv.split(X):
     # train_idx has samples purged that overlap with test_idx
     pass
 ```
+
+`split` works on row positions: it takes `X` (and `y` and `groups`, which it ignores) and has
+no `times` argument. `purge_gap` and the embargo count rows, so the rows must be in time
+order, and a gap in days is a gap in rows only when each row is one day.
 
 ### `CombinatorialPurgedCV`
 
@@ -89,21 +96,25 @@ class PurgedSplit:
 ## Usage Example
 
 ```python
-from temporalcv.cv_financial import PurgedKFold
 import numpy as np
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_absolute_error
+from temporalcv.cv_financial import PurgedKFold
 
-# Financial data with timestamps
-X, y = ...
-timestamps = pd.date_range(...)
+# Daily data: one row per day, in time order
+rng = np.random.default_rng(0)
+X = rng.normal(size=(500, 3))
+y = X @ np.array([0.5, -0.2, 0.1]) + rng.normal(scale=0.5, size=500)
 
-# Label uses 5-day forward returns → purge_gap=5
+# Label uses 5-day forward returns → purge_gap=5 rows
 cv = PurgedKFold(n_splits=5, purge_gap=5, embargo_pct=0.01)
 
+model = Ridge(alpha=1.0)
 scores = []
-for train_idx, test_idx in cv.split(X, y, times=timestamps):
+for train_idx, test_idx in cv.split(X, y):
     model.fit(X[train_idx], y[train_idx])
     pred = model.predict(X[test_idx])
-    scores.append(compute_score(y[test_idx], pred))
+    scores.append(mean_absolute_error(y[test_idx], pred))
 ```
 
 ## References

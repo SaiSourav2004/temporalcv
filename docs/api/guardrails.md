@@ -16,10 +16,12 @@ Result from guardrail validation:
 ```python
 @dataclass
 class GuardrailResult:
-    passed: bool              # All guardrails passed
-    errors: List[str]         # List of error messages
-    warnings: List[str]       # List of warning messages
-    details: Dict[str, Any]   # Additional diagnostic info
+    passed: bool                 # All guardrails passed
+    warnings: List[str]          # Warning messages (non-blocking)
+    errors: List[str]            # Error messages (blocking)
+    details: Dict[str, Any]      # Results of each check
+    skipped: List[str]           # Checks skipped for lack of data
+    recommendations: List[str]   # What to do about the results
 ```
 
 ## Functions

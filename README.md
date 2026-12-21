@@ -123,7 +123,7 @@ Standard cross-validation shuffles data randomly. For time series, this means tr
 temporalcv provides:
 - **Leakage checks** via validation gates (implausible improvement, train/test gap, AR(1) bounds), and a shuffled-target test for signal
 - **Gap enforcement** for h-step forecasting (no lag-feature contamination)
-- **High-persistence metrics** (MASE, MC-SS) that measure actual skill
+- **High-persistence metrics**: MASE, which measures skill against the naive forecast, and MC-SS, which is read beside it
 - **Conformal coverage** with caveats: marginal under exchangeability; time-series autocorrelation can invalidate the guarantee — use `AdaptiveConformalPredictor` (Gibbs & Candès 2021) for distribution-shift handling
 
 ---
@@ -203,6 +203,8 @@ print(f"MC-SS: {score:.3f}")
 |--------|------------------|
 | **MASE** | Error relative to naive forecast (scale-free) |
 | **MC-SS** | Skill only when target moved |
+
+MC-SS is not a proper score: a forecast scaled up beyond its best fit scores higher on it while its MAE gets worse. Report it beside MASE or MAE, never in their place, and do not select a model on it ([why, with an example](https://brandon-behring.github.io/temporalcv/api/persistence.html#mc-ss-is-not-a-proper-score)).
 
 ---
 

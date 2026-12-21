@@ -804,8 +804,7 @@ def gate_signal_verification(
     permutation : {"iid", "block"}, default="block"
         Permutation strategy for null hypothesis:
 
-        - "iid": Standard random permutation (may produce false positives
-          on persistent time series)
+        - "iid": Standard random permutation
         - "block": Block permutation that preserves local autocorrelation
           [T1] Per Kunsch (1989), Politis & Romano (1994)
     block_size : int or "auto", default="auto"
@@ -873,9 +872,18 @@ def gate_signal_verification(
     the bias of in-sample evaluation that could mask or exaggerate leakage.
 
     The block permutation (default) preserves local autocorrelation structure
-    per Kunsch (1989), which is important for time series with persistence.
-    IID permutation may produce false positives on persistent series because
-    any model with legitimate predictive ability should beat a fully shuffled target.
+    per Kunsch (1989). Both schemes are valid on a persistent target, and
+    conservative: where the features carry no information about the target,
+    neither HALTs more often than ``alpha``. In the 2026-12-08 audit
+    (cross-audit synthesis, E6: n = 200, ``Ridge``, an AR(1) target with
+    coefficient up to 0.95, 1,000 replications a cell) no such cell exceeded
+    the exact level, 0.0495, by more than 1.3 standard errors; under
+    persistence the mean p-value was 0.70 to 0.92 and the HALT rate fell to
+    1.5%. Persistence of the target is therefore not a source of false
+    positives under either scheme. A HALT on honest lagged features is not a
+    false positive either: lags carry signal, and the gate reports signal
+    (there they HALTed in 91.5% to 100% of runs at a coefficient of 0.5 or
+    more).
 
     Models are cloned for each shuffle to prevent state leakage from
     warm-start or incremental learning algorithms.
@@ -1776,12 +1784,26 @@ def gate_theoretical_bounds(
     tolerance: float = 0.10,
 ) -> GateResult:
     """
-    Check if model MAE violates theoretical minimum for estimated AR(1).
+    Check if model MAE is below the bound of an estimated Gaussian AR(1).
 
     This gate estimates the AR(1) autocorrelation from training data and
-    computes the theoretical minimum MAE achievable by any predictor. If
-    the model's out-of-sample MAE is suspiciously below this minimum, it
-    indicates potential data leakage or evaluation error.
+    computes the expected absolute error of the best one-step forecast of a
+    Gaussian AR(1) process with that autocorrelation. If the model's
+    out-of-sample MAE is suspiciously below this value, it indicates
+    potential data leakage or evaluation error.
+
+    The value is a bound only under that assumption: the series is an AR(1)
+    with Gaussian innovations and the model sees nothing but its past. A
+    forecast can honestly fall below it when the innovations are not
+    Gaussian, when the series has higher-order dynamics, or when the model
+    uses another regressor. The bound is also estimated from the sample and
+    carries no sampling margin. In the 2026-12-08 audit (cross-audit
+    synthesis, E7) the oracle forecast, whose errors are the true
+    innovations, HALTed in 13-15% of Gaussian AR(1) samples at n = 200,
+    about 1% at n = 1,000 and none at n = 4,000; with Laplace innovations in
+    47-67%, with t(3) innovations in 55-94%, on an AR(2) series in 76.5%,
+    and with an exogenous regressor in 100%. Read a HALT as a reason to
+    look, not as proof of leakage.
 
     Knowledge Tier: [T1] - Based on standard AR(1) theory and E[|Z|] = σ√(2/π)
     for Z ~ N(0, σ²).
@@ -1815,7 +1837,8 @@ def gate_theoretical_bounds(
     3. σ_innovation = std(ε_t)
     4. theoretical_mae = σ_innovation * √(2/π) ≈ 0.7979 * σ_innovation
 
-    This is the expected absolute error for optimal prediction under AR(1).
+    This is the expected absolute error for optimal prediction under a
+    Gaussian AR(1).
 
     References
     ----------

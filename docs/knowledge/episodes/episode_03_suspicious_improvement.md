@@ -56,14 +56,14 @@ Every case of >20% improvement was a bug.
 from temporalcv import gate_suspicious_improvement
 
 result = gate_suspicious_improvement(
-    model_error=0.042,
-    baseline_error=0.055,
+    model_metric=0.042,
+    baseline_metric=0.055,
     threshold=0.20,      # HALT if > 20%
     warn_threshold=0.10  # WARN if 10-20%
 )
 
 # improvement = (0.055 - 0.042) / 0.055 = 23.6%
-print(result.status)   # HALT
+print(result.status)   # GateStatus.HALT
 print(result.message)  # "Model 23.6% better than baseline (max: 20%)"
 ```
 
@@ -144,8 +144,8 @@ def test_suspicious_improvement_detection():
     baseline_mae = 0.060
 
     result = gate_suspicious_improvement(
-        model_error=model_mae,
-        baseline_error=baseline_mae,
+        model_metric=model_mae,
+        baseline_metric=baseline_mae,
         threshold=0.20
     )
 

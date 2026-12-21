@@ -139,7 +139,14 @@ def mc_skill_score(
     Returns
     -------
     float
-        MC-SS ∈ (-∞, 1].  Higher is better; 0 = no skill over persistence.
+        MC-SS ∈ (-∞, 1].  0 = no skill over persistence on the moves.
+
+    Notes
+    -----
+    MC-SS is not a proper score: a forecast scaled up beyond its best fit
+    scores higher on it while its MAE gets worse. Report it beside MAE or
+    MASE, never in their place, and do not select a model on it. See
+    :func:`~temporalcv.persistence.compute_move_conditional_metrics`.
 
     Examples
     --------

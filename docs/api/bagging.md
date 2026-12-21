@@ -74,7 +74,7 @@ def predict_with_uncertainty(
 
 **Returns**: `(mean_prediction, std_prediction)`
 
-##### `predict_interval(X, alpha=0.10)`
+##### `predict_interval(X, alpha=0.05)`
 
 Return prediction intervals.
 
@@ -82,7 +82,7 @@ Return prediction intervals.
 def predict_interval(
     self,
     X: np.ndarray,
-    alpha: float = 0.10,
+    alpha: float = 0.05,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]
 ```
 
@@ -168,7 +168,7 @@ def create_block_bagger(
     n_estimators: int = 20,
     block_length: Optional[int] = None,
     aggregation: str = "mean",
-    random_state: int = 42,
+    random_state: Optional[int] = None,
 ) -> TimeSeriesBagger
 ```
 
@@ -201,7 +201,7 @@ def create_stationary_bagger(
     n_estimators: int = 20,
     expected_block_length: Optional[float] = None,
     aggregation: str = "mean",
-    random_state: int = 42,
+    random_state: Optional[int] = None,
 ) -> TimeSeriesBagger
 ```
 
@@ -217,7 +217,7 @@ def create_feature_bagger(
     n_estimators: int = 20,
     max_features: float = 0.7,
     aggregation: str = "mean",
-    random_state: int = 42,
+    random_state: Optional[int] = None,
 ) -> TimeSeriesBagger
 ```
 

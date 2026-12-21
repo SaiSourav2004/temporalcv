@@ -144,8 +144,14 @@ Use the Clark-West test for nested model comparisons:
 ```python
 from temporalcv import cw_test
 
-# CORRECT - CW test adjusts for nesting bias
-cw_result = cw_test(errors_A, errors_B, nested=True)
+# CORRECT - CW test adjusts for nesting bias. B is the larger (unrestricted) model;
+# the test needs the predictions of both models as well as their errors.
+cw_result = cw_test(
+    errors_unrestricted=errors_B,
+    errors_restricted=errors_A,
+    predictions_unrestricted=predictions_B,
+    predictions_restricted=predictions_A,
+)
 ```
 
 ### When to Use Each Test

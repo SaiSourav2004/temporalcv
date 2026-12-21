@@ -56,6 +56,11 @@ class SplitInfo:
     train_end: int     # Last training index (inclusive)
     test_start: int    # First test index (inclusive)
     test_end: int      # Last test index (inclusive)
+    # Dates of the same four positions, filled in when the data have a DatetimeIndex
+    train_start_date: Optional[Any] = None
+    train_end_date: Optional[Any] = None
+    test_start_date: Optional[Any] = None
+    test_end_date: Optional[Any] = None
 ```
 
 **Properties**:
@@ -81,9 +86,9 @@ class WalkForwardCV(BaseCrossValidator):
     def __init__(
         self,
         n_splits: int = 5,
+        horizon: Optional[int] = None,
         window_type: Literal["expanding", "sliding"] = "expanding",
         window_size: Optional[int] = None,
-        horizon: Optional[int] = None,
         extra_gap: int = 0,
         test_size: int = 1,
     )
@@ -94,9 +99,9 @@ class WalkForwardCV(BaseCrossValidator):
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `n_splits` | `int` | `5` | Number of CV folds |
+| `horizon` | `int` | `None` | Forecast horizon (minimum required separation for h-step forecasts) |
 | `window_type` | `str` | `"expanding"` | `"expanding"` or `"sliding"` |
 | `window_size` | `int` | `None` | Window size (required for sliding) |
-| `horizon` | `int` | `None` | Forecast horizon (minimum required separation for h-step forecasts) |
 | `extra_gap` | `int` | `0` | Additional separation beyond horizon (total = horizon + extra_gap) |
 | `test_size` | `int` | `1` | Samples in each test fold |
 
@@ -148,7 +153,7 @@ for train_idx, test_idx in cv.split(X):
 
 ---
 
-##### `get_n_splits(X=None, y=None, groups=None)`
+##### `get_n_splits(X=None, y=None, groups=None, *, strict=True)`
 
 Return number of splits.
 
@@ -158,12 +163,15 @@ def get_n_splits(
     X: Optional[ArrayLike] = None,
     y: Optional[ArrayLike] = None,
     groups: Optional[ArrayLike] = None,
+    *,
+    strict: bool = True,
 ) -> int
 ```
 
 **Parameters**:
-- If `X` provided: returns actual number of valid splits
-- If `X` is None: returns configured `n_splits`
+- The count is the configured `n_splits`, with or without `X`.
+- If `X` is provided, the call also checks that `n_splits` folds fit in it. When they do not,
+  it raises `ValueError`; with `strict=False` it returns `0` instead.
 
 ---
 
@@ -281,9 +289,12 @@ class NestedWalkForwardCV:
         horizon: int = 1,
         extra_gap: int = None,        # Defaults to 0
         window_type: str = "expanding",
+        window_size: int = None,      # Required for a sliding window
         scoring: str = "neg_mean_squared_error",
         refit: bool = True,
         random_state: int = None,
+        n_jobs: int = 1,              # -1 uses all cores
+        verbose: int = 0,             # 0 silent, 1 progress, 2 detailed
     )
 ```
 
@@ -381,6 +392,7 @@ class NestedCVResult:
     outer_scores: np.ndarray           # Per-fold scores
     mean_outer_score: float            # Mean score
     std_outer_score: float             # Std of scores
+    inner_cv_results: List[Dict]       # Per fold: every parameter combination tried
     n_outer_splits: int
     n_inner_splits: int
     scoring: str

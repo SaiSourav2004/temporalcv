@@ -562,6 +562,68 @@ in `docs/audits/2026-12-08/evidence/`.
 - **The PELT tests run in CI.** The test job did not install `ruptures`, so every PELT test was
   skipped. It installs the `changepoint` extra.
 
+### Documentation
+
+No function computes anything differently because of these entries. They are part of
+[#88](https://github.com/brandon-behring/temporalcv/issues/88); running every code block is planned
+for 2.6.0. "The audit" is the [cross-audit synthesis of 2026-12-08](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/16_cross_audit_synthesis.md).
+
+- **The documentation's code is checked against the package's signatures in CI.**
+  `scripts/check_doc_signatures.py` reads every Python code block of the README and of the pages
+  Sphinx builds, and the docstring examples the doctests skip, and fails on an import that does not
+  exist, a call the signature does not accept, an attribute a result does not have, and a signature
+  stub or dataclass listing that differs from the code. It runs none of the code. On `main` before
+  this change it reported 57 findings in 48 blocks, among them all 18 blocks that the audit's own
+  scan (E12) still flagged; it now reports none, over 459 blocks, 507 calls, 326 imports and 87
+  signature stubs. A block that shows a wrong call on purpose carries
+  `<!-- signature-scan: skip (reason) -->` on the line before it; one block does.
+- **The pages call the package as it is.** The corrected calls include
+  `compare_to_baseline(dataset, adapter)` (shown with `predictions=`, `actuals=`, `baseline_preds=`),
+  `compute_direction_accuracy(predictions, actuals, move_threshold=...)` (shown with a third
+  positional `previous_values`), `load_m5(path=...)` (shown as `data_dir=`), `PurgedKFold.split(X)`
+  (shown with `times=`, an argument it does not have), the default `alpha=0.05` of
+  `TimeSeriesBagger.predict_interval` (shown as 0.10), and the statsforecast model names of
+  `docs/api/compare.md`, which raised `ValueError` as shown.
+  `docs/guide/algorithm_decision_tree.md` and `docs/tutorials/multi_horizon.md` are rewritten against
+  the current API. `docs/troubleshooting.md` said that `load_fred_rates()` "falls back gracefully"
+  without a key: it raises, `ImportError` without `fredapi` and `DatasetNotFoundError` without a key.
+  `docs/tutorials/high_persistence.md` computed predicted changes as `np.diff` of the predictions;
+  a predicted change is the prediction minus the last known value.
+- **MC-SS is not a proper score** (audit E8). `compute_move_conditional_metrics`,
+  `MoveConditionalResult`, `mc_skill_score`, the README and the pages say so, and say to report it
+  beside MAE or MASE and not to select a model on it. It scores only the rows where the actual moved,
+  so a forecast scaled up beyond its best fit scores higher while its MAE gets worse: with changes
+  `0.5 * signal + noise`, doubling the best forecast raises MC-SS from 0.191 to 0.319 and the MAE
+  from 0.809 to 0.900 (`docs/api/persistence.md`, "MC-SS Is Not a Proper Score", which prints the
+  run). The README's call already passed a threshold from the training data.
+- **`gate_signal_verification` no longer says that iid shuffling "may produce false positives on
+  persistent series"** (audit E6). Both shuffles are conservative there: under persistence the mean
+  p-value was 0.70 to 0.92 and the HALT rate fell to 1.5%.
+- **`gate_theoretical_bounds` no longer calls its bound the minimum "achievable by any predictor"**
+  (audit E7). It is the expected absolute error of the best forecast of a Gaussian AR(1) fitted to
+  the training data, without a sampling margin. The docstring states the assumption and the audit's
+  HALT rates for a forecast that cannot be improved: 13–15% at n = 200 on Gaussian AR(1) data, and
+  47–94% with Laplace or t(3) innovations.
+- **`simulate_arma` and `simulate_ar` state the size of the zero-start effect** (audit X8). The
+  default burn-in of 100 does not depend on the coefficients. For an AR(1) the first returned point
+  has `1 - phi**(2 * (burn_in + 1))` of the stationary variance: 100% at 0.9, 86.87% at 0.99, 18.30%
+  at 0.999 and 2.00% at 0.9999 (100.00 against 5,000.25; 99.5 in a simulation of 200,000 paths).
+  The docstring and `docs/api/simulators.md` give the burn-in that reaches a chosen share.
+- **The Murphy components of `BrierScoreResult` are labelled approximate** (audit X9).
+  `reliability` and `resolution` come from ten probability bins and the score does not, so
+  `reliability - resolution + uncertainty` equals `brier_score` only when all forecasts in a bin are
+  equal: 0.4525 against 0.4141 for probabilities `[0.01, 0.09]` and outcomes `[0, 1]`, now a doctest.
+- **The docstring examples that need statsforecast are skipped where it is absent** (audit G13).
+  `pytest --doctest-modules src/temporalcv` failed on five examples without the `compare` extra
+  (199 passed, 5 failed); it now reports 199 passed and those five skipped with the reason. With
+  statsforecast all 204 run, and CI's doctest step fails if statsforecast cannot be imported.
+- **Notebook 09 names Holm's step-down procedure** where it printed "Bonferroni-corrected alpha".
+  `bonferroni_alpha` is the threshold the smallest p-value meets.
+- **`SPECIFICATION.md` states its amendment process.** It referred to `AI_CONTEXT.md`, a file the
+  repository no longer has.
+- **`examples/05_conformal_prediction.py` uses the default 10,000 bootstrap draws.** It passed
+  `n_bootstrap=100`, too few for a 90% interval's quantiles.
+
 ---
 
 ## [2.4.1] - 2026-12-21

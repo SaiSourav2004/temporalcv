@@ -51,10 +51,11 @@ MASE = Model MAE / Naive MAE (from training)
 
 **Code Example**:
 ```python
-from temporalcv import compute_mase
+from temporalcv import compute_mase, compute_naive_error
 
 # CRITICAL: Compute naive errors from TRAINING data only
-mase = compute_mase(predictions, actuals, training_data)
+naive_mae = compute_naive_error(training_data)  # MAE of "predict the last value"
+mase = compute_mase(predictions, actuals, naive_mae)
 
 if mase < 1:
     print(f"Model beats persistence by {(1-mase)*100:.1f}%")
@@ -147,14 +148,21 @@ DA = proportion(sign(y - y_prev) == sign(ŷ - y_prev))
 ```python
 from temporalcv import compute_direction_accuracy
 
-da = compute_direction_accuracy(predictions, actuals, previous_values)
+# The function compares signs, so pass changes from the last known value, not levels
+predicted_changes = predictions - previous_values
+actual_changes = actuals - previous_values
+
+da = compute_direction_accuracy(predicted_changes, actual_changes)
 print(f"Direction accuracy: {da:.1%}")
 
 # Statistical significance via Pesaran-Timmermann test
 from temporalcv import pt_test
-result = pt_test(predictions, actuals)
+result = pt_test(actual_changes, predicted_changes)
 print(f"PT p-value: {result.pvalue:.4f}")
 ```
+
+The third argument of `compute_direction_accuracy` is `move_threshold`, a number: changes no
+larger than it count as flat (the 3-class mode). It is not the previous values.
 
 ### Pesaran-Timmermann Test [T1]
 
@@ -163,7 +171,7 @@ Tests whether direction forecasts have predictive ability beyond chance.
 ```python
 from temporalcv import pt_test
 
-result = pt_test(predictions, actuals)
+result = pt_test(actual_changes, predicted_changes)
 if result.pvalue < 0.05:
     print("Significant directional predictive ability")
 else:
@@ -238,7 +246,7 @@ The standard for comparing forecast accuracy.
 ```python
 from temporalcv import dm_test
 
-result = dm_test(errors_model_a, errors_model_b, horizon=1)
+result = dm_test(errors_model_a, errors_model_b, h=1)
 print(f"DM statistic: {result.statistic:.3f}")
 print(f"p-value: {result.pvalue:.4f}")
 
@@ -251,7 +259,7 @@ if result.pvalue < 0.05:
 
 **Key considerations**:
 - Use HAC variance for autocorrelated errors
-- For h > 1, set `horizon=h` to adjust variance
+- For h > 1, set `h` to the forecast horizon to adjust variance
 - See [Statistical Tests API](../api/statistical_tests.md) for full documentation
 
 ### Clark-West Test [T1]
@@ -261,8 +269,14 @@ For nested model comparison (e.g., AR(1) vs AR(1) + feature).
 ```python
 from temporalcv import cw_test
 
-# Model A is nested in Model B
-result = cw_test(predictions_a, predictions_b, actuals)
+# Model A is nested in Model B: B is the unrestricted (larger) model
+result = cw_test(
+    errors_unrestricted=actuals - predictions_b,
+    errors_restricted=actuals - predictions_a,
+    predictions_unrestricted=predictions_b,
+    predictions_restricted=predictions_a,
+    alternative="less",  # the larger model has the lower adjusted loss
+)
 if result.pvalue < 0.05:
     print("Larger model significantly better")
 ```
@@ -299,22 +313,35 @@ doc = result.to_dict()
 When persistence is very high (ACF > 0.95), most periods show "no significant change." Evaluate only on "move" periods:
 
 ```python
+import numpy as np
 from temporalcv import (
+    compute_mae,
     compute_move_threshold,
     compute_move_conditional_metrics,
 )
+from temporalcv.persistence import compute_move_only_mae
+
+# These metrics work on CHANGES from the last known value, not on levels
+predicted_changes = predictions - previous_values
+actual_changes = actuals - previous_values
 
 # Compute threshold from training data ONLY
-threshold = compute_move_threshold(y_train)
+threshold = compute_move_threshold(np.diff(y_train))
 
 # Evaluate on test data
 mc_metrics = compute_move_conditional_metrics(
-    predictions, actuals, threshold=threshold
+    predicted_changes, actual_changes, threshold=threshold
 )
+move_mae, n_moves = compute_move_only_mae(predicted_changes, actual_changes, threshold)
 
-print(f"Move-Conditional MAE: {mc_metrics.mc_mae:.4f}")
+print(f"MAE on all periods: {compute_mae(predicted_changes, actual_changes):.4f}")
+print(f"Move-Conditional MAE: {move_mae:.4f} (n={n_moves})")
 print(f"Move-Conditional Skill Score: {mc_metrics.skill_score:.3f}")
 ```
+
+Report the skill score beside the MAE, never in its place. MC-SS is not a proper score: a
+forecast scaled up beyond its best fit scores higher on it while its MAE gets worse
+([why, with an example](../api/persistence.md#mc-ss-is-not-a-proper-score)).
 
 **Use when**:
 - ACF(1) > 0.95
@@ -398,7 +425,7 @@ START: What kind of prediction?
 ### Point Forecasts
 | Metric | When to Use | Code |
 |--------|-------------|------|
-| MASE | Always for time series | `compute_mase(preds, actuals, train)` |
+| MASE | Always for time series | `compute_mase(preds, actuals, compute_naive_error(train))` |
 | MAE | Interpretable units | `compute_mae(preds, actuals)` |
 | RMSE | Large errors costly | `compute_rmse(preds, actuals)` |
 | Direction Accuracy | Up/down matters | `compute_direction_accuracy(...)` |
@@ -414,8 +441,8 @@ START: What kind of prediction?
 | Test | When to Use | Code |
 |------|-------------|------|
 | DM | Compare 2 models | `dm_test(errors_a, errors_b)` |
-| PT | Direction significance | `pt_test(preds, actuals)` |
-| CW | Nested models | `cw_test(preds_a, preds_b, actuals)` |
+| PT | Direction significance | `pt_test(actual_changes, predicted_changes)` |
+| CW | Nested models | `cw_test(errors_b, errors_a, preds_b, preds_a)` (B is the larger model) |
 
 ---
 
