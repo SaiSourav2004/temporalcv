@@ -338,3 +338,25 @@ class TestInputValidation:
         actuals = np.array([1.0, 2.0], dtype=np.float64)
         result = compute_mae(preds, actuals)
         assert result == 0.0
+
+    def test_rejects_non_vectors(self) -> None:
+        """Reject broadcasting in either direction and matching column vectors."""
+        flat = [0, 2]
+        column = [[0], [2]]
+        for preds, acts in [(column, flat), (flat, column), (column, column), (0, 0)]:
+            with pytest.raises(ValueError, match="one-dimensional"):
+                compute_mae(preds, acts)
+
+    def test_rejects_empty_samples(self) -> None:
+        """An empty sample cannot establish a perfect fit."""
+        for metric in (compute_r_squared, compute_smape, compute_mae):
+            with pytest.raises(ValueError, match="empty"):
+                metric([], [])
+
+    def test_rejects_column_baselines(self) -> None:
+        """Naive forecasts must also be vectors."""
+        for metric in (compute_theils_u, compute_mrae):
+            with pytest.raises(ValueError, match="one-dimensional"):
+                metric([0, 2], [0, 2], naive_predictions=[[1], [1]])
+        with pytest.raises(ValueError, match="one-dimensional"):
+            compute_naive_error([[0], [2]])
