@@ -93,8 +93,13 @@ deliberately differ from dml_ts).
 
 ## Relationship to `compute_hac_variance`
 
-`temporalcv.compute_hac_variance` (in `statistical_tests`) is the
-DM-test-scoped scalar variant and deliberately does **not** delegate here:
-it uses `sum/(n-j)` autocovariances and `4*(n/100)^(2/9)` lags (Newey and
-West's 1994 pilot lag, used directly), and silently changing `dm_test`'s variance estimator would shift test
-statistics. Use this module for everything else.
+`temporalcv.compute_hac_variance` is deprecated since 2.5.0 and will be removed in
+3.0.0; calling it raises a `FutureWarning`. Its replacement is
+`long_run_covariance(d, bandwidth=m)[0, 0] / len(d)`.
+
+The forecast-comparison tests (`dm_test` and the tests built on it) still use the old
+estimator internally: autocovariances divided by `n − j`, and, where no horizon fixes
+the lags, `4·(n/100)^(2/9)` of them (Newey and West's 1994 pilot lag, used directly).
+Changing it within 2.x would shift every test statistic. Release 3.0.0 moves them to
+the estimator of this module. [The comparison table](statistical_tests.md) gives the
+difference on one series.

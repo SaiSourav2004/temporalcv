@@ -232,6 +232,32 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
             random_state=0,
         )
     ),
+    ("temporalcv.gates", "predictive_signal_test", "method"): lambda v: (
+        gates.predictive_signal_test(Ridge(), _X, _Y, method=v, n_shuffles=20, random_state=0)
+    ),
+    ("temporalcv.gates", "predictive_signal_test", "permutation"): lambda v: (
+        gates.predictive_signal_test(Ridge(), _X, _Y, permutation=v, n_shuffles=20, random_state=0)
+    ),
+    ("temporalcv.gates", "predictive_signal_test", "block_size"): lambda v: (
+        gates.predictive_signal_test(Ridge(), _X, _Y, block_size=v, n_shuffles=20, random_state=0)
+    ),
+    ("temporalcv.gates", "predictive_signal_test", "bootstrap_block_length"): lambda v: (
+        gates.predictive_signal_test(
+            Ridge(),
+            _X,
+            _Y,
+            n_shuffles=20,
+            bootstrap_ci=True,
+            n_bootstrap=20,
+            bootstrap_block_length=v,
+            random_state=0,
+        )
+    ),
+    ("temporalcv.gates", "SignalTestResult.to_gate", "on_signal"): lambda v: (
+        gates.predictive_signal_test(Ridge(), _X, _Y, n_shuffles=20, random_state=0).to_gate(
+            on_signal=v
+        )
+    ),
     ("temporalcv.gates", "gate_synthetic_ar1", "bootstrap_block_length"): lambda v: (
         gates.gate_synthetic_ar1(
             Ridge(),
@@ -296,6 +322,8 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
 ALSO_ACCEPTS: dict[tuple[str, str, str], tuple[object, ...]] = {
     ("temporalcv.gates", "gate_signal_verification", "block_size"): (1,),
     ("temporalcv.gates", "gate_signal_verification", "bootstrap_block_length"): (1,),
+    ("temporalcv.gates", "predictive_signal_test", "block_size"): (1,),
+    ("temporalcv.gates", "predictive_signal_test", "bootstrap_block_length"): (1,),
     ("temporalcv.gates", "gate_synthetic_ar1", "bootstrap_block_length"): (1,),
     ("temporalcv.gates", "run_gates_stratified", "regimes"): (None,),
     ("temporalcv.changepoint", "detect_changepoints", "penalty"): (1,),

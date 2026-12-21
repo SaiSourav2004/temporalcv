@@ -39,7 +39,7 @@ These assumptions apply across all modules:
 
 **Warning**: For h > 1, HAC correction is NOT applied to PT test. P-values may be overly optimistic. Use DM test for rigorous multi-step comparison.
 
-### compute_hac_variance()
+### long_run_covariance() (and the deprecated compute_hac_variance())
 
 | Assumption | Required For | Violation Consequence | Validation |
 |------------|--------------|----------------------|------------|

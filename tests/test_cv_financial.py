@@ -147,13 +147,13 @@ class TestPurgedKFold:
         ``len(record) == 1`` plus a warning-as-error pass over split()/
         split_detailed() guards against a future per-fold warning regression.
         """
-        with pytest.warns(DeprecationWarning, match="shuffle=True") as record:
+        with pytest.warns(FutureWarning, match="shuffle=True") as record:
             cv = PurgedKFold(n_splits=4, shuffle=True)
         assert len(record) == 1  # exactly once, at construction
 
         X = np.arange(40).reshape(-1, 1)
         with warnings.catch_warnings():
-            warnings.simplefilter("error", DeprecationWarning)  # a 2nd warning would raise
+            warnings.simplefilter("error", FutureWarning)  # a 2nd warning would raise
             list(cv.split(X))
             list(cv.split_detailed(X))
 
@@ -171,7 +171,7 @@ class TestPurgedKFold:
         """
         X = np.arange(40).reshape(-1, 1)
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("ignore", FutureWarning)
             a = [(tr.tolist(), te.tolist()) for tr, te in PurgedKFold(4, shuffle=True).split(X)]
             b = [(tr.tolist(), te.tolist()) for tr, te in PurgedKFold(4, shuffle=True).split(X)]
             cv = PurgedKFold(4, shuffle=True)
@@ -197,7 +197,7 @@ class TestPurgedKFold:
         n_embargo = math.ceil(embargo_pct * n_samples)  # 6
         X = np.arange(n_samples).reshape(-1, 1)
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("ignore", FutureWarning)
             cv = PurgedKFold(n_splits=4, purge_gap=0, embargo_pct=embargo_pct, shuffle=True)
             folds = [(tr, te) for tr, te in cv.split(X)]
 

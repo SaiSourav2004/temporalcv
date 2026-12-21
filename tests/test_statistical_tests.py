@@ -20,10 +20,10 @@ from temporalcv.statistical_tests import (
     MultiModelComparisonResult,
     MultiModelHorizonResult,
     PTTestResult,
+    _dm_hac_variance,
     compare_horizons,
     compare_models_horizons,
     compare_multiple_models,
-    compute_hac_variance,
     compute_self_normalized_variance,
     dm_test,
     gw_test,
@@ -227,7 +227,7 @@ class TestPTTestResult:
 
 
 # =============================================================================
-# compute_hac_variance Tests
+# The HAC variance the tests use (public alias compute_hac_variance: deprecated in 2.5.0)
 # =============================================================================
 
 
@@ -240,7 +240,7 @@ class TestComputeHACVariance:
         n = 1000
         d = rng.standard_normal(n)
 
-        hac_var = compute_hac_variance(d, bandwidth=0)
+        hac_var = _dm_hac_variance(d, bandwidth=0)
         sample_var = np.var(d, ddof=1) / n
 
         # Should be close for white noise
@@ -252,7 +252,7 @@ class TestComputeHACVariance:
         d = rng.standard_normal(100)
 
         for bw in [1, 5, 10]:
-            var = compute_hac_variance(d, bandwidth=bw)
+            var = _dm_hac_variance(d, bandwidth=bw)
             assert var > 0
 
     def test_bandwidth_effect(self) -> None:
@@ -266,8 +266,8 @@ class TestComputeHACVariance:
         for t in range(1, n):
             d[t] = 0.8 * d[t - 1] + rng.standard_normal()
 
-        var_bw1 = compute_hac_variance(d, bandwidth=1)
-        var_bw5 = compute_hac_variance(d, bandwidth=5)
+        var_bw1 = _dm_hac_variance(d, bandwidth=1)
+        var_bw5 = _dm_hac_variance(d, bandwidth=5)
 
         # For positively autocorrelated series, higher bandwidth captures more
         assert var_bw5 >= var_bw1 * 0.5  # Allow some variability

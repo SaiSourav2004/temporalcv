@@ -497,31 +497,39 @@ print(f"CW p-value: {result.pvalue:.4f} (corrected)")
 
 ---
 
-### `compute_hac_variance`
+### `compute_hac_variance` (deprecated)
 
-Compute HAC (Heteroskedasticity and Autocorrelation Consistent) variance.
-
-```python
-def compute_hac_variance(
-    d: np.ndarray,
-    bandwidth: Optional[int] = None,
-) -> float
+```{deprecated} 2.5.0
+`compute_hac_variance` warns with `FutureWarning` and will be removed in 3.0.0. Use
+[`long_run_covariance`](hac.md), which returns the long-run variance; divide it by `n`
+for the variance of the mean.
 ```
 
-**Parameters**:
+```python
+import numpy as np
+from temporalcv import long_run_covariance
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `d` | `np.ndarray` | required | Series (typically loss differential) |
-| `bandwidth` | `int` | `None` | Kernel bandwidth. If None, auto-selected. |
+rng = np.random.default_rng(0)
+noise = rng.standard_normal(201)
+d = noise[1:] + 0.6 * noise[:-1]          # an MA(1) loss differential, 200 rows
 
-**Returns**: HAC variance estimate
+omega = long_run_covariance(d, bandwidth=3)[0, 0]
+variance_of_mean = omega / len(d)
+print(f"{variance_of_mean:.6f}")           # 0.012187
+```
 
-**Notes**:
-- Uses Newey-West estimator with Bartlett kernel
-- For h-step forecasts: `bandwidth = h - 1` is appropriate
-- Automatic lag count: `floor(4 * (n/100)^(2/9))`, Newey and West's (1994) pilot lag used directly as the
-  number of lags (as statsmodels does), not their data-driven bandwidth
+The two are not equal:
+
+| | `compute_hac_variance(d, bandwidth=m)` | `long_run_covariance(d, bandwidth=m)[0, 0] / n` |
+|---|---|---|
+| Lag-`j` autocovariance | sum divided by `n − j` | sum divided by `n` |
+| Can be negative | yes: 621 of 24,000 white-noise series of 8 to 40 rows, 2 to 6 lags | no |
+| Value on the series above, `m = 3` | 0.012220 | 0.012187 |
+| Default number of lags | `floor(4 · (n/100)^(2/9))`, at least 1 | the `"newey_west"` rule of `optimal_bandwidth` |
+
+`dm_test`, `cw_test`, `reality_check_test`, `spa_test` and `compute_dm_influence` keep using
+the first estimator internally through 2.x, and raise no warning. Release 3.0.0 moves them
+to the second.
 
 ---
 

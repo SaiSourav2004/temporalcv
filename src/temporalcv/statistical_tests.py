@@ -445,12 +445,12 @@ def _bartlett_kernel(j: int, bandwidth: int) -> float:
     return 0.0
 
 
-def compute_hac_variance(
+def _dm_hac_variance(
     d: ArrayLike,
     bandwidth: int | None = None,
 ) -> float:
     """
-    Compute HAC (Heteroskedasticity and Autocorrelation Consistent) variance.
+    HAC variance of the mean of ``d``, as the forecast-comparison tests use it.
 
     Uses Newey-West estimator with Bartlett kernel.
 
@@ -510,6 +510,64 @@ def compute_hac_variance(
         variance += 2 * weight * gamma[j]
 
     return float(variance / n)
+
+
+def compute_hac_variance(
+    d: ArrayLike,
+    bandwidth: int | None = None,
+) -> float:
+    """
+    HAC variance of the mean of a series (deprecated).
+
+    .. deprecated:: 2.5.0
+       ``compute_hac_variance`` will be removed in temporalcv 3.0.0. Use
+       :func:`temporalcv.long_run_covariance`, which returns the long-run
+       variance itself; divide it by ``n`` for the variance of the mean::
+
+           omega = long_run_covariance(d, bandwidth=m)[0, 0]
+           variance_of_mean = omega / len(d)
+
+       The two differ by design. This function divides the lag-``j``
+       autocovariance by ``n - j`` and can return a negative value (it did for
+       621 of 24,000 white-noise series of 8 to 40 rows with 2 to 6 lags);
+       ``long_run_covariance`` divides by ``n`` and cannot. On one MA(1) series
+       of 200 rows with 3 lags, this function's value is 1.003 times the
+       other's. The default number of lags differs too:
+       ``floor(4 * (n/100)^(2/9))`` here, the ``"newey_west"`` rule of
+       :func:`temporalcv.optimal_bandwidth` there.
+
+    Parameters
+    ----------
+    d : array-like
+        Series, typically a loss differential.
+    bandwidth : int, optional
+        Number of lags with non-zero Bartlett weight. Default
+        ``floor(4 * (n/100)^(2/9))``, at least 1.
+
+    Returns
+    -------
+    float
+        Estimate of the variance of the mean of ``d``.
+
+    Warns
+    -----
+    FutureWarning
+        On every call.
+
+    See Also
+    --------
+    temporalcv.long_run_covariance : The replacement.
+    dm_test : Uses this estimator internally; calling it raises no warning.
+    """
+    warnings.warn(
+        "compute_hac_variance is deprecated and will be removed in temporalcv 3.0.0. "
+        "Use long_run_covariance(d, bandwidth=m)[0, 0] / len(d). The two differ slightly: "
+        "this function divides the lag-j autocovariance by n - j, long_run_covariance by n, "
+        "and their default numbers of lags differ.",
+        FutureWarning,
+        stacklevel=2,
+    )
+    return _dm_hac_variance(d, bandwidth=bandwidth)
 
 
 # =============================================================================
@@ -969,7 +1027,7 @@ def dm_test(
             stacklevel=2,
         )
 
-    var_d = compute_hac_variance(d, bandwidth=bandwidth)
+    var_d = _dm_hac_variance(d, bandwidth=bandwidth)
 
     # Handle degenerate case - warn instead of failing silently
     if var_d <= 0:
@@ -1546,7 +1604,7 @@ def cw_test(
     if variance_method == "hac":
         # HAC variance with bandwidth h-1 for MA(h-1) structure
         bandwidth = max(0, h - 1)
-        variance = compute_hac_variance(d_adjusted, bandwidth=bandwidth)
+        variance = _dm_hac_variance(d_adjusted, bandwidth=bandwidth)
     else:  # self_normalized
         variance = compute_self_normalized_variance(d_adjusted)
 
@@ -3383,7 +3441,7 @@ def reality_check_test(
         mean_losses[name] = float(np.mean(model_losses[name]))
         mean_diff = np.mean(diff)
         # HAC standard error
-        var_diff = compute_hac_variance(diff, bandwidth=h - 1 if h > 1 else None)
+        var_diff = _dm_hac_variance(diff, bandwidth=h - 1 if h > 1 else None)
         se_diff = np.sqrt(var_diff) if var_diff > 0 else 1e-10
         individual_stats[name] = float(np.sqrt(n) * mean_diff / se_diff)
 
@@ -3408,7 +3466,7 @@ def reality_check_test(
             # Center at zero under H0
             diff_centered = diff_boot - np.mean(diff)
             mean_boot = np.mean(diff_centered)
-            var_boot = compute_hac_variance(diff_centered, bandwidth=h - 1 if h > 1 else None)
+            var_boot = _dm_hac_variance(diff_centered, bandwidth=h - 1 if h > 1 else None)
             se_boot = np.sqrt(var_boot) if var_boot > 0 else 1e-10
             stat_boot = np.sqrt(n) * mean_boot / se_boot
             max_stat = max(max_stat, stat_boot)
@@ -3539,7 +3597,7 @@ def spa_test(
     for name, diff in loss_diffs.items():
         mean_losses[name] = float(np.mean(model_losses[name]))
         mean_diffs[name] = np.mean(diff)
-        var_diff = compute_hac_variance(diff, bandwidth=h - 1 if h > 1 else None)
+        var_diff = _dm_hac_variance(diff, bandwidth=h - 1 if h > 1 else None)
         se_diffs[name] = np.sqrt(var_diff) if var_diff > 0 else 1e-10
         individual_stats[name] = float(np.sqrt(n) * mean_diffs[name] / se_diffs[name])
 

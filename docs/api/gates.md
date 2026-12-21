@@ -8,7 +8,7 @@ Checks that return HALT, WARN, PASS or SKIP, and a report that combines them.
 
 | Question | Gate |
 |----------|------|
-| Does the model carry signal at all? | `gate_signal_verification` (a HALT means yes) |
+| Does the model carry signal at all? | `predictive_signal_test` (`has_signal`), or `gate_signal_verification` (a HALT means yes) |
 | Is the result too good to be true? | `gate_suspicious_improvement`, against persistence |
 | Is the gap long enough for the horizon? | `gate_temporal_boundary` |
 | Does the model beat a bound that no model can beat? | `gate_synthetic_ar1` |
@@ -22,6 +22,8 @@ Checks that return HALT, WARN, PASS or SKIP, and a report that combines them.
 - **Stopping a pipeline when `gate_signal_verification` HALTs**
   - It HALTs on every model that works
   - Use it to ask where the signal comes from; stop on the other gates
+  - To put the signal test in a report, use `predictive_signal_test(...).to_gate()`: there, signal
+    is PASS
 
 - **Reading PASS as clearance to deploy**
   - A PASS says that one check found nothing
@@ -153,7 +155,7 @@ def gate_signal_verification(
 | `random_state` | `int` | `None` | Random seed for reproducibility |
 | `method` | `str` | `"permutation"` | Decision method: "permutation" (p-value) or "effect_size" (improvement ratio) |
 | `alpha` | `float` | `0.05` | Significance level for permutation mode (HALT if p < alpha) |
-| `strict` | `bool` | `False` | If True, use strict inequality for p-value comparison |
+| `strict` | `bool` | `False` | In permutation mode, use at least 199 shuffles (smallest p-value 0.005) |
 | `bootstrap_ci` | `bool` | `False` | Enable block bootstrap confidence intervals |
 | `n_bootstrap` | `int` | `100` | Number of bootstrap replications |
 | `bootstrap_alpha` | `float` | `0.05` | Significance level for CI (0.05 = 95% CI) |
@@ -176,7 +178,9 @@ def gate_signal_verification(
 - `mae_shuffled_all`: List of all shuffled MAEs
 - `n_shuffles`: Number of shuffles performed
 - `improvement_ratio`: 1 - mae_real/mae_shuffled_avg
-- `pvalue`: p-value from permutation test (permutation mode only)
+- `pvalue`: permutation p-value, `(1 + k) / (1 + n_shuffles)`; computed in both modes
+- `signal_detected`: `True` when the gate HALTs (added in 2.5.0)
+- `interpretation`: what the finding means and what to check next (added in 2.5.0)
 
 **Additional fields when `bootstrap_ci=True`**:
 - `ci_lower`: Lower bound of confidence interval for MAE
@@ -185,6 +189,107 @@ def gate_signal_verification(
 - `bootstrap_std`: Bootstrap standard error
 - `n_bootstrap`: Number of bootstrap samples
 - `bootstrap_block_length`: Block length used
+
+---
+
+### `predictive_signal_test`
+
+**The same test, returned as a finding.** `gate_signal_verification` reports signal as HALT, so a
+report that contains it is HALT for every model that works. `predictive_signal_test` runs the same
+computation with the same arguments and returns a `SignalTestResult`: `has_signal` is the finding,
+and `to_gate()` turns it into a gate under which signal is a pass. Added in 2.5.0;
+`gate_signal_verification` is unchanged.
+
+```python
+def predictive_signal_test(
+    model: SupportsFitPredict,
+    X: ArrayLike,
+    y: ArrayLike,
+    *,
+    n_shuffles: Optional[int] = None,
+    threshold: float = 0.05,
+    n_cv_splits: int = 3,
+    permutation: Literal["iid", "block"] = "block",
+    block_size: Union[int, Literal["auto"]] = "auto",
+    random_state: Optional[int] = None,
+    method: Literal["effect_size", "permutation"] = "permutation",
+    alpha: float = 0.05,
+    strict: bool = False,
+    bootstrap_ci: bool = False,
+    n_bootstrap: int = 100,
+    bootstrap_alpha: float = 0.05,
+    bootstrap_block_length: Union[int, Literal["auto"]] = "auto",
+) -> SignalTestResult
+```
+
+The parameters are those of `gate_signal_verification`. Everything after `y` is keyword-only.
+
+**`SignalTestResult`**:
+
+| Field | Meaning |
+|-------|---------|
+| `has_signal` | `pvalue < alpha` in permutation mode, `improvement_ratio > threshold` in effect-size mode |
+| `pvalue` | `(1 + k) / (1 + n_shuffles)`, with `k` the shuffles on which the model did at least as well |
+| `improvement_ratio` | `1 - mae_model / mae_shuffled` |
+| `mae_model`, `mae_shuffled` | Walk-forward MAE on the target, and its mean over the shuffled targets |
+| `method`, `alpha`, `threshold`, `n_shuffles` | The rule and its settings |
+| `details` | The `details` of the gate |
+| `interpretation` | Property: what the finding means and what to check next |
+
+**`to_gate(on_signal="pass")`**:
+
+| `on_signal` | Gate name | Model has signal | No signal |
+|-------------|-----------|------------------|-----------|
+| `"pass"` (default) | `predictive_signal` | PASS | WARN |
+| `"halt"` | `signal_verification` | HALT | PASS |
+
+`"halt"` gives exactly what `gate_signal_verification` returns. Under `"pass"`, no signal is WARN
+and not HALT: a test with few shuffles or little data can miss signal that is there, and a model
+without signal is of no use but leaks nothing.
+
+The test cannot tell a model that works from a model that sees the future: both have signal. The
+second gate below does that.
+
+```python
+import numpy as np
+from sklearn.linear_model import LinearRegression
+from temporalcv import gate_suspicious_improvement, predictive_signal_test, run_gates
+
+rng = np.random.default_rng(3)
+series = np.zeros(203)
+for t in range(1, 203):
+    series[t] = 0.95 * series[t - 1] + rng.standard_normal()
+
+y = series[2:-1]
+lags = np.column_stack([series[1:-2], series[:-3]])            # y[t-1], y[t-2]
+centred_mean = (series[1:-2] + series[2:-1] + series[3:]) / 3  # holds y[t] itself: a leak
+starts = (50, 100, 150)                                        # the three test folds, 50 rows each
+
+
+def walk_forward_mae(X):
+    errors = []
+    for start in starts:
+        model = LinearRegression().fit(X[:start], y[:start])
+        errors.extend(np.abs(y[start : start + 50] - model.predict(X[start : start + 50])))
+    return float(np.mean(errors))
+
+
+persistence_mae = float(np.mean([np.abs(y[s : s + 50] - y[s - 1 : s + 49]).mean() for s in starts]))
+
+for name, X in (("clean", lags), ("leaking", np.column_stack([lags, centred_mean]))):
+    signal = predictive_signal_test(LinearRegression(), X, y, n_shuffles=99, random_state=0)
+    report = run_gates(
+        [signal.to_gate(), gate_suspicious_improvement(walk_forward_mae(X), persistence_mae)]
+    )
+    print(f"{name:8s} has_signal={signal.has_signal}  p={signal.pvalue:.2f}  report={report.status}")
+```
+
+```text
+clean    has_signal=True  p=0.01  report=PASS
+leaking  has_signal=True  p=0.01  report=HALT
+```
+
+With `gate_signal_verification` in the report, both reports are HALT.
 
 ---
 

@@ -27,7 +27,13 @@ from temporalcv.cv import NestedCVResult, SplitInfo, SplitResult, WalkForwardRes
 from temporalcv.cv_financial import PurgedSplit
 from temporalcv.diagnostics.influence import InfluenceDiagnostic
 from temporalcv.diagnostics.sensitivity import GapSensitivityResult
-from temporalcv.gates import GateResult, GateStatus, StratifiedValidationReport, ValidationReport
+from temporalcv.gates import (
+    GateResult,
+    GateStatus,
+    SignalTestResult,
+    StratifiedValidationReport,
+    ValidationReport,
+)
 from temporalcv.guardrails import GuardrailResult
 from temporalcv.hac import HACResult
 from temporalcv.inference.block_bootstrap_ci import BlockBootstrapResult
@@ -265,6 +271,21 @@ RESULT_FACTORIES: list[tuple[str, Callable[[], object]]] = [
         lambda: GateResult(name="g", status=GateStatus.PASS, message="ok", details={"p": 0.5}),
     ),
     ("ValidationReport", _validation_report),
+    (
+        "SignalTestResult",
+        lambda: SignalTestResult(
+            has_signal=True,
+            pvalue=0.01,
+            improvement_ratio=0.3,
+            mae_model=0.7,
+            mae_shuffled=1.0,
+            method="permutation",
+            alpha=0.05,
+            threshold=0.05,
+            n_shuffles=99,
+            details={"mae_shuffled_all": [1.0, 1.1], "block_size": 6},
+        ),
+    ),
     (
         "StratifiedValidationReport",
         lambda: StratifiedValidationReport(

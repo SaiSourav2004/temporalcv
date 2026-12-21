@@ -329,8 +329,414 @@ def _require_finite_mae(mae: float, target: str = "target") -> None:
 
 
 # =============================================================================
+# The shuffled-target signal test and its result
+# =============================================================================
+
+_SIGNAL_PRESENT = (
+    "Signal present: the model predicts out of sample better than it does when the target "
+    "is shuffled. A model that works does this; by itself it is not evidence of leakage. "
+    "Next, check that the signal is plausible: gate_suspicious_improvement against "
+    "persistence, and gate_synthetic_ar1."
+)
+_NO_SIGNAL = (
+    "No detectable signal: the model predicts no better than it does when the target is "
+    "shuffled. Check the features and the horizon."
+)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SignalTestResult:
+    """
+    Result of the shuffled-target signal test, :func:`predictive_signal_test`.
+
+    The test asks one question: does the model predict out of sample better than it
+    does when the target is shuffled? The answer is ``has_signal``. It is a finding
+    about the model, not a verdict on it: a model that works has signal, and so does a
+    model that sees the future.
+
+    Attributes
+    ----------
+    has_signal : bool
+        True when the test found signal: ``pvalue < alpha`` for
+        ``method="permutation"``, ``improvement_ratio > threshold`` for
+        ``method="effect_size"``.
+    pvalue : float
+        Permutation p-value, ``(1 + k) / (1 + n_shuffles)``, where ``k`` counts the
+        shuffles on which the model did at least as well as on the real target
+        (Phipson & Smyth 2010). Computed for both methods.
+    improvement_ratio : float
+        ``1 - mae_model / mae_shuffled``.
+    mae_model : float
+        Out-of-sample MAE on the real target.
+    mae_shuffled : float
+        Mean out-of-sample MAE over the shuffled targets.
+    method : str
+        ``"permutation"`` or ``"effect_size"``: the rule that decided ``has_signal``.
+    alpha : float
+        Significance level of the permutation rule.
+    threshold : float
+        Improvement the effect-size rule requires.
+    n_shuffles : int
+        Number of shuffled targets used.
+    details : dict
+        Every other quantity: the MAE of each shuffle, the block size, the settings,
+        and the bootstrap interval when one was asked for.
+
+    See Also
+    --------
+    predictive_signal_test : Runs the test.
+    gate_signal_verification : The same test as a gate that HALTs on signal.
+
+    Notes
+    -----
+    .. versionadded:: 2.5.0
+    """
+
+    SCHEMA_VERSION: ClassVar[int] = 1
+
+    has_signal: bool
+    pvalue: float
+    improvement_ratio: float
+    mae_model: float
+    mae_shuffled: float
+    method: str
+    alpha: float
+    threshold: float
+    n_shuffles: int
+    details: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def interpretation(self) -> str:
+        """What the finding means and what to check next, in one or two sentences."""
+        return _SIGNAL_PRESENT if self.has_signal else _NO_SIGNAL
+
+    def _evidence(self) -> str:
+        """The numbers behind ``has_signal``, for a gate message."""
+        if self.method == "permutation":
+            relation = "<" if self.has_signal else ">="
+            return f"p={self.pvalue:.4f} {relation} α={self.alpha}"
+        relation = ">" if self.has_signal else "<="
+        return f"improvement {self.improvement_ratio:.1%} {relation} {self.threshold:.1%}"
+
+    def to_gate(self, on_signal: Literal["pass", "halt"] = "pass") -> GateResult:
+        """
+        Turn the finding into a gate result, for a report.
+
+        Parameters
+        ----------
+        on_signal : {"pass", "halt"}, default="pass"
+            What signal means for the report.
+
+            - ``"pass"``: the gate ``predictive_signal`` is PASS when the model has
+              signal and WARN when it has none. A report then says HALT only when a
+              gate found something wrong.
+            - ``"halt"``: the gate ``signal_verification`` is HALT when the model has
+              signal and PASS when it has none, as :func:`gate_signal_verification`
+              returns it.
+
+        Returns
+        -------
+        GateResult
+            ``metric_value`` and ``threshold`` hold the p-value and ``alpha`` for the
+            permutation rule, the improvement ratio and ``threshold`` otherwise.
+
+        Raises
+        ------
+        ValueError
+            If ``on_signal`` is neither ``"pass"`` nor ``"halt"``.
+
+        Notes
+        -----
+        No signal is WARN, not HALT, under ``"pass"``: a test with few shuffles or
+        little data can miss signal that is there, and a model without signal is of
+        no use but leaks nothing.
+        """
+        check_option("on_signal", on_signal, ("pass", "halt"))
+        if self.method == "permutation":
+            metric_value, threshold = self.pvalue, self.alpha
+        else:
+            metric_value, threshold = self.improvement_ratio, self.threshold
+        details = dict(self.details)
+
+        if on_signal == "halt":
+            return self._to_halting_gate(metric_value, threshold, details)
+        return GateResult(
+            name="predictive_signal",
+            status=GateStatus.PASS if self.has_signal else GateStatus.WARN,
+            message=(
+                f"Signal present ({self._evidence()})"
+                if self.has_signal
+                else f"No detectable signal ({self._evidence()})"
+            ),
+            metric_value=metric_value,
+            threshold=threshold,
+            details=details,
+            recommendation=self.interpretation,
+        )
+
+    def _to_halting_gate(
+        self, metric_value: float, threshold: float, details: dict[str, Any]
+    ) -> GateResult:
+        """The gate of ``gate_signal_verification``: HALT on signal, PASS without."""
+        if self.method == "permutation":
+            message = (
+                f"Permutation test: p={self.pvalue:.4f} < α={self.alpha} (model has signal)"
+                if self.has_signal
+                else f"Permutation test: p={self.pvalue:.4f} >= α={self.alpha} "
+                "(no significant signal)"
+            )
+        else:
+            message = (
+                f"Model beats shuffled by {self.improvement_ratio:.1%} (has signal)"
+                if self.has_signal
+                else f"Model improvement {self.improvement_ratio:.1%} shows no significant signal"
+            )
+        recommendation = (
+            "Model has predictive signal. Investigate source: "
+            "legitimate temporal patterns (expected for AR models) "
+            "OR data leakage (check feature engineering)."
+            if self.has_signal
+            else "Model shows no predictive signal. Check feature relevance."
+        )
+        return GateResult(
+            name="signal_verification",
+            status=GateStatus.HALT if self.has_signal else GateStatus.PASS,
+            message=message,
+            metric_value=metric_value,
+            threshold=threshold,
+            details=details,
+            recommendation=recommendation,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable mapping of this result."""
+        return result_to_dict(self)
+
+
+# =============================================================================
 # Stage 1: External Validation Gates
 # =============================================================================
+
+
+def _shuffled_target_test(
+    model: SupportsFitPredict,
+    X: ArrayLike,
+    y: ArrayLike,
+    *,
+    n_shuffles: int | None,
+    threshold: float,
+    n_cv_splits: int,
+    permutation: str,
+    block_size: int | str,
+    random_state: int | None,
+    method: str,
+    alpha: float,
+    strict: bool,
+    bootstrap_ci: bool,
+    n_bootstrap: int,
+    bootstrap_alpha: float,
+    bootstrap_block_length: int | str,
+    stacklevel: int,
+) -> SignalTestResult:
+    """Run the shuffled-target test; ``stacklevel`` points warnings at the public caller."""
+    X = np.asarray(X)
+    y = np.asarray(y)
+
+    # Validate method parameter
+    check_option("method", method, ("effect_size", "permutation"))
+
+    # The gate HALTs when p < alpha, and no p-value is 0 or below
+    if method == "permutation" and not alpha > 0:
+        raise ValueError(f"alpha must be > 0, got {alpha}")
+    require_not_nan(threshold=threshold)
+
+    require_finite(X=X, y=y)
+
+    # Validate shapes
+    if X.shape[0] != len(y):
+        raise ValueError(
+            f"X and y must have same number of samples. "
+            f"Got X.shape[0]={X.shape[0]}, len(y)={len(y)}"
+        )
+
+    check_option("permutation", permutation, ("iid", "block"))
+    check_option_or("block_size", block_size, ("auto",), "an integer", _INTEGER)
+    check_option_or(
+        "bootstrap_block_length", bootstrap_block_length, ("auto",), "an integer", _INTEGER
+    )
+
+    # Set default n_shuffles based on method
+    if n_shuffles is None:
+        if method == "effect_size":
+            n_shuffles = 5  # Fast heuristic
+        else:  # permutation
+            n_shuffles = 100  # Statistically rigorous
+
+    # Handle strict mode: override n_shuffles for adequate statistical power
+    effective_n_shuffles = n_shuffles
+    if strict and method == "permutation":
+        effective_n_shuffles = max(n_shuffles, 199)  # p-value resolution of 0.005
+    if method == "permutation" and 1 / (effective_n_shuffles + 1) >= alpha:
+        # The gate HALTs when p < alpha, and the smallest p-value is 1 / (n_shuffles + 1)
+        smallest_n = math.floor(1 / alpha)
+        if 1 / (smallest_n + 1) >= alpha:  # 1 / alpha was rounded down
+            smallest_n += 1
+        warnings.warn(
+            f"n_shuffles={effective_n_shuffles} gives the permutation test limited statistical "
+            f"power: it can never HALT at alpha={alpha}. The smallest achievable p-value is "
+            f"1/{effective_n_shuffles + 1} ≈ {1 / (effective_n_shuffles + 1):.3f}, and HALT needs "
+            f"p < alpha. Use n_shuffles >= {smallest_n}. See Phipson & Smyth (2010).",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+
+    n = len(y)
+    rng = np.random.default_rng(random_state)
+
+    # Compute block size for block permutation
+    if permutation == "block":
+        if block_size == "auto":
+            # Kunsch (1989) recommendation: n^(1/3)
+            computed_block_size = max(1, int(round(n ** (1 / 3))))
+        else:
+            computed_block_size = int(block_size)
+            if computed_block_size < 1:
+                raise ValueError(f"block_size must be >= 1, got {block_size}")
+    else:
+        computed_block_size = 1  # Not used for IID
+
+    def block_permute(arr: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """
+        Block permutation: shuffle blocks to preserve local autocorrelation.
+
+        [T1] Per Kunsch (1989): dividing data into non-overlapping blocks
+        and permuting blocks preserves within-block dependence structure.
+        """
+        n_arr = len(arr)
+        n_blocks = max(1, n_arr // computed_block_size)
+
+        # Create block indices
+        block_indices = []
+        for i in range(n_blocks):
+            start = i * computed_block_size
+            end = min((i + 1) * computed_block_size, n_arr)
+            block_indices.append(list(range(start, end)))
+
+        # Handle remainder
+        remainder_start = n_blocks * computed_block_size
+        if remainder_start < n_arr:
+            block_indices.append(list(range(remainder_start, n_arr)))
+
+        # Shuffle block order
+        rng.shuffle(block_indices)
+
+        # Reconstruct permuted array
+        permuted_indices = [idx for block in block_indices for idx in block]
+        return arr[permuted_indices]
+
+    # Compute out-of-sample MAE on real target using DRY helper
+    result = _compute_cv_mae(model, X, y, n_cv_splits=n_cv_splits, return_errors=True)
+    mae_real, errors_real = result  # type: ignore[misc]
+    _require_finite_mae(mae_real)
+
+    # Compute out-of-sample MAE on shuffled targets
+    shuffled_maes: list[float] = []
+    for _ in range(effective_n_shuffles):
+        # Apply permutation strategy
+        y_shuffled = block_permute(y, rng) if permutation == "block" else rng.permutation(y)
+
+        # Use DRY helper (model cloning happens inside)
+        shuffle_model = _clone_model(model)
+        mae_shuffled = cast(
+            float,
+            _compute_cv_mae(shuffle_model, X, y_shuffled, n_cv_splits=n_cv_splits),
+        )
+        # A NaN compares as "worse than the model", and would count as evidence of signal
+        _require_finite_mae(mae_shuffled, "shuffled target")
+        shuffled_maes.append(mae_shuffled)
+
+    mae_shuffled_avg = float(np.mean(shuffled_maes))
+
+    # Improvement ratio: positive = model beats shuffled (suspicious)
+    if mae_shuffled_avg > 0:
+        improvement_ratio = 1 - (mae_real / mae_shuffled_avg)
+    else:
+        warnings.warn(
+            "Shuffled target MAE is zero - model achieves perfect predictions on shuffled data. "
+            "This is highly unusual and indicates a degenerate case. "
+            "improvement_ratio will be 0.0 (cannot compute meaningful comparison). "
+            "Check: (1) constant target values, (2) data preprocessing issues, "
+            "(3) model memorization.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+        improvement_ratio = 0.0
+
+    # Compute p-value for permutation test mode
+    # Per Phipson & Smyth (2010): p = (1 + count(shuffled <= observed)) / (1 + n)
+    # A lower model MAE = better, so we count shuffled MAEs that are <= model MAE
+    # (i.e., how often shuffled model does at least as well as real model)
+    n_shuffled_at_least_as_good = sum(1 for s_mae in shuffled_maes if s_mae <= mae_real)
+    pvalue = (1 + n_shuffled_at_least_as_good) / (1 + effective_n_shuffles)
+
+    if method == "permutation":
+        has_signal = pvalue < alpha  # the model reliably beats the shuffled targets
+    else:
+        has_signal = improvement_ratio > threshold
+
+    details = {
+        "signal_detected": has_signal,
+        "interpretation": _SIGNAL_PRESENT if has_signal else _NO_SIGNAL,
+        "mae_real": mae_real,
+        "mae_shuffled_avg": mae_shuffled_avg,
+        "mae_shuffled_all": shuffled_maes,
+        "improvement_ratio": improvement_ratio,
+        "pvalue": pvalue,
+        "method": method,
+        "n_shuffles": n_shuffles,
+        "n_shuffles_effective": effective_n_shuffles,
+        "strict": strict,
+        "min_pvalue": 1 / (effective_n_shuffles + 1),
+        "n_cv_splits": n_cv_splits,
+        "evaluation_method": "walk_forward_cv",
+        "permutation": permutation,
+        "block_size": computed_block_size if permutation == "block" else None,
+    }
+
+    # Compute bootstrap CI for MAE if requested
+    if bootstrap_ci and len(errors_real) >= 2:
+        from temporalcv.inference.block_bootstrap_ci import bootstrap_ci_mae
+
+        ci_result = bootstrap_ci_mae(
+            errors_real,
+            n_bootstrap=n_bootstrap,
+            block_length=bootstrap_block_length,
+            alpha=bootstrap_alpha,
+            random_state=random_state,
+        )
+        details.update(
+            {
+                "ci_lower": ci_result.ci_lower,
+                "ci_upper": ci_result.ci_upper,
+                "ci_alpha": ci_result.alpha,
+                "bootstrap_std": ci_result.std_error,
+                "n_bootstrap": ci_result.n_bootstrap,
+                "bootstrap_block_length": ci_result.block_length,
+            }
+        )
+
+    return SignalTestResult(
+        has_signal=has_signal,
+        pvalue=pvalue,
+        improvement_ratio=improvement_ratio,
+        mae_model=mae_real,
+        mae_shuffled=mae_shuffled_avg,
+        method=method,
+        alpha=alpha,
+        threshold=threshold,
+        n_shuffles=effective_n_shuffles,
+        details=details,
+    )
 
 
 def gate_signal_verification(
@@ -365,6 +771,11 @@ def gate_signal_verification(
 
     The gate returns no other status. It cannot tell legitimate signal from leakage:
     compare with persistence (``gate_suspicious_improvement``) for that.
+
+    This gate is a diagnostic, not a stop condition: in a report, its HALT makes the
+    report HALT for a model that works. :func:`predictive_signal_test` runs the same
+    test and returns the finding as ``has_signal``; its ``to_gate()`` gives a gate
+    that is PASS when the model has signal.
 
     Parameters
     ----------
@@ -427,10 +838,16 @@ def gate_signal_verification(
     Returns
     -------
     GateResult
-        HALT if model significantly beats shuffled baseline (has signal)
+        HALT if model significantly beats shuffled baseline (has signal).
+        ``details["signal_detected"]`` is that finding as a boolean, and
+        ``details["interpretation"]`` says what it means and what to check next.
 
     Notes
     -----
+    .. versionchanged:: 2.5.0
+       ``details`` gained ``signal_detected`` and ``interpretation``. The statuses,
+       the messages and every other key are unchanged.
+
     **Signal Verification vs Leakage Detection**:
 
     This gate answers: "Does my model have predictive signal?" A HALT result
@@ -525,241 +942,185 @@ def gate_signal_verification(
 
     See Also
     --------
+    predictive_signal_test : The same test, returning ``has_signal`` and not a status.
     gate_synthetic_ar1 : Test against theoretical AR(1) bounds.
     gate_suspicious_improvement : Check for implausible improvement ratios.
     WalkForwardCV : The CV strategy used internally.
     """
-    X = np.asarray(X)
-    y = np.asarray(y)
+    return _shuffled_target_test(
+        model,
+        X,
+        y,
+        n_shuffles=n_shuffles,
+        threshold=threshold,
+        n_cv_splits=n_cv_splits,
+        permutation=permutation,
+        block_size=block_size,
+        random_state=random_state,
+        method=method,
+        alpha=alpha,
+        strict=strict,
+        bootstrap_ci=bootstrap_ci,
+        n_bootstrap=n_bootstrap,
+        bootstrap_alpha=bootstrap_alpha,
+        bootstrap_block_length=bootstrap_block_length,
+        stacklevel=3,
+    ).to_gate(on_signal="halt")
 
-    # Validate method parameter
-    check_option("method", method, ("effect_size", "permutation"))
 
-    # The gate HALTs when p < alpha, and no p-value is 0 or below
-    if method == "permutation" and not alpha > 0:
-        raise ValueError(f"alpha must be > 0, got {alpha}")
-    require_not_nan(threshold=threshold)
+def predictive_signal_test(
+    model: SupportsFitPredict,
+    X: ArrayLike,
+    y: ArrayLike,
+    *,
+    n_shuffles: int | None = None,
+    threshold: float = 0.05,
+    n_cv_splits: int = 3,
+    permutation: Literal["iid", "block"] = "block",
+    block_size: int | Literal["auto"] = "auto",
+    random_state: int | None = None,
+    method: Literal["effect_size", "permutation"] = "permutation",
+    alpha: float = 0.05,
+    strict: bool = False,
+    bootstrap_ci: bool = False,
+    n_bootstrap: int = 100,
+    bootstrap_alpha: float = 0.05,
+    bootstrap_block_length: int | Literal["auto"] = "auto",
+) -> SignalTestResult:
+    """
+    Shuffled-target signal test: does the model predict better than on a shuffled target?
 
-    require_finite(X=X, y=y)
+    The model is scored out of sample by walk-forward cross-validation, once on the
+    target and once on each of ``n_shuffles`` shuffled copies of it. If it does
+    reliably better on the real target, it has signal.
 
-    # Validate shapes
-    if X.shape[0] != len(y):
-        raise ValueError(
-            f"X and y must have same number of samples. "
-            f"Got X.shape[0]={X.shape[0]}, len(y)={len(y)}"
-        )
+    This is the test inside :func:`gate_signal_verification`, with the same
+    arguments and the same numbers. The gate reports signal as HALT; this function
+    reports it as ``has_signal`` and leaves the meaning to the caller. Signal is
+    expected of a model that works, and a model that sees the future has it too:
+    the test cannot tell the two apart. Compare with persistence
+    (``gate_suspicious_improvement``) for that.
 
-    check_option("permutation", permutation, ("iid", "block"))
-    check_option_or("block_size", block_size, ("auto",), "an integer", _INTEGER)
-    check_option_or(
-        "bootstrap_block_length", bootstrap_block_length, ("auto",), "an integer", _INTEGER
+    Parameters
+    ----------
+    model : SupportsFitPredict
+        Model with ``fit(X, y)`` and ``predict(X)``. Each fit uses a fresh copy; the
+        object passed in is not fitted.
+    X : array-like of shape (n_samples, n_features)
+        Feature matrix.
+    y : array-like of shape (n_samples,)
+        Target vector.
+    n_shuffles : int, optional
+        Number of shuffled targets. Default 100 for ``method="permutation"`` and 5
+        for ``method="effect_size"``. The smallest p-value is ``1 / (n_shuffles + 1)``,
+        so ``alpha=0.05`` needs at least 20 shuffles (Phipson & Smyth 2010); with
+        fewer, the test warns that it cannot find signal.
+    threshold : float, default=0.05
+        Improvement over the shuffled targets that ``method="effect_size"`` requires.
+    n_cv_splits : int, default=3
+        Number of expanding walk-forward splits.
+    permutation : {"iid", "block"}, default="block"
+        How the target is shuffled. ``"block"`` permutes blocks of consecutive rows,
+        which keeps the dependence inside a block (Künsch 1989). ``"iid"`` permutes
+        single rows.
+    block_size : int or "auto", default="auto"
+        Rows per block for ``permutation="block"``; ``"auto"`` is ``n ** (1/3)``,
+        rounded.
+    random_state : int, optional
+        Seed of the shuffles.
+    method : {"effect_size", "permutation"}, default="permutation"
+        The rule for ``has_signal``: ``pvalue < alpha`` for ``"permutation"``,
+        ``improvement_ratio > threshold`` for ``"effect_size"``.
+    alpha : float, default=0.05
+        Significance level of the permutation rule.
+    strict : bool, default=False
+        With ``method="permutation"``, use at least 199 shuffles.
+    bootstrap_ci : bool, default=False
+        Add a block-bootstrap confidence interval for the model's MAE to ``details``.
+    n_bootstrap : int, default=100
+        Bootstrap replications for that interval.
+    bootstrap_alpha : float, default=0.05
+        One minus its confidence level.
+    bootstrap_block_length : int or "auto", default="auto"
+        Its block length; ``"auto"`` is ``n ** (1/3)``.
+
+    Returns
+    -------
+    SignalTestResult
+        ``has_signal``, the p-value, the improvement ratio, both MAEs and the
+        details. ``result.to_gate()`` turns it into a gate result for ``run_gates``.
+
+    Raises
+    ------
+    ValueError
+        If an option is not one of its accepted values, if ``X`` and ``y`` differ in
+        length or hold non-finite values, if ``alpha`` is not positive, or if the
+        model returns non-finite predictions.
+    TypeError
+        If the model can be neither cloned nor deep-copied.
+
+    See Also
+    --------
+    gate_signal_verification : The same test as a gate that HALTs on signal.
+    gate_suspicious_improvement : Is the gain over a baseline plausible?
+    run_gates : Aggregates gate results into a report.
+
+    Notes
+    -----
+    .. versionadded:: 2.5.0
+
+    References
+    ----------
+    Künsch, H.R. (1989). The Jackknife and the Bootstrap for General Stationary
+    Observations. Annals of Statistics, 17(3), 1217-1241.
+
+    Phipson, B. & Smyth, G.K. (2010). Permutation P-values Should Never Be Zero.
+    Statistical Applications in Genetics and Molecular Biology, 9(1), Article 39.
+
+    Examples
+    --------
+    An AR(1) series and its first lag as the feature, so the model has signal:
+
+    >>> import numpy as np
+    >>> from sklearn.linear_model import Ridge
+    >>> from temporalcv.gates import predictive_signal_test, run_gates
+    >>> rng = np.random.default_rng(0)
+    >>> series = np.zeros(300)
+    >>> for t in range(1, 300):
+    ...     series[t] = 0.7 * series[t - 1] + rng.standard_normal()
+    >>> X, y = series[:-1].reshape(-1, 1), series[1:]
+    >>> result = predictive_signal_test(Ridge(), X, y, n_shuffles=99, random_state=0)
+    >>> result.has_signal
+    True
+    >>> result.pvalue
+    0.01
+
+    In a report, signal is a pass:
+
+    >>> run_gates([result.to_gate()]).status
+    'PASS'
+    >>> result.to_gate(on_signal="halt").status.name
+    'HALT'
+    """
+    return _shuffled_target_test(
+        model,
+        X,
+        y,
+        n_shuffles=n_shuffles,
+        threshold=threshold,
+        n_cv_splits=n_cv_splits,
+        permutation=permutation,
+        block_size=block_size,
+        random_state=random_state,
+        method=method,
+        alpha=alpha,
+        strict=strict,
+        bootstrap_ci=bootstrap_ci,
+        n_bootstrap=n_bootstrap,
+        bootstrap_alpha=bootstrap_alpha,
+        bootstrap_block_length=bootstrap_block_length,
+        stacklevel=3,
     )
-
-    # Set default n_shuffles based on method
-    if n_shuffles is None:
-        if method == "effect_size":
-            n_shuffles = 5  # Fast heuristic
-        else:  # permutation
-            n_shuffles = 100  # Statistically rigorous
-
-    # Handle strict mode: override n_shuffles for adequate statistical power
-    effective_n_shuffles = n_shuffles
-    if strict and method == "permutation":
-        effective_n_shuffles = max(n_shuffles, 199)  # p-value resolution of 0.005
-    if method == "permutation" and 1 / (effective_n_shuffles + 1) >= alpha:
-        # The gate HALTs when p < alpha, and the smallest p-value is 1 / (n_shuffles + 1)
-        smallest_n = math.floor(1 / alpha)
-        if 1 / (smallest_n + 1) >= alpha:  # 1 / alpha was rounded down
-            smallest_n += 1
-        warnings.warn(
-            f"n_shuffles={effective_n_shuffles} gives the permutation test limited statistical "
-            f"power: it can never HALT at alpha={alpha}. The smallest achievable p-value is "
-            f"1/{effective_n_shuffles + 1} ≈ {1 / (effective_n_shuffles + 1):.3f}, and HALT needs "
-            f"p < alpha. Use n_shuffles >= {smallest_n}. See Phipson & Smyth (2010).",
-            UserWarning,
-            stacklevel=2,
-        )
-
-    n = len(y)
-    rng = np.random.default_rng(random_state)
-
-    # Compute block size for block permutation
-    if permutation == "block":
-        if block_size == "auto":
-            # Kunsch (1989) recommendation: n^(1/3)
-            computed_block_size = max(1, int(round(n ** (1 / 3))))
-        else:
-            computed_block_size = int(block_size)
-            if computed_block_size < 1:
-                raise ValueError(f"block_size must be >= 1, got {block_size}")
-    else:
-        computed_block_size = 1  # Not used for IID
-
-    def block_permute(arr: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        """
-        Block permutation: shuffle blocks to preserve local autocorrelation.
-
-        [T1] Per Kunsch (1989): dividing data into non-overlapping blocks
-        and permuting blocks preserves within-block dependence structure.
-        """
-        n_arr = len(arr)
-        n_blocks = max(1, n_arr // computed_block_size)
-
-        # Create block indices
-        block_indices = []
-        for i in range(n_blocks):
-            start = i * computed_block_size
-            end = min((i + 1) * computed_block_size, n_arr)
-            block_indices.append(list(range(start, end)))
-
-        # Handle remainder
-        remainder_start = n_blocks * computed_block_size
-        if remainder_start < n_arr:
-            block_indices.append(list(range(remainder_start, n_arr)))
-
-        # Shuffle block order
-        rng.shuffle(block_indices)
-
-        # Reconstruct permuted array
-        permuted_indices = [idx for block in block_indices for idx in block]
-        return arr[permuted_indices]
-
-    # Compute out-of-sample MAE on real target using DRY helper
-    result = _compute_cv_mae(model, X, y, n_cv_splits=n_cv_splits, return_errors=True)
-    mae_real, errors_real = result  # type: ignore[misc]
-    _require_finite_mae(mae_real)
-
-    # Compute out-of-sample MAE on shuffled targets
-    shuffled_maes: list[float] = []
-    for _ in range(effective_n_shuffles):
-        # Apply permutation strategy
-        y_shuffled = block_permute(y, rng) if permutation == "block" else rng.permutation(y)
-
-        # Use DRY helper (model cloning happens inside)
-        shuffle_model = _clone_model(model)
-        mae_shuffled = cast(
-            float,
-            _compute_cv_mae(shuffle_model, X, y_shuffled, n_cv_splits=n_cv_splits),
-        )
-        # A NaN compares as "worse than the model", and would count as evidence of signal
-        _require_finite_mae(mae_shuffled, "shuffled target")
-        shuffled_maes.append(mae_shuffled)
-
-    mae_shuffled_avg = float(np.mean(shuffled_maes))
-
-    # Improvement ratio: positive = model beats shuffled (suspicious)
-    if mae_shuffled_avg > 0:
-        improvement_ratio = 1 - (mae_real / mae_shuffled_avg)
-    else:
-        warnings.warn(
-            "Shuffled target MAE is zero - model achieves perfect predictions on shuffled data. "
-            "This is highly unusual and indicates a degenerate case. "
-            "improvement_ratio will be 0.0 (cannot compute meaningful comparison). "
-            "Check: (1) constant target values, (2) data preprocessing issues, "
-            "(3) model memorization.",
-            UserWarning,
-            stacklevel=2,
-        )
-        improvement_ratio = 0.0
-
-    # Compute p-value for permutation test mode
-    # Per Phipson & Smyth (2010): p = (1 + count(shuffled <= observed)) / (1 + n)
-    # A lower model MAE = better, so we count shuffled MAEs that are <= model MAE
-    # (i.e., how often shuffled model does at least as well as real model)
-    n_shuffled_at_least_as_good = sum(1 for s_mae in shuffled_maes if s_mae <= mae_real)
-    pvalue = (1 + n_shuffled_at_least_as_good) / (1 + effective_n_shuffles)
-
-    details = {
-        "mae_real": mae_real,
-        "mae_shuffled_avg": mae_shuffled_avg,
-        "mae_shuffled_all": shuffled_maes,
-        "improvement_ratio": improvement_ratio,
-        "pvalue": pvalue,
-        "method": method,
-        "n_shuffles": n_shuffles,
-        "n_shuffles_effective": effective_n_shuffles,
-        "strict": strict,
-        "min_pvalue": 1 / (effective_n_shuffles + 1),
-        "n_cv_splits": n_cv_splits,
-        "evaluation_method": "walk_forward_cv",
-        "permutation": permutation,
-        "block_size": computed_block_size if permutation == "block" else None,
-    }
-
-    # Compute bootstrap CI for MAE if requested
-    if bootstrap_ci and len(errors_real) >= 2:
-        from temporalcv.inference.block_bootstrap_ci import bootstrap_ci_mae
-
-        ci_result = bootstrap_ci_mae(
-            errors_real,
-            n_bootstrap=n_bootstrap,
-            block_length=bootstrap_block_length,
-            alpha=bootstrap_alpha,
-            random_state=random_state,
-        )
-        details.update(
-            {
-                "ci_lower": ci_result.ci_lower,
-                "ci_upper": ci_result.ci_upper,
-                "ci_alpha": ci_result.alpha,
-                "bootstrap_std": ci_result.std_error,
-                "n_bootstrap": ci_result.n_bootstrap,
-                "bootstrap_block_length": ci_result.block_length,
-            }
-        )
-
-    # Decision logic depends on method
-    if method == "permutation":
-        # True permutation test: HALT if p-value < alpha
-        # Low p-value means model reliably beats shuffled (has signal)
-        if pvalue < alpha:
-            return GateResult(
-                name="signal_verification",
-                status=GateStatus.HALT,
-                message=f"Permutation test: p={pvalue:.4f} < α={alpha} (model has signal)",
-                metric_value=pvalue,
-                threshold=alpha,
-                details=details,
-                recommendation=(
-                    "Model has predictive signal. Investigate source: "
-                    "legitimate temporal patterns (expected for AR models) "
-                    "OR data leakage (check feature engineering)."
-                ),
-            )
-        return GateResult(
-            name="signal_verification",
-            status=GateStatus.PASS,
-            message=f"Permutation test: p={pvalue:.4f} >= α={alpha} (no significant signal)",
-            metric_value=pvalue,
-            threshold=alpha,
-            details=details,
-            recommendation="Model shows no predictive signal. Check feature relevance.",
-        )
-    else:
-        # Effect size mode: HALT if improvement_ratio > threshold
-        if improvement_ratio > threshold:
-            return GateResult(
-                name="signal_verification",
-                status=GateStatus.HALT,
-                message=f"Model beats shuffled by {improvement_ratio:.1%} (has signal)",
-                metric_value=improvement_ratio,
-                threshold=threshold,
-                details=details,
-                recommendation=(
-                    "Model has predictive signal. Investigate source: "
-                    "legitimate temporal patterns (expected for AR models) "
-                    "OR data leakage (check feature engineering)."
-                ),
-            )
-        return GateResult(
-            name="signal_verification",
-            status=GateStatus.PASS,
-            message=f"Model improvement {improvement_ratio:.1%} shows no significant signal",
-            metric_value=improvement_ratio,
-            threshold=threshold,
-            details=details,
-            recommendation="Model shows no predictive signal. Check feature relevance.",
-        )
 
 
 def gate_synthetic_ar1(
@@ -1944,6 +2305,9 @@ __all__ = [
     "GateResult",
     "ValidationReport",
     "StratifiedValidationReport",
+    "SignalTestResult",
+    # The shuffled-target test, as a finding and as a gate
+    "predictive_signal_test",
     # Gate functions
     "gate_signal_verification",
     "gate_synthetic_ar1",

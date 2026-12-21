@@ -153,7 +153,8 @@ def test_new_as_array_variance_sites_accept_list_like() -> None:
     # The two functions that gained a NEW as_array(d) call in this PR.
     rng = np.random.default_rng(8)
     d = rng.standard_normal(70)
-    assert _close(compute_hac_variance(d.tolist()), compute_hac_variance(d))
+    with pytest.warns(FutureWarning, match="compute_hac_variance is deprecated"):
+        assert _close(compute_hac_variance(d.tolist()), compute_hac_variance(d))
     assert _close(compute_self_normalized_variance(d.tolist()), compute_self_normalized_variance(d))
 
 
