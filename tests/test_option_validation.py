@@ -24,11 +24,13 @@ from typing import Any
 
 import numpy as np
 import pytest
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import LinearRegression, Ridge
 
 import temporalcv
 from temporalcv import cv
 from temporalcv import statistical_tests as st
+from temporalcv.bagging import MovingBlockBootstrap, TimeSeriesBagger
+from temporalcv.inference import wild_cluster_bootstrap
 
 BOGUS = "two_sided"  # the misspelling of the issue; not a member of any option list
 
@@ -102,13 +104,19 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
     ("temporalcv.statistical_tests", "spa_test", "loss"): lambda v: st.spa_test(
         _E1, {"b": _E2}, loss=v, n_bootstrap=20, random_state=0
     ),
+    ("temporalcv.bagging.base", "TimeSeriesBagger.__init__", "aggregation"): lambda v: (
+        TimeSeriesBagger(LinearRegression(), MovingBlockBootstrap(), aggregation=v)
+    ),
+    (
+        "temporalcv.inference.wild_bootstrap",
+        "wild_cluster_bootstrap",
+        "weight_type",
+    ): lambda v: wild_cluster_bootstrap(_E1[:8], weight_type=v, n_bootstrap=20, random_state=0),
 }
 
 # Modules whose ``Literal`` parameters are not yet in ``CALLS``, with the 2.5.0 group that
 # adds them (docs/plans/active/2026-12-21_program_to_3.0.0.md, stage 2).
 PENDING_MODULES: dict[str, str] = {
-    "temporalcv.bagging.base": "group 2, bootstrap and conformal",
-    "temporalcv.inference.wild_bootstrap": "group 2, bootstrap and conformal",
     "temporalcv.metrics.core": "group 3, metrics",
     "temporalcv.metrics.event": "group 3, metrics",
     "temporalcv.metrics.volatility_weighted": "group 3, metrics",

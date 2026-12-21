@@ -56,6 +56,7 @@ These assumptions apply across all modules:
 |------------|--------------|----------------------|------------|
 | **Exchangeability** | Coverage guarantee | Coverage < (1-α) | Shuffle test |
 | Calibration ≥ 10 (enforced) | Valid quantile | Raises ValueError | n_calibration check |
+| Calibration ≥ ⌈(1−α)/α⌉ (19 at α = 0.05) | Finite interval | Interval is (−∞, ∞), with a UserWarning | Warning from `calibrate` |
 | Calibration ≥ 30-50 (recommended) | Stable quantile | High variance | Sample size check |
 | i.i.d. residuals | Valid quantile | Systematic under/over-coverage | Residual diagnostics |
 

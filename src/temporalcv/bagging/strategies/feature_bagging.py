@@ -52,7 +52,8 @@ class FeatureBagging(BootstrapStrategy):
     max_features : float
         Configured feature fraction
     feature_indices_ : list[np.ndarray]
-        Feature indices used by each estimator (populated after generate_samples)
+        Feature indices used by each estimator, from the most recent call to
+        generate_samples (each call replaces them)
 
     Notes
     -----
@@ -60,6 +61,11 @@ class FeatureBagging(BootstrapStrategy):
     - Feature subsets are stored for use during prediction
     - transform_for_predict() is CRITICAL: ensures estimators see same
       features during predict as during fit
+    - One FeatureBagging object can be passed to several TimeSeriesBagger
+      objects: each bagger copies the strategy when it is fitted and predicts
+      with its own copy (``TimeSeriesBagger.strategy_``), so a later fit of
+      another bagger does not change it. Code that calls generate_samples and
+      transform_for_predict directly must use one object per set of samples.
 
     Examples
     --------

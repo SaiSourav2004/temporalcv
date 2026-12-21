@@ -107,7 +107,7 @@ Standard notation used throughout temporalcv documentation and code.
 | Symbol | Python Variable | Meaning |
 |--------|-----------------|---------|
 | s_i | `scores[i]` | Nonconformity score |
-| q̂ | `quantile` | Empirical quantile of scores |
+| q̂ | `quantile_` | Cutoff: the ⌈(n+1)(1−α)⌉-th smallest score, +∞ if that rank exceeds n |
 | Ĉ(x) | `prediction_interval` | Conformal prediction set |
 
 **Prediction Interval**: Ĉ(x) = [ŷ(x) - q̂, ŷ(x) + q̂]

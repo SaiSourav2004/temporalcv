@@ -18,7 +18,7 @@ class TimeSeriesBagger:
         strategy: BootstrapStrategy,
         n_estimators: int = 20,
         aggregation: Literal["mean", "median"] = "mean",
-        random_state: int = 42,
+        random_state: int | None = None,
     )
 ```
 
@@ -30,7 +30,26 @@ class TimeSeriesBagger:
 | `strategy` | `BootstrapStrategy` | required | Bootstrap strategy |
 | `n_estimators` | `int` | `20` | Number of bootstrap estimators |
 | `aggregation` | `str` | `"mean"` | How to combine predictions |
-| `random_state` | `int` | `42` | Random seed |
+| `random_state` | `int` or `None` | `None` | Random seed; `None` is not reproducible |
+
+**Attributes** (after `fit`):
+
+- `estimators_`: the fitted estimators
+- `strategy_`: this bagger's own copy of `strategy`, taken when it was fitted;
+  `predict` reads the copy
+
+**Seeds**: `random_state` spawns one child seed for the bootstrap samples and one
+for each estimator. An estimator's child seed sets every `random_state` parameter
+of the cloned base model that is `None` (scikit-learn parameter protocol, nested
+parameters included), so two fits with the same `random_state` give identical
+predictions for a stochastic base model such as a random forest. A `random_state`
+set on the base model is kept, and all estimators then share it. A base model that
+draws random numbers without a `random_state` parameter is not made reproducible.
+Before 2.5.0 the per-estimator seeds were drawn and not used.
+
+**Sharing a strategy**: one strategy object can be passed to several baggers.
+Before 2.5.0, `predict` read the feature subsets of `FeatureBagging` from the
+shared object, so fitting a second bagger changed the first one's predictions.
 
 #### Methods
 
@@ -130,6 +149,10 @@ class FeatureBagging(BootstrapStrategy):
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `max_features` | `float` | `0.7` | Fraction of features per estimator |
+
+**Attributes**: `feature_indices_`, the feature subset of each estimator from the
+most recent call to `generate_samples`. A `TimeSeriesBagger` predicts with the
+subsets of its own copy (`strategy_`), so the object can be shared between baggers.
 
 ---
 

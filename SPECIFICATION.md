@@ -385,12 +385,23 @@ Where:
 | `alpha` | 0.05 | Target 95% coverage |
 | `calibration_fraction` | 0.3 | Fraction of data for calibration |
 
-**Quantile Formula**:
+**Cutoff** (`quantile_`), from the n calibration scores `s_i = |y_i - yhat_i|`:
 ```
-q = ceil((n + 1) * (1 - alpha)) / n
+k = ceil((n + 1) * (1 - alpha))
+
+quantile_ = k-th smallest score    if k <= n
+quantile_ = inf                    if k > n   (interval (-inf, inf), with a UserWarning)
 ```
 
-**Reference**: Romano, Patterson & Candès (2019). *Conformalized quantile regression*. NeurIPS.
+With exchangeable scores and no ties, a new point is covered with probability `k / (n + 1)`
+when `k <= n`: at least `1 - alpha`, and less than `1 - alpha + 1 / (n + 1)`. A finite interval
+needs `n >= ceil((1 - alpha) / alpha)`: 19 at alpha = 0.05, 9 at alpha = 0.10.
+
+The first cutoff of `AdaptiveConformalPredictor` (4.2) and of `BellmanConformalPredictor` is not
+this rule. Both take `np.quantile(scores, min(k / n, 1), method="higher")`, which is the
+(k + 1)-th smallest score when k < n and the largest score otherwise (issue #76).
+
+**Reference**: Lei, G'Sell, Rinaldo, Tibshirani & Wasserman (2018). *Distribution-free predictive inference for regression*. JASA 113(523), Algorithm 2 and Theorem 2.2.
 
 ### 4.2 Adaptive Conformal [T1]
 
@@ -459,7 +470,7 @@ audit, source P4; the audit read the paper, not chapter 7 of the book).
 |---------|--------------|-----------------|---------------|
 | DM test | 30 | 50 | CLT requirement for asymptotic normality + Harvey adjustment |
 | PT test | 20 | 30 | Variance estimation stability |
-| Conformal | 10 | 30-50 | Quantile estimation; 10 allows use, 50 for reliable inference |
+| Conformal | 10 | 30-50 | Quantile estimation; below 10 `calibrate` raises. A finite interval also needs ceil((1 - alpha) / alpha) samples (19 at alpha = 0.05, see 4.1); 50 for reliable inference |
 
 ### 5.3 Nested Cross-Validation [T1]
 
@@ -643,7 +654,9 @@ ci_upper = percentile(bootstrap_metrics, (1 - alpha/2) * 100)
 | 2026-12-21 | 3.4 | Self-normalized statistic: factor sqrt(n); critical values from Lobato (2001) | The test rejected 0% under the null (2026-12-08 audit, STAT-01; #78) |
 | 2026-12-21 | 3.5 | Two-class PT: V(p_star) is subtracted and its third term carries n⁻² | Size was about 1% at a nominal 5% (STAT-02; #79) |
 | 2026-12-21 | 3.6 | GW: the loss differential is not demeaned | The unconditional moment was removed from the test (STAT-03; #80) |
+| 2026-12-21 | 4.1 | Split conformal cutoff is the ceil((n+1)(1-alpha))-th smallest score, unbounded when that rank exceeds n; reference is Lei et al. (2018) | The level ceil((n+1)(1-alpha))/n named no order statistic; the code took one rank more and never returned an unbounded interval (issue #76, 2026-12-08 audit) |
 | 2026-12-21 | 5.1 | `window_type` default is "expanding"; fold count and size rule; purge and embargo rule | The table named a default the code never had. Folds were dropped or shortened without an error, and the embargo lay inside the purge band (2026-12-08 audit, E15; #62) |
+| 2026-12-21 | 5.2 | Conformal row: a finite interval needs ceil((1-alpha)/alpha) calibration samples | Follows from 4.1: 10 samples at alpha = 0.05 give an unbounded interval |
 
 ---
 
@@ -660,3 +673,4 @@ ci_upper = percentile(bootstrap_metrics, (1 - alpha/2) * 100)
 9. Kunsch, H.R. (1989). The jackknife and the bootstrap for general stationary observations. *Annals of Statistics*, 17(3), 1217-1241.
 10. Politis, D.N. & Romano, J.P. (1994). The stationary bootstrap. *Journal of the American Statistical Association*, 89(428), 1303-1313.
 11. Lahiri, S.N. (2003). *Resampling Methods for Dependent Data*. Springer.
+12. Lei, J., G'Sell, M., Rinaldo, A., Tibshirani, R.J. & Wasserman, L. (2018). Distribution-free predictive inference for regression. *Journal of the American Statistical Association*, 113(523), 1094-1111.

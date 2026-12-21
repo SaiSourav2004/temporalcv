@@ -1,14 +1,18 @@
 """
 Wild Cluster Bootstrap for CV Fold Inference.
 
-Bootstrap inference for test statistics across CV folds when standard
-cluster standard errors are unreliable (few folds).
+Inference for the mean of a test statistic across CV folds when the folds are
+few. The p-value comes from a wild (sign-flip) bootstrap over folds; the
+standard error and the confidence interval are the Student t ones over folds.
 
 Knowledge Tiers
 ---------------
 [T1] Wild bootstrap theory (Wu 1986, Liu 1988, Mammen 1993)
-[T1] Webb 6-point distribution for few clusters (Webb 2023)
+[T1] Webb 6-point distribution for few clusters: +/-sqrt(3/2), +/-1,
+     +/-sqrt(1/2), each with probability 1/6 (Webb 2014, eq. 4; Webb 2023)
 [T2] Application to CV folds assumes approximate independence
+[T2] Few, unequal, skewed clusters over-reject whatever the method
+     (simulation; see the Notes of ``wild_cluster_bootstrap``)
 [T3] Threshold of 13 clusters for Rademacher vs Webb (empirical heuristic)
 
 References
@@ -16,8 +20,10 @@ References
 [T1] Cameron, A.C., Gelbach, J.B. & Miller, D.L. (2008). Bootstrap-based
      improvements for inference with clustered errors. Review of Economics
      and Statistics, 90(3), 414-427.
-[T1] Webb, M.D. (2023). Reworking wild bootstrap based inference for
-     clustered errors. Canadian Journal of Economics, 56(3), 839-867.
+[T1] Webb, M.D. (2014). Reworking wild bootstrap based inference for
+     clustered errors. Queen's Economics Department Working Paper 1315
+     (the six-point distribution is its eq. 4). Published as Webb (2023),
+     Canadian Journal of Economics, 56(3), 839-867.
 [T1] MacKinnon, J.G. & Webb, M.D. (2017). Wild bootstrap inference for
      wildly different cluster sizes. Journal of Applied Econometrics,
      32(2), 233-254.
@@ -34,6 +40,8 @@ Example
 0.124
 >>> bool(0.0 <= result.p_value <= 1.0)
 True
+>>> bool(result.ci_lower < result.estimate < result.ci_upper)
+True
 """
 
 from __future__ import annotations
@@ -42,9 +50,11 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Literal
 
 import numpy as np
+from scipy import stats
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -57,13 +67,16 @@ class WildBootstrapResult:
     estimate : float
         Original test statistic (mean of fold_statistics)
     se : float
-        Bootstrap standard error
+        Standard error of the estimate: the standard deviation of the fold
+        statistics (ddof=1) divided by sqrt(n_clusters)
     ci_lower : float
-        Lower confidence interval bound
+        Lower bound of the Student t interval over folds,
+        ``estimate - t * se`` with ``t`` the 1 - alpha/2 quantile of the
+        t distribution with n_clusters - 1 degrees of freedom
     ci_upper : float
-        Upper confidence interval bound
+        Upper bound of the same interval, ``estimate + t * se``
     p_value : float
-        Two-tailed p-value for H0: estimate = 0
+        Two-sided wild bootstrap p-value for H0: true statistic = 0
     n_bootstrap : int
         Number of bootstrap replications performed
     n_clusters : int
@@ -71,12 +84,21 @@ class WildBootstrapResult:
     weight_type : str
         Weight distribution used ("rademacher" or "webb")
     bootstrap_distribution : np.ndarray
-        Full bootstrap sample distribution (for diagnostics)
+        The bootstrap draws ``mean(w * fold_statistics)``. They are the null
+        distribution of the p-value, so they are centred at 0 whatever the
+        estimate is; they are not draws of the estimate, and neither ``se``
+        nor the interval is computed from them.
 
     Notes
     -----
-    The p-value tests H0: true statistic = 0 using the percentile method.
-    For one-sided tests, divide p_value by 2.
+    The p-value is two-sided: the share of bootstrap draws at least as far
+    from their mean as the estimate is from 0. Halving it gives a one-sided
+    p-value only when the sign of the estimate agrees with the alternative;
+    otherwise the one-sided p-value is about ``1 - p_value / 2``.
+
+    The interval and the p-value come from different procedures, so in a
+    borderline case the interval can exclude 0 while the p-value exceeds
+    alpha, or the reverse.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -94,6 +116,12 @@ class WildBootstrapResult:
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable mapping of this bootstrap result."""
         return result_to_dict(self)
+
+
+# Webb (2014, eq. 4): six points, each with probability 1/6, mean 0, variance 1.
+_WEBB_POINTS = np.array(
+    [-np.sqrt(1.5), -1.0, -np.sqrt(0.5), np.sqrt(0.5), 1.0, np.sqrt(1.5)], dtype=np.float64
+)
 
 
 def _rademacher_weights(n: int, rng: np.random.Generator) -> np.ndarray:
@@ -119,9 +147,10 @@ def _rademacher_weights(n: int, rng: np.random.Generator) -> np.ndarray:
 
 def _webb_weights(n: int, rng: np.random.Generator) -> np.ndarray:
     """
-    Generate Webb 6-point weights: {-1.5, -1.0, -0.5, +0.5, +1.0, +1.5}.
+    Generate Webb 6-point weights: +/-sqrt(3/2), +/-1, +/-sqrt(1/2).
 
-    Each value has probability 1/6. This distribution provides more
+    Each value has probability 1/6, so the weights have mean 0 and
+    variance (3/2 + 1 + 1/2) / 3 = 1. This distribution provides more
     bootstrap samples than Rademacher when clusters are few (n < 13),
     since 6^n > 2^n gives more unique combinations.
 
@@ -139,11 +168,12 @@ def _webb_weights(n: int, rng: np.random.Generator) -> np.ndarray:
 
     References
     ----------
-    Webb, M.D. (2023). Reworking wild bootstrap based inference for
-    clustered errors. Canadian Journal of Economics, 56(3), 839-867.
+    Webb, M.D. (2014). Reworking wild bootstrap based inference for
+    clustered errors. Queen's Economics Department Working Paper 1315,
+    eq. (4). Published as Webb (2023), Canadian Journal of Economics,
+    56(3), 839-867.
     """
-    webb_values = np.array([-1.5, -1.0, -0.5, 0.5, 1.0, 1.5])
-    return rng.choice(webb_values, size=n)
+    return rng.choice(_WEBB_POINTS, size=n)
 
 
 def wild_cluster_bootstrap(
@@ -156,10 +186,11 @@ def wild_cluster_bootstrap(
     """
     Wild cluster bootstrap for CV fold-level inference.
 
-    Computes bootstrap standard errors and confidence intervals for
-    test statistics computed across CV folds. Useful when the number
-    of folds is small (typical: 5-10) and standard asymptotic inference
-    is unreliable.
+    Tests whether the mean of a statistic computed on each CV fold is zero,
+    with a wild (sign-flip) bootstrap over folds, and reports the Student t
+    standard error and confidence interval of that mean. Useful when the
+    number of folds is small (typical: 5-10) and standard asymptotic
+    inference is unreliable.
 
     Knowledge Tier: [T2] - Wild bootstrap well-established, but CV fold
     independence assumption is domain-specific.
@@ -170,13 +201,14 @@ def wild_cluster_bootstrap(
         Test statistic value for each fold (e.g., per-fold DM statistic,
         mean squared error, or any fold-level metric). Shape: (n_folds,)
     n_bootstrap : int, default=999
-        Number of bootstrap replications. Use odd number for symmetric
-        percentile CI computation.
+        Number of bootstrap replications for the p-value. The standard
+        error and the interval do not depend on it.
     weight_type : {"auto", "rademacher", "webb"}, default="auto"
         Weight distribution:
         - "auto": Webb if n_folds < 13, Rademacher otherwise
         - "rademacher": {-1, +1} with p=0.5 each
-        - "webb": {-1.5, -1.0, -0.5, +0.5, +1.0, +1.5} with p=1/6 each
+        - "webb": +/-sqrt(3/2), +/-1, +/-sqrt(1/2) with p=1/6 each
+          (Webb 2014, eq. 4; variance 1)
     alpha : float, default=0.05
         Significance level for confidence interval (1 - alpha CI)
     random_state : int, optional
@@ -185,7 +217,8 @@ def wild_cluster_bootstrap(
     Returns
     -------
     WildBootstrapResult
-        Bootstrap inference results including SE, CI, and p-value
+        The estimate, its standard error and Student t interval, and the
+        wild bootstrap p-value
 
     Raises
     ------
@@ -203,9 +236,29 @@ def wild_cluster_bootstrap(
        - Generate cluster-level weights (one weight per fold)
        - Compute weighted mean: sum(w_k * d_k) / n_folds
        - Store bootstrap sample
-    3. SE = std(bootstrap_distribution)
-    4. CI from percentiles of bootstrap distribution
-    5. P-value: proportion of |bootstrap| >= |original|
+    3. P-value: proportion of |bootstrap - mean(bootstrap)| >= |original|
+    4. SE = s / sqrt(n_folds), with s the standard deviation of
+       fold_statistics (ddof=1)
+    5. CI = estimate +/- t * SE, with t the 1 - alpha/2 quantile of the
+       Student t distribution with n_folds - 1 degrees of freedom
+
+    The interval is the Student t interval over folds and not a percentile
+    of the bootstrap draws: those draws are centred at 0, so their
+    percentiles bracket 0 and not the estimate. In a simulation with equal,
+    independent, normal clusters (10,000 samples per cell), the Student t
+    interval covered 0.948-0.952 at 5 to 50 clusters, and the p-value
+    rejected a true null at the 5% level in 0.044-0.052 of samples at 5 to
+    12 clusters.
+
+    **Few, unequal, skewed clusters over-reject.** In the same simulation
+    with unequal cluster sizes, a 44-fold range of cluster variances and
+    skewed cluster effects, every procedure tried rejected a true null too
+    often at 8 to 20 clusters, at a nominal 0.05: this p-value in
+    0.088-0.091 of samples, and the Student t interval excluded the true
+    mean in 0.082-0.086. Neither weight distribution repaired it. Read a
+    borderline result from such folds as weaker than its nominal level.
+    MacKinnon & Webb (2017) study wild bootstrap inference when cluster
+    sizes differ widely.
 
     **⚠️ CAVEAT**: CV folds with overlapping training windows are NOT
     fully independent clusters. This method assumes approximate independence
@@ -233,8 +286,11 @@ def wild_cluster_bootstrap(
     ----------
     Cameron, A.C., Gelbach, J.B. & Miller, D.L. (2008). Bootstrap-based
     improvements for inference with clustered errors.
-    Webb, M.D. (2023). Reworking wild bootstrap based inference for
-    clustered errors.
+    Webb, M.D. (2014). Reworking wild bootstrap based inference for
+    clustered errors. Queen's Economics Department Working Paper 1315
+    (published 2023, Canadian Journal of Economics, 56(3), 839-867).
+    MacKinnon, J.G. & Webb, M.D. (2017). Wild bootstrap inference for
+    wildly different cluster sizes.
 
     Complexity: O(n_bootstrap × n_folds)
 
@@ -263,10 +319,7 @@ def wild_cluster_bootstrap(
     if not 0 < alpha < 1:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
 
-    if weight_type not in ("auto", "rademacher", "webb"):
-        raise ValueError(
-            f"weight_type must be 'auto', 'rademacher', or 'webb', got {weight_type!r}"
-        )
+    check_option("weight_type", weight_type, ("auto", "rademacher", "webb"))
 
     # Initialize RNG
     rng = np.random.default_rng(random_state)
@@ -306,12 +359,13 @@ def wild_cluster_bootstrap(
         # This is the wild bootstrap analog of resampling the fold statistics
         bootstrap_samples[b] = np.mean(weights * fold_statistics)
 
-    # Compute standard error
-    se = float(np.std(bootstrap_samples, ddof=1))
-
-    # Compute confidence interval (percentile method)
-    ci_lower = float(np.percentile(bootstrap_samples, 100 * alpha / 2))
-    ci_upper = float(np.percentile(bootstrap_samples, 100 * (1 - alpha / 2)))
+    # Standard error and interval: Student t over the folds. The bootstrap
+    # draws above are centred at 0 (E[w] = 0), so their spread and their
+    # percentiles describe the null distribution, not the estimate.
+    se = float(np.std(fold_statistics, ddof=1) / np.sqrt(n_folds))
+    half_width = float(stats.t.ppf(1 - alpha / 2, n_folds - 1)) * se
+    ci_lower = original_estimate - half_width
+    ci_upper = original_estimate + half_width
 
     # Compute p-value (two-tailed)
     # How often does the bootstrap distribution exceed the original estimate

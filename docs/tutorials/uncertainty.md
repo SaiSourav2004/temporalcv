@@ -48,8 +48,9 @@ print(f"Coverage: {intervals.coverage(y[cal_end:]):.1%}")
 
 ### How It Works
 
-1. Compute residuals on calibration set: `|y - ŷ|`
-2. Find quantile `q` such that `(1-α)` of residuals are below `q`
+1. Compute the absolute residuals on the calibration set: `|y - ŷ|`
+2. Take `q`, the `⌈(n+1)(1-α)⌉`-th smallest of the `n` residuals. Here `n = 50` and
+   `α = 0.10`, so `q` is the 46th smallest.
 3. Interval: `[ŷ - q, ŷ + q]`
 
 ### Coverage Guarantee
@@ -59,6 +60,10 @@ For exchangeable data with `n` calibration points:
 ```
 P(Y_new ∈ interval) ≥ 1 - α
 ```
+
+A finite interval with this guarantee needs `n ≥ ⌈(1-α)/α⌉` calibration points: 9 at
+`α = 0.10`, 19 at `α = 0.05`. With fewer, the rank `⌈(n+1)(1-α)⌉` exceeds `n`: `calibrate`
+warns, and the interval is `(-inf, inf)`.
 
 **Note**: Time series violates exchangeability. Coverage may be approximate.
 
@@ -97,13 +102,12 @@ for i, (pred, actual) in enumerate(zip(test_predictions, y[cal_end:])):
 
 ## Method 3: Bootstrap Uncertainty
 
-Non-parametric intervals from ensemble predictions:
+Non-parametric intervals from resampled calibration residuals:
 
 ```python
 from temporalcv import BootstrapUncertainty
 
 bootstrap = BootstrapUncertainty(
-    n_bootstrap=100,
     alpha=0.10,
     random_state=42
 )
@@ -117,6 +121,14 @@ intervals = bootstrap.predict_interval(test_predictions)
 print(f"Bootstrap interval width: {intervals.mean_width:.4f}")
 print(f"Coverage: {intervals.coverage(y[cal_end:]):.1%}")
 ```
+
+Each bound is a percentile of `n_bootstrap` residuals, drawn with replacement and added to
+the prediction. The default is 10,000 draws. It was 100 before 2.5.0, which made the bounds
+noisy and the intervals too narrow: pass `n_bootstrap=100` only to reproduce old results.
+The percentiles have no finite-sample correction, so coverage stays a little under the
+target (94.1% for a 95% target with 100 calibration residuals). Time grows with
+`n_bootstrap` × the number of predictions; memory does not, because at most 20,000,000
+draws (160 MB) are held at once.
 
 ---
 
@@ -298,7 +310,9 @@ conformal.calibrate(cal_preds, cal_actuals)
 
 - Minimum: 30-50 samples
 - Recommended: 100+ samples
-- Finite-sample guarantee improves with n
+- Split conformal coverage lies between `1-α` and `1-α+1/(n+1)`: it approaches the target
+  as `n` grows
+- Below `⌈(1-α)/α⌉` samples (19 at `α = 0.05`) the split conformal interval is unbounded
 
 ### 3. Consider Time Series Structure
 
@@ -334,7 +348,7 @@ print(f"Interval score: {interval_score:.4f}")
 |--------|------|------|
 | Split Conformal | Coverage guarantee, simple | Needs separate calibration set |
 | Adaptive Conformal | Handles drift | No finite-sample guarantee |
-| Bootstrap | No assumptions | Computationally expensive |
+| Bootstrap | No distribution assumed | No finite-sample guarantee; time grows with the draws |
 | Bagging | Built-in, time-aware | May undercover |
 
 ---
