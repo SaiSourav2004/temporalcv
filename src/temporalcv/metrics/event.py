@@ -697,7 +697,9 @@ def convert_predictions_to_direction_probs(
 
     Notes
     -----
-    Assumes Gaussian prediction distribution:
+    For zero standard deviation the probability is 1 if the point prediction
+    strictly exceeds the threshold and 0 otherwise. For positive standard
+    deviations, assume a Gaussian prediction distribution:
     P(UP) = P(X > threshold) = 1 - Phi((threshold - mean) / std)
 
     Examples
@@ -713,8 +715,8 @@ def convert_predictions_to_direction_probs(
     """
     from scipy import stats
 
-    point_predictions = np.asarray(point_predictions)
-    prediction_std = np.asarray(prediction_std)
+    point_predictions = np.asarray(point_predictions, dtype=np.float64)
+    prediction_std = np.asarray(prediction_std, dtype=np.float64)
 
     if len(point_predictions) != len(prediction_std):
         raise ValueError(
@@ -725,12 +727,15 @@ def convert_predictions_to_direction_probs(
     if np.any(prediction_std < 0):
         raise ValueError("prediction_std must be non-negative")
 
-    # Handle zero std (deterministic predictions)
-    std_safe = np.maximum(prediction_std, 1e-10)
-
-    # P(X > threshold) using normal CDF
-    z_scores = (threshold - point_predictions) / std_safe
-    p_up: np.ndarray = 1.0 - stats.norm.cdf(z_scores)
+    # A point mass at the threshold does not strictly exceed it. Use a
+    # placeholder denominator only for those entries with zero spread.
+    deterministic = prediction_std == 0
+    distance = threshold - point_predictions
+    z_scores = distance / np.where(deterministic, 1.0, prediction_std)
+    # The survival function avoids cancellation when the CDF rounds to one.
+    p_up: np.ndarray = np.where(
+        deterministic, np.heaviside(-distance, 0.0), stats.norm.sf(z_scores)
+    )
 
     return p_up
 
