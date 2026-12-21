@@ -20,6 +20,10 @@ The roadmap names four releases (2.3.1, 2.3.2, 2.4.0, 3.0.0). Release 2.4.0 of 2
 the first, so the program plan [`../plans/active/2026-12-21_program_to_3.0.0.md`](../plans/active/2026-12-21_program_to_3.0.0.md)
 maps them to the versions 2.4.1, 2.5.0, 2.6.0 and 3.0.0, and tracks their progress.
 
+[`2026-12-21_finding_coverage.md`](2026-12-21_finding_coverage.md) lists every finding of Claude's audit
+that asks for a fix, and every finding adopted from the other two, with its state on 2026-12-21: the
+release that fixed it, the roadmap row or issue that holds it, the decision not to act, or no coverage.
+
 ## Earlier records
 
 Every earlier record is superseded by the 2026-12-08 audits. They stay for their history.
