@@ -122,9 +122,68 @@ html_static_path = ["_static"]
 
 # -- Options for LaTeX output ------------------------------------------------
 
+# XeLaTeX, because the pages use Greek letters, mathematical symbols, box drawing and
+# emoji, which pdfLaTeX cannot set (#73). The fonts are Sphinx's defaults for XeLaTeX
+# (GNU FreeFont), whose upright faces cover every character but the emoji. Two changes:
+# - FreeMono's oblique faces lack box drawing, which code comments use, so the italic
+#   monospace is upright FreeMono slanted by fontspec.
+# - Emoji are set in the monochrome Noto Emoji font that TeX Live ships
+#   (texlive-fonts-extra), in every face. Noto Emoji has no STOP SIGN, so U+1F6D1 is
+#   set as NO ENTRY (U+26D4). Each replacement uses \char, so that an active character
+#   never expands into itself.
+# Check a build with: grep -c '^!' temporalcv.log; grep -c 'Missing character' temporalcv.log
+latex_engine = "xelatex"
+_LATEX_FONTS = r"""
+\setmainfont{FreeSerif}[
+  Extension      = .otf,
+  UprightFont    = *,
+  ItalicFont     = *Italic,
+  BoldFont       = *Bold,
+  BoldItalicFont = *BoldItalic
+]
+\setsansfont{FreeSans}[
+  Extension      = .otf,
+  UprightFont    = *,
+  ItalicFont     = *Oblique,
+  BoldFont       = *Bold,
+  BoldItalicFont = *BoldOblique,
+]
+\setmonofont{FreeMono}[Scale=0.9,
+  Extension          = .otf,
+  UprightFont        = *,
+  ItalicFont         = *,
+  ItalicFeatures     = {FakeSlant=0.2},
+  BoldFont           = *Bold,
+  BoldItalicFont     = *Bold,
+  BoldItalicFeatures = {FakeSlant=0.2},
+]
+"""
+_LATEX_EMOJI = {
+    "\u2705": "2705",  # WHITE HEAVY CHECK MARK
+    "\u274c": "274C",  # CROSS MARK
+    "\u26a0": "26A0",  # WARNING SIGN
+    "\U0001f4ca": "1F4CA",  # BAR CHART
+    "\U0001f4c8": "1F4C8",  # CHART WITH UPWARDS TREND
+    "\U0001f4c9": "1F4C9",  # CHART WITH DOWNWARDS TREND
+    "\U0001f50d": "1F50D",  # LEFT-POINTING MAGNIFYING GLASS
+    "\U0001f504": "1F504",  # ANTICLOCKWISE DOWNWARDS AND UPWARDS OPEN CIRCLE ARROWS
+    "\U0001f6ab": "1F6AB",  # NO ENTRY SIGN
+    "\U0001f6d1": "26D4",  # OCTAGONAL SIGN, set as NO ENTRY
+}
 latex_elements = {
     "papersize": "letterpaper",
     "pointsize": "10pt",
+    "fontpkg": _LATEX_FONTS,
+    "preamble": "\n".join(
+        [
+            r"\usepackage{newunicodechar}",
+            r"\newfontfamily\tcvemoji{NotoEmoji-Regular.ttf}",
+            *(
+                rf'\newunicodechar{{{char}}}{{{{\tcvemoji\char"{code}}}}}'
+                for char, code in _LATEX_EMOJI.items()
+            ),
+        ]
+    ),
 }
 
 # -- Copybutton settings -----------------------------------------------------
