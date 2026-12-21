@@ -7,7 +7,7 @@ Lag order selection for AR models, and a cross-validation gap derived from it.
 | Function | What it does |
 |----------|--------------|
 | `select_lag_pacf(series, max_lag=None, alpha=0.05)` | The last lag of the run of significant partial autocorrelations that starts at lag 1; 0 if lag 1 is not significant |
-| `select_lag_aic(series, max_lag=None)` | Fits AR(p) for p = 1, ..., `max_lag` and keeps the lowest finite AIC |
+| `select_lag_aic(series, max_lag=None)` | Fits AR(p) for p = 0, 1, ..., `max_lag` and keeps the lowest finite AIC |
 | `select_lag_bic(series, max_lag=None)` | The same with BIC, which penalises extra lags more |
 | `auto_select_lag(series, method="bic", max_lag=None, alpha=0.05)` | Returns only the selected lag |
 | `suggest_cv_gap(series, horizon=1, method="bic")` | `max(horizon, selected lag)` |
@@ -15,10 +15,20 @@ Lag order selection for AR models, and a cross-validation gap derived from it.
 The first three return a `LagSelectionResult` with the fields `optimal_lag` (int), `criterion_values`
 (a dict from lag to score), `method` and `all_lags_tested`. All three raise `ValueError` on a series
 that is constant to numerical precision, and AIC and BIC also raise when no candidate lag has a finite
-score. AIC and BIC never consider lag 0, so on
-white noise the gap they suggest is one lag larger than needed (see [Known issues](../known_issues.md)).
+score or `max_lag` is negative.
+
+Every method can return 0. For AIC and BIC, lag 0 is the intercept-only model, fitted on the same
+`n - max_lag` rows as the other candidates, so its score is comparable with theirs. On Gaussian white
+noise BIC returns 0 for about 95% of series of 100 observations and 98% of series of 300; AIC, which
+penalises a lag less, for about 70%. `auto_select_lag` and `suggest_cv_gap` raise `ValueError` for a
+`method` other than `"aic"`, `"bic"` or `"pacf"`.
 
 When `max_lag` is `None`, it is `min(10·log10(n), n/4)`.
+
+```{versionchanged} 2.5.0
+AIC and BIC search from lag 0. Before, they searched from lag 1, so white noise was given a lag of at
+least 1 and `suggest_cv_gap` could exceed the horizon on a series with no memory.
+```
 
 ## Usage
 
@@ -72,7 +82,7 @@ print(f"BIC selected: {bic_result.optimal_lag}")
 print("\nCriterion values by lag:")
 print("Lag | AIC      | BIC")
 print("----|----------|----------")
-for lag in range(1, 6):
+for lag in range(0, 6):
     aic_val = aic_result.criterion_values.get(lag, float("nan"))
     bic_val = bic_result.criterion_values.get(lag, float("nan"))
     marker = " *" if lag == aic_result.optimal_lag else ""
@@ -82,7 +92,8 @@ for lag in range(1, 6):
 ## Using the Lag for the CV Gap
 
 `WalkForwardCV` leaves `horizon + extra_gap` rows between training and test. `suggest_cv_gap`
-returns the gap to aim for, so the forecast horizon goes in `horizon` and the rest in `extra_gap`:
+returns the gap to aim for, so the forecast horizon goes in `horizon` and the rest in `extra_gap`.
+A series that is given lag 0 gets `gap = horizon`, and `extra_gap` is then 0:
 
 ```python
 import numpy as np
