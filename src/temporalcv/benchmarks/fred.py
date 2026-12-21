@@ -21,10 +21,11 @@ Get API key from: https://fred.stlouisfed.org/docs/api/api_key.html
 from __future__ import annotations
 
 import os
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
+from temporalcv._validation import check_option
 from temporalcv.benchmarks.base import (
     DatasetMetadata,
     DatasetNotFoundError,
@@ -44,6 +45,9 @@ FRED_RATE_SERIES: dict[str, str] = {
 }
 
 
+_FREQUENCIES = ("D", "W", "M")
+
+
 def _check_fredapi() -> None:
     """Check fredapi is installed."""
     try:
@@ -54,6 +58,51 @@ def _check_fredapi() -> None:
             "Install with: pip install temporalcv[fred]\n"
             "Or: pip install fredapi"
         ) from e
+
+
+def _resample(observations: Any, frequency: str) -> Any:
+    """Keep the last observation of each week ending Friday, or of each calendar month.
+
+    The bins are given as offset objects, not as the aliases ``"W-FRI"`` and ``"ME"``:
+    pandas older than 2.2 does not know ``"ME"``, and pandas 3 no longer knows ``"M"``.
+    """
+    import pandas as pd
+
+    if frequency == "W":
+        return observations.resample(pd.offsets.Week(weekday=4)).last()
+    if frequency == "M":
+        return observations.resample(pd.offsets.MonthEnd()).last()
+    return observations
+
+
+def _date_span(index: Any) -> str:
+    """``first to last`` of a date index, for an error message."""
+    if len(index) == 0:
+        return "no dates"
+    return f"{index.min():%Y-%m-%d} to {index.max():%Y-%m-%d}"
+
+
+def _require_shared_dates(series_ids: list[str], loaded: list[Any], frequency: str) -> None:
+    """Raise ``ValueError`` unless every series has an entry for the same dates.
+
+    The series are stacked date by date, so a date that one of them lacks would pair
+    observations of different days.
+    """
+    first_id, first = series_ids[0], loaded[0].index
+    for series_id, observations in zip(series_ids[1:], loaded[1:]):
+        dates = observations.index
+        if dates.equals(first):
+            continue
+        raise ValueError(
+            f"FRED series {first_id!r} and {series_id!r} do not cover the same dates at "
+            f"frequency {frequency!r}: {first_id!r} has {len(first)} dates "
+            f"({_date_span(first)}), {series_id!r} has {len(dates)} ({_date_span(dates)}); "
+            f"{len(first.difference(dates))} dates are missing from {series_id!r} and "
+            f"{len(dates.difference(first))} are in it alone. Several series are stacked "
+            "date by date, so they must share their dates: choose series published on one "
+            "calendar, a frequency that puts them on one, and a start and end that all of "
+            "them cover."
+        )
 
 
 def load_fred_rates(
@@ -83,17 +132,25 @@ def load_fred_rates(
     api_key : str, optional
         FRED API key. If None, uses FRED_API_KEY env var.
     frequency : {'D', 'W', 'M'}, default='W'
-        Resampling frequency
+        ``'D'`` keeps the observations as FRED returns them; ``'W'`` keeps the last
+        observation of each week ending Friday; ``'M'`` the last of each calendar month.
     train_fraction : float, default=0.8
         Fraction of data for training (for standard split)
 
     Returns
     -------
     TimeSeriesDataset
-        Dataset with values and standard split
+        ``values`` has shape ``(n_obs,)`` for one series and ``(n_series, n_obs)`` for
+        several, in the order given, with time on the last axis. ``timestamps`` holds
+        the date of each observation. A date on which any series has no value is
+        dropped from all of them. The split is at ``int(n_obs * train_fraction)``.
 
     Raises
     ------
+    ValueError
+        If ``frequency`` is not one of the three codes; if FRED returns no observation
+        for a series; if several series do not have the same dates after resampling; or
+        if no date has a value for every series.
     ImportError
         If fredapi not installed
     DatasetNotFoundError
@@ -120,7 +177,17 @@ def load_fred_rates(
     >>>
     >>> # Non-reproducible (changes daily)
     >>> dataset = load_fred_rates("DGS10", frequency="W")  # doctest: +SKIP
+    >>>
+    >>> # Two series: values.shape == (2, n_obs)
+    >>> curve = load_fred_rates(["DGS10", "DGS2"], end="2023-12-31")  # doctest: +SKIP
+
+    .. versionchanged:: 2.5.0
+       Several series are returned as ``(n_series, n_obs)``; before, the array was
+       ``(n_obs, n_series)`` and the loader raised or split along the series axis.
+       Series whose dates differ raise instead of being paired row by row.
+       ``timestamps`` is filled in.
     """
+    check_option("frequency", frequency, _FREQUENCIES)
     _check_fredapi()
 
     from fredapi import Fred
@@ -142,27 +209,37 @@ def load_fred_rates(
 
     # Handle single series or list
     series_list = [series] if isinstance(series, str) else list(series)
+    if not series_list:
+        raise ValueError("series must name at least one FRED series, got an empty list")
 
-    # Load data
-    all_data: list[np.ndarray] = []
+    loaded = []
     for s in series_list:
-        data = fred.get_series(s, observation_start=start, observation_end=end)
-        # Resample if needed
-        if frequency == "W":
-            data = data.resample("W-FRI").last()
-        elif frequency == "M":
-            data = data.resample("ME").last()
-        all_data.append(data.values)
+        observations = fred.get_series(s, observation_start=start, observation_end=end)
+        if len(observations) == 0:
+            raise ValueError(
+                f"FRED returned no observations for {s!r} between {start} and {end or 'today'}."
+            )
+        loaded.append(_resample(observations, frequency))
+    _require_shared_dates(series_list, loaded, frequency)
 
-    # Stack if multiple series
-    values = all_data[0] if len(all_data) == 1 else np.column_stack(all_data)
+    # One row per series, one column per date: time is the last axis, as
+    # TimeSeriesDataset reads it.
+    by_series = np.vstack([np.asarray(resampled, dtype=np.float64) for resampled in loaded])
 
-    # Remove NaN (FRED has missing observations)
-    mask = ~np.isnan(values).any(axis=-1) if values.ndim > 1 else ~np.isnan(values)
-    values = values[mask]
+    # Remove NaN (FRED has missing observations): a date is kept when every series has it
+    complete = ~np.isnan(by_series).any(axis=0)
+    if not complete.any():
+        raise ValueError(
+            f"No date between {start} and {end or 'today'} has a value for every one of "
+            f"{series_list} at frequency {frequency!r}."
+        )
+    by_series = by_series[:, complete]
+    timestamps = np.asarray(loaded[0].index)[complete]
+    values = by_series[0] if len(series_list) == 1 else by_series
 
     # Compute train/test split
-    train_end_idx = int(len(values) * train_fraction)
+    n_obs = by_series.shape[1]
+    train_end_idx = int(n_obs * train_fraction)
 
     # Standard horizon for rates: 2 weeks (per MYGA research)
     horizon = 2 if frequency == "W" else 1
@@ -175,7 +252,7 @@ def load_fred_rates(
         frequency=frequency,
         horizon=horizon,
         n_series=len(series_list),
-        total_observations=len(values),
+        total_observations=values.size,
         train_end_idx=train_end_idx,
         characteristics={
             "series_ids": series_list,
@@ -196,6 +273,7 @@ def load_fred_rates(
     dataset = TimeSeriesDataset(
         metadata=metadata,
         values=values,
+        timestamps=timestamps,
     )
 
     validate_dataset(dataset)

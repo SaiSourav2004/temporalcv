@@ -27,10 +27,12 @@ import pytest
 from sklearn.linear_model import LinearRegression, Ridge
 
 import temporalcv
-from temporalcv import cv, metrics, persistence
+from temporalcv import cv, hac, lag_selection, metrics, persistence
 from temporalcv import statistical_tests as st
 from temporalcv.bagging import MovingBlockBootstrap, TimeSeriesBagger
 from temporalcv.benchmarks import create_synthetic_dataset
+from temporalcv.benchmarks.fred import load_fred_rates
+from temporalcv.benchmarks.monash import load_m3, load_m4
 from temporalcv.compare import NaiveAdapter, run_benchmark_suite, run_comparison
 from temporalcv.compare.adapters import StatsforecastAdapter
 from temporalcv.inference import wild_cluster_bootstrap
@@ -119,6 +121,33 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
         "wild_cluster_bootstrap",
         "weight_type",
     ): lambda v: wild_cluster_bootstrap(_E1[:8], weight_type=v, n_bootstrap=20, random_state=0),
+    ("temporalcv.lag_selection", "auto_select_lag", "method"): lambda v: (
+        lag_selection.auto_select_lag(_Y, method=v)
+    ),
+    ("temporalcv.lag_selection", "suggest_cv_gap", "method"): lambda v: (
+        lag_selection.suggest_cv_gap(_Y, method=v)
+    ),
+    # The three loaders check the name before they import fredapi or datasetsforecast,
+    # so these entries need neither package and make no request. ``series=[]`` leaves
+    # the FRED loader nothing to request even if its check were removed.
+    ("temporalcv.benchmarks.fred", "load_fred_rates", "frequency"): lambda v: load_fred_rates(
+        series=[], frequency=v
+    ),
+    ("temporalcv.benchmarks.monash", "load_m3", "subset"): lambda v: load_m3(subset=v),
+    ("temporalcv.benchmarks.monash", "load_m4", "subset"): lambda v: load_m4(subset=v),
+    ("temporalcv.hac", "long_run_covariance", "kernel"): lambda v: hac.long_run_covariance(
+        _E1, kernel=v
+    ),
+    ("temporalcv.hac", "newey_west_covariance", "kernel"): lambda v: hac.newey_west_covariance(
+        _E1, _X, kernel=v
+    ),
+    ("temporalcv.hac", "newey_west_se", "kernel"): lambda v: hac.newey_west_se(_E1, kernel=v),
+    ("temporalcv.hac", "optimal_bandwidth", "kernel"): lambda v: hac.optimal_bandwidth(
+        _E1, kernel=v
+    ),
+    ("temporalcv.hac", "optimal_bandwidth", "method"): lambda v: hac.optimal_bandwidth(
+        _E1, method=v
+    ),
     ("temporalcv.metrics.core", "compute_naive_error", "method"): lambda v: (
         metrics.compute_naive_error(_Y, method=v)
     ),
@@ -170,10 +199,6 @@ PENDING_MODULES: dict[str, str] = {
     "temporalcv.changepoint": "group 5, gates, regimes and changepoints",
     "temporalcv.diagnostics.influence": "group 5, gates, regimes and changepoints",
     "temporalcv.diagnostics.sensitivity": "group 5, gates, regimes and changepoints",
-    "temporalcv.lag_selection": "group 6, lag selection and loaders",
-    "temporalcv.benchmarks.fred": "group 6, lag selection and loaders",
-    "temporalcv.benchmarks.monash": "group 6, lag selection and loaders",
-    "temporalcv.hac": "group 1 follow-up, with the HAC work",
     "temporalcv.stationarity": "group 5, gates, regimes and changepoints",
 }
 

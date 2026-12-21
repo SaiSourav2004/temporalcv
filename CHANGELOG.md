@@ -175,6 +175,45 @@ in `docs/audits/2026-12-08/evidence/`.
     statsforecast, so a misspelled name is reported as one when the package is absent.
   - `compute_volatility_stratified_metrics` passes `method` to `compute_local_volatility`, which
     accepts `"garch"`; its signature and documentation now list `"garch"` too.
+- **`select_lag_aic` and `select_lag_bic` search from lag 0** (audit of 2026-12-08, 16 E14). They
+  fitted AR(p) for p = 1, ..., `max_lag`, so a series with no autoregressive structure was given a
+  lag of at least 1. Lag 0 is now a candidate: the intercept-only model, fitted on the same
+  `n - max_lag` rows as the others. The scores of lags 1 and above are unchanged, and
+  `all_lags_tested` and `criterion_values` gain the entry for 0. The reference is each criterion
+  computed by least squares from its definition (`tests/known_answer/test_lag_zero_reference.py`).
+  - `select_lag_bic(np.random.default_rng(0).standard_normal(300))` goes from lag 1 to lag 0 (BIC
+    811.31 at lag 0 against 816.82 at lag 1), and so does `select_lag_aic`.
+  - On Gaussian white noise, over the 2,000 series per sample size of `gates/e14_lag_zero.py`: BIC
+    gives lag 0 to 95.4% of series at n = 100 and 97.7% at n = 300, and AIC to 69.8% and 71.9%;
+    both gave it to none.
+  - `suggest_cv_gap` is `max(horizon, lag)`, so it falls where the old lag exceeded the horizon.
+    `suggest_cv_gap(np.random.default_rng(8).standard_normal(300), horizon=1, method="aic")` goes
+    from 5 to 1, and from 5 to 3 at `horizon=3`; with seed 47 and the default `"bic"` it goes from
+    2 to 1. On the white noise above, at horizon 1 the gap changes for 4.4% and 1.8% of series
+    (n = 100 and 300) with `"bic"` and for 10.3% and 11.4% with `"aic"`; at horizon 3, for 0.05%
+    with `"bic"` and for 2.7% and 4.1% with `"aic"`. The largest fall is 22 rows. The gap never
+    rises.
+  - On AR(1), AR(2) and AR(3) series from the same script the gap is unchanged for at least
+    99.95% of series in every cell, and for all of them at n = 300. Lag 0 is selected for 1.3% of
+    AR(1) series with coefficient 0.5 at n = 100 under BIC.
+  - `max_lag=0` returns lag 0; it raised "no finite information criterion for any candidate". A
+    negative `max_lag` raised that message too and now raises `max_lag must be >= 0`.
+- **A misspelled option raises `ValueError` in lag selection, the FRED and M3/M4 loaders and the HAC
+  estimators** ([#94](https://github.com/brandon-behring/temporalcv/issues/94)), with the message
+  of the forecast tests above. What an unknown value did in 2.4.1:
+  - `load_fred_rates(..., frequency="Q")` returned the daily observations, labelled `"Q"`, with
+    horizon 1: any string other than `"W"` and `"M"` was read as `"D"`.
+  - `optimal_bandwidth([1.0], method="plugin")` returned 0: a series of fewer than two observations
+    returned before the name was read. It raises for every input now.
+  - `load_m4(subset="other")` downloaded datasetsforecast's M4 group `Other` and then failed with
+    `KeyError: 'other'`; another unknown name raised datasetsforecast's `Exception: Unknown group`.
+  - The three loaders check the name before they look for `fredapi` or `datasetsforecast`, so a
+    misspelled name is reported as one when the package is absent.
+  - `auto_select_lag` and `suggest_cv_gap` (`method`), and the `kernel` and `method` of
+    `optimal_bandwidth`, `long_run_covariance`, `newey_west_se` and `newey_west_covariance` raised
+    already; their messages have the common form now. A `bandwidth` string outside `"auto"`,
+    `"newey_west"`, `"andrews"` is reported under the name `bandwidth`, where the message named a
+    "bandwidth method". No HAC number changes.
 
 ### Fixed
 
@@ -362,6 +401,32 @@ in `docs/audits/2026-12-08/evidence/`.
   whose worst decline starts later is unchanged, and so is `cumulative_returns=`.
   `compute_calmar_ratio` divides by this drawdown: for `[-0.2, 0, 0]` with `annualization=3` it
   goes from `-inf` to −1.
+- **`load_fred_rates` returns several series as `(n_series, n_obs)`, stacked by date** (audit of
+  2026-12-08, 16 X13). It stacked them as columns, `(n_obs, n_series)`, while `TimeSeriesDataset`
+  reads the last axis as time, and it discarded the dates before stacking. Tested with `fredapi`
+  replaced at `Fred.get_series` (`tests/test_loaders_offline.py`), and by hand against fredapi 0.5.2
+  with its HTTP call replaced; FRED itself was not queried.
+  - Two daily series of 20 days (`claims_codex/x13_fred_mock.py`) raised `train_end_idx (16) leaves
+    only -14 test observations`. They load: `values.shape` is (2, 20), and the split gives (2, 16)
+    and (2, 4).
+  - 60 series of 40 monthly values (`claims_gemini/g11_fred_mock.py`) loaded as (40, 60) and were
+    split along the series, into (40, 32) and (40, 28), with `n_obs` 60 and `total_observations`
+    40. They load as (60, 40), split into (60, 32) and (60, 8), with `n_obs` 40 and
+    `total_observations` 2,400.
+  - Series whose dates differ raise `ValueError` naming the two series, their date ranges and the
+    number of dates that differ. Two series of equal length, the second starting two days later,
+    were paired row by row: the first on 1 January with the second on 3 January.
+  - A date on which any series has no value is dropped from all of them, as before, and
+    `timestamps` holds the dates that remain; it was `None`, for one series too.
+  - `frequency="M"` loads on every supported pandas. On pandas older than 2.2 it raised `Invalid
+    frequency: ME` (measured on 2.0.3). The weekly and monthly values are unchanged where they
+    loaded.
+- **`load_m3` passes datasetsforecast the group name it expects** (audit of 2026-12-08, 16 G12).
+  It passed `subset` in lower case, and datasetsforecast 1.1.0 looks the name up case-sensitively
+  among `Yearly`, `Quarterly`, `Monthly`, `Other`: all four subsets raised `Exception: Unknown group
+  monthly` (`claims_gemini/g12_monash_case.py`). All four load. Tested with `datasetsforecast`
+  replaced at `M3.load`, and by hand against datasetsforecast 1.1.0 reading fabricated `.tsf` files
+  from its cache directory; the M3 data themselves were not downloaded.
 
 ---
 
