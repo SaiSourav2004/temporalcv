@@ -20,6 +20,11 @@ comparable across lags. An earlier implementation omitted ``hold_back`` and comp
 ICs across different sample sizes, which biased selection toward larger lags (AIC
 severely, BIC mildly); fixed per temporalcv #49.
 
+The candidates are p = 0, 1, ..., max_lag. Lag 0 is the intercept-only model fitted on
+the same ``n - max_lag`` rows, so a series with no autoregressive structure can be
+given lag 0. Until 2.5.0 the search started at lag 1 and white noise always received a
+lag of at least 1.
+
 References
 ----------
 - Box, Jenkins & Reinsel (2015). Time Series Analysis, 5th ed.
@@ -38,6 +43,7 @@ from statsmodels.tsa.ar_model import AutoReg
 from statsmodels.tsa.stattools import pacf
 
 from temporalcv._serialization import result_to_dict
+from temporalcv._validation import check_option
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -213,54 +219,14 @@ def _min_finite_lag(criterion_values: dict[int, float]) -> int:
     return min(finite_lags, key=criterion_values.__getitem__)
 
 
-def select_lag_aic(
-    series: ArrayLike,
-    max_lag: int | None = None,
+def _select_lag_by_criterion(
+    series: ArrayLike, max_lag: int | None, criterion: Literal["aic", "bic"]
 ) -> LagSelectionResult:
-    """Select lag minimizing AIC (Akaike Information Criterion).
+    """Fit AR(p) for p = 0, ..., max_lag on one sample and keep the lowest finite score.
 
-    Fits AR(p) models for p = 1, ..., max_lag and selects the
-    lag with the lowest finite AIC.
-
-    Parameters
-    ----------
-    series : array-like
-        Time series data (1D).
-    max_lag : int | None
-        Maximum lag to consider. If None, uses rule of thumb.
-
-    Returns
-    -------
-    LagSelectionResult
-        Selected lag and AIC values for all lags.
-
-    Raises
-    ------
-    ValueError
-        If the series has fewer than 10 observations or no candidate has a finite score.
-
-    Examples
-    --------
-    >>> import numpy as np
-    >>> rng = np.random.default_rng(42)
-    >>> ar1 = np.zeros(100)
-    >>> for i in range(1, 100):
-    ...     ar1[i] = 0.7 * ar1[i-1] + rng.normal(0, 1)
-    >>> result = select_lag_aic(ar1)
-    >>> result.optimal_lag in result.all_lags_tested  # a tested lag is returned
-    True
-
-    Notes
-    -----
-    [T1] Akaike (1974). "A new look at the statistical model identification."
-    AIC = 2k - 2ln(L) where k is number of parameters.
-    AIC tends to select larger models than BIC.
-
-    .. note::
-
-       All candidate lags are fit on a common sample (``hold_back=max_lag``), so the
-       AIC values are directly comparable (temporalcv #49). AIC still favors larger
-       models than BIC; for the most parsimonious order use :func:`select_lag_bic`.
+    Every candidate is fitted with ``hold_back=max_lag``, so each scores the same
+    ``n - max_lag`` rows and the information criteria are comparable across lags (#49).
+    Lag 0 is the intercept-only model on those rows.
     """
     arr = np.asarray(series).ravel()
     n = len(arr)
@@ -270,19 +236,16 @@ def select_lag_aic(
     _reject_constant(arr)
 
     max_lag_to_test = _compute_max_lag(n, max_lag)
+    if max_lag_to_test < 0:
+        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
 
     criterion_values: dict[int, float] = {}
-    # Start from lag 1 (AR(0) is trivial and has inconsistent IC calculation)
-    all_lags = list(range(1, max_lag_to_test + 1))
+    all_lags = list(range(max_lag_to_test + 1))
 
-    # Fit AR(p) for each lag on a COMMON sample: hold_back=max_lag_to_test forces
-    # every candidate to score on nobs = n - max_lag, so the information criteria
-    # are comparable across lags rather than biased toward larger lags (#49).
     for lag in all_lags:
         try:
-            model = AutoReg(arr, lags=lag, hold_back=max_lag_to_test)
-            result = model.fit()
-            criterion_values[lag] = float(result.aic)
+            fit = AutoReg(arr, lags=lag, hold_back=max_lag_to_test).fit()
+            criterion_values[lag] = float(fit.aic if criterion == "aic" else fit.bic)
         except (ValueError, np.linalg.LinAlgError):
             # Genuine fit failures only: ValueError covers AutoReg's own input
             # validation (e.g. too few observations remain for this
@@ -300,20 +263,20 @@ def select_lag_aic(
     return LagSelectionResult(
         optimal_lag=_min_finite_lag(criterion_values),
         criterion_values=criterion_values,
-        method="aic",
+        method=criterion,
         all_lags_tested=all_lags,
     )
 
 
-def select_lag_bic(
+def select_lag_aic(
     series: ArrayLike,
     max_lag: int | None = None,
 ) -> LagSelectionResult:
-    """Select lag minimizing BIC (Bayesian Information Criterion).
+    """Select lag minimizing AIC (Akaike Information Criterion).
 
-    Fits AR(p) models for p = 1, ..., max_lag and selects the
-    lag with the lowest finite BIC. BIC penalizes complexity more than AIC,
-    tending to select more parsimonious models.
+    Fits AR(p) models for p = 0, 1, ..., max_lag and selects the
+    lag with the lowest finite AIC. Lag 0 is the intercept-only model, so the
+    result is 0 when no autoregressive term lowers the AIC.
 
     Parameters
     ----------
@@ -325,12 +288,74 @@ def select_lag_bic(
     Returns
     -------
     LagSelectionResult
-        Selected lag and BIC values for all lags.
+        Selected lag and AIC values for all lags, lag 0 included.
 
     Raises
     ------
     ValueError
-        If the series has fewer than 10 observations or no candidate has a finite score.
+        If the series has fewer than 10 observations, is constant, ``max_lag`` is
+        negative, or no candidate has a finite score.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(42)
+    >>> ar1 = np.zeros(100)
+    >>> for i in range(1, 100):
+    ...     ar1[i] = 0.7 * ar1[i-1] + rng.normal(0, 1)
+    >>> result = select_lag_aic(ar1)
+    >>> result.optimal_lag in result.all_lags_tested  # a tested lag is returned
+    True
+    >>> result.all_lags_tested[0]  # the search starts at the intercept-only model
+    0
+
+    Notes
+    -----
+    [T1] Akaike (1974). "A new look at the statistical model identification."
+    AIC = 2k - 2ln(L) where k is number of parameters.
+    AIC tends to select larger models than BIC.
+
+    .. note::
+
+       All candidate lags are fit on a common sample (``hold_back=max_lag``), so the
+       AIC values are directly comparable (temporalcv #49). AIC still favors larger
+       models than BIC; for the most parsimonious order use :func:`select_lag_bic`.
+
+    .. versionchanged:: 2.5.0
+       Lag 0 is a candidate. On white noise the result is now usually 0, where it
+       was at least 1 before.
+    """
+    return _select_lag_by_criterion(series, max_lag, "aic")
+
+
+def select_lag_bic(
+    series: ArrayLike,
+    max_lag: int | None = None,
+) -> LagSelectionResult:
+    """Select lag minimizing BIC (Bayesian Information Criterion).
+
+    Fits AR(p) models for p = 0, 1, ..., max_lag and selects the
+    lag with the lowest finite BIC. BIC penalizes complexity more than AIC,
+    tending to select more parsimonious models. Lag 0 is the intercept-only
+    model, so the result is 0 when no autoregressive term lowers the BIC.
+
+    Parameters
+    ----------
+    series : array-like
+        Time series data (1D).
+    max_lag : int | None
+        Maximum lag to consider. If None, uses rule of thumb.
+
+    Returns
+    -------
+    LagSelectionResult
+        Selected lag and BIC values for all lags, lag 0 included.
+
+    Raises
+    ------
+    ValueError
+        If the series has fewer than 10 observations, is constant, ``max_lag`` is
+        negative, or no candidate has a finite score.
 
     Examples
     --------
@@ -342,6 +367,8 @@ def select_lag_bic(
     >>> result = select_lag_bic(ar1)
     >>> result.optimal_lag in result.all_lags_tested  # a tested lag is returned
     True
+    >>> select_lag_bic(rng.normal(0, 1, 300)).optimal_lag  # white noise has no lag
+    0
 
     Notes
     -----
@@ -355,42 +382,15 @@ def select_lag_bic(
        BIC values are directly comparable (temporalcv #49). BIC's heavier complexity
        penalty makes it the more parsimonious, consistent choice for true-order
        recovery.
+
+    .. versionchanged:: 2.5.0
+       Lag 0 is a candidate. On white noise the result is now usually 0, where it
+       was at least 1 before.
     """
-    arr = np.asarray(series).ravel()
-    n = len(arr)
+    return _select_lag_by_criterion(series, max_lag, "bic")
 
-    if n < 10:
-        raise ValueError(f"Series too short for lag selection: n={n}, need >= 10")
-    _reject_constant(arr)
 
-    max_lag_to_test = _compute_max_lag(n, max_lag)
-
-    criterion_values: dict[int, float] = {}
-    # Start from lag 1 (AR(0) is trivial and has inconsistent IC calculation)
-    all_lags = list(range(1, max_lag_to_test + 1))
-
-    # Fit AR(p) for each lag on a COMMON sample: hold_back=max_lag_to_test forces
-    # every candidate to score on nobs = n - max_lag, so the information criteria
-    # are comparable across lags rather than biased toward larger lags (#49).
-    for lag in all_lags:
-        try:
-            model = AutoReg(arr, lags=lag, hold_back=max_lag_to_test)
-            result = model.fit()
-            criterion_values[lag] = float(result.bic)
-        except (ValueError, np.linalg.LinAlgError):
-            # See the matching except clause in select_lag_aic above: only
-            # genuine per-lag fit failures are scored as infinity here; any
-            # other exception (e.g. a TypeError from an incompatible
-            # statsmodels signature) propagates instead of being silently
-            # swallowed.
-            criterion_values[lag] = float("inf")
-
-    return LagSelectionResult(
-        optimal_lag=_min_finite_lag(criterion_values),
-        criterion_values=criterion_values,
-        method="bic",
-        all_lags_tested=all_lags,
-    )
+_METHODS = ("aic", "bic", "pacf")
 
 
 def auto_select_lag(
@@ -418,7 +418,12 @@ def auto_select_lag(
     Returns
     -------
     int
-        Optimal lag order.
+        Optimal lag order. Every method can return 0.
+
+    Raises
+    ------
+    ValueError
+        If ``method`` is not one of the three names, or the chosen method raises.
 
     Examples
     --------
@@ -430,14 +435,13 @@ def auto_select_lag(
     >>> auto_select_lag(ar2, method='bic')
     2
     """
+    check_option("method", method, _METHODS)
     if method == "aic":
         result = select_lag_aic(series, max_lag=max_lag)
     elif method == "bic":
         result = select_lag_bic(series, max_lag=max_lag)
-    elif method == "pacf":
-        result = select_lag_pacf(series, max_lag=max_lag, alpha=alpha)
     else:
-        raise ValueError(f"Unknown method: {method}. Use 'aic', 'bic', or 'pacf'.")
+        result = select_lag_pacf(series, max_lag=max_lag, alpha=alpha)
 
     return result.optimal_lag
 
@@ -481,7 +485,14 @@ def suggest_cv_gap(
     -----
     Rule: gap = max(horizon, optimal_lag)
     This ensures temporal separation accounts for both forecast horizon
-    and series memory.
+    and series memory. A series given lag 0 (white noise, usually) gets
+    ``gap = horizon``.
+
+    .. versionchanged:: 2.5.0
+       ``"aic"`` and ``"bic"`` can select lag 0, so on a series without
+       autoregressive structure the gap is ``horizon``. Before, it was the
+       larger of ``horizon`` and a lag of at least 1.
     """
+    check_option("method", method, _METHODS)
     optimal_lag = auto_select_lag(series, method=method)
     return max(horizon, optimal_lag)

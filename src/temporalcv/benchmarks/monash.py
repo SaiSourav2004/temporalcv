@@ -21,6 +21,7 @@ from typing import Literal
 
 import numpy as np
 
+from temporalcv._validation import check_option
 from temporalcv.benchmarks.base import (
     DatasetMetadata,
     TimeSeriesDataset,
@@ -77,6 +78,10 @@ M4_FREQUENCY: dict[str, str] = {
 }
 
 
+_M3_SUBSETS = ("yearly", "quarterly", "monthly", "other")
+_M4_SUBSETS = ("yearly", "quarterly", "monthly", "weekly", "daily", "hourly")
+
+
 def _check_datasetsforecast() -> None:
     """Check datasetsforecast is installed."""
     try:
@@ -110,6 +115,8 @@ def load_m3(
 
     Raises
     ------
+    ValueError
+        If ``subset`` is not one of the four names
     ImportError
         If datasetsforecast not installed
 
@@ -119,13 +126,19 @@ def load_m3(
     - 3003 time series total
     - Monthly: 1428, Quarterly: 756, Yearly: 645, Other: 174
     - Standard horizons per frequency
+
+    .. versionchanged:: 2.5.0
+       The subset is passed to datasetsforecast under the capitalised name it
+       expects (``'Monthly'``). Before, every subset raised ``Unknown group``.
     """
+    check_option("subset", subset, _M3_SUBSETS)
     _check_datasetsforecast()
 
     from datasetsforecast.m3 import M3
 
-    # Load via datasetsforecast
-    df, _, _ = M3.load(directory=_default_cache_dir(), group=subset)
+    # datasetsforecast names its groups 'Yearly', 'Quarterly', 'Monthly', 'Other', and
+    # its lookup is case-sensitive.
+    df, _, _ = M3.load(directory=_default_cache_dir(), group=subset.title())
 
     # Convert to array format
     unique_ids = df["unique_id"].unique()
@@ -199,6 +212,8 @@ def load_m4(
 
     Raises
     ------
+    ValueError
+        If ``subset`` is not one of the six names
     ImportError
         If datasetsforecast not installed
 
@@ -208,6 +223,7 @@ def load_m4(
     - 100,000 time series total
     - Diverse domains and frequencies
     """
+    check_option("subset", subset, _M4_SUBSETS)
     _check_datasetsforecast()
 
     from datasetsforecast.m4 import M4

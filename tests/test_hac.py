@@ -409,12 +409,29 @@ class TestValidation:
             newey_west_covariance(e, x, bandwidth=3)
 
     def test_unknown_kernel_raises(self) -> None:
-        with pytest.raises(ValueError, match="Unknown kernel"):
+        with pytest.raises(ValueError, match="kernel must be one of 'bartlett', 'parzen'"):
             newey_west_se([1.0, 2.0, 3.0], kernel="gaussian")  # type: ignore[arg-type]
 
     def test_unknown_bandwidth_method_raises(self) -> None:
-        with pytest.raises(ValueError, match="Unknown bandwidth method"):
+        """A bandwidth string outside the three rules is refused under the name passed."""
+        expected = (
+            "bandwidth must be an int >= 0 or one of 'auto', 'newey_west', 'andrews'; got 'plugin'."
+        )
+        with pytest.raises(ValueError) as excinfo:
             newey_west_se([1.0, 2.0, 3.0], bandwidth="plugin")
+        assert str(excinfo.value) == expected
+        with pytest.raises(ValueError, match="bandwidth must be an int >= 0 or one of"):
+            long_run_covariance([1.0, 2.0, 3.0], bandwidth="plugin")
+        with pytest.raises(ValueError, match="bandwidth must be an int >= 0 or one of"):
+            newey_west_covariance([1.0, 2.0, 3.0], np.ones((3, 1)), bandwidth="plugin")
+
+    def test_optimal_bandwidth_validates_method_for_every_length(self) -> None:
+        """Until 2.5.0 a series of one observation returned 0 whatever the method was called."""
+        with pytest.raises(ValueError, match="method must be one of 'auto', 'newey_west'"):
+            optimal_bandwidth([1.0], method="plugin")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="method must be one of"):
+            optimal_bandwidth([1.0, 2.0, 3.0], method="plugin")  # type: ignore[arg-type]
+        assert optimal_bandwidth([1.0], method="andrews") == 0
 
     def test_bool_or_float_bandwidth_raises(self) -> None:
         with pytest.raises(TypeError, match="bandwidth"):
@@ -444,7 +461,7 @@ class TestValidation:
     def test_optimal_bandwidth_validates_kernel_for_every_method(self) -> None:
         # Review finding: a kernel typo silently passed for newey_west
         # (kernel only affects andrews constants, but typos must be loud).
-        with pytest.raises(ValueError, match="Unknown kernel"):
+        with pytest.raises(ValueError, match="kernel must be one of"):
             optimal_bandwidth([1.0, 2.0, 3.0], method="newey_west", kernel="barlett")  # type: ignore[arg-type]
 
 

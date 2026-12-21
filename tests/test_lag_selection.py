@@ -221,8 +221,7 @@ class TestSelectLagBIC:
 
         result = select_lag_bic(white_noise)
 
-        # For white noise, smallest lag (1) should have lowest BIC
-        # (We start from lag 1, not 0)
+        # The search starts at the intercept-only model, so a small lag includes 0.
         assert result.optimal_lag <= 2
 
     def test_bic_values_in_result(self) -> None:
@@ -232,8 +231,9 @@ class TestSelectLagBIC:
 
         result = select_lag_bic(series)
 
-        # BIC starts from lag 1 (not 0)
-        assert 1 in result.criterion_values
+        # BIC is reported for every candidate, the intercept-only model (lag 0) included
+        assert set(result.criterion_values) == set(result.all_lags_tested)
+        assert result.all_lags_tested[0] == 0
         assert len(result.criterion_values) == len(result.all_lags_tested)
         # All BIC values should be finite
         assert all(np.isfinite(v) for v in result.criterion_values.values())
@@ -298,7 +298,7 @@ class TestAutoSelectLag:
         rng = np.random.default_rng(74)
         series = rng.normal(0, 1, 100)
 
-        with pytest.raises(ValueError, match="Unknown method"):
+        with pytest.raises(ValueError, match="method must be one of 'aic', 'bic', 'pacf'"):
             auto_select_lag(series, method="invalid")  # type: ignore[arg-type]
 
     def test_max_lag_passed_through(self) -> None:
@@ -389,15 +389,17 @@ class TestLagSelectionResult:
 class TestEdgeCases:
     """Edge case tests."""
 
-    def test_constant_series(self) -> None:
-        """Constant series should select small lag."""
-        constant = np.ones(100) + np.random.default_rng(999).normal(0, 0.001, 100)
+    def test_noise_around_a_level_has_no_lag(self) -> None:
+        """White noise around a level is fitted best by the level alone.
 
-        result = select_lag_bic(constant)
+        Until 2.5.0 the search started at lag 1 and this series was given lag 1.
+        """
+        level_plus_noise = np.ones(100) + np.random.default_rng(999).normal(0, 0.001, 100)
 
-        # Near-constant series has minimal autocorrelation
-        # Since we start from lag 1, result should be 1
-        assert result.optimal_lag == 1
+        result = select_lag_bic(level_plus_noise)
+
+        assert result.optimal_lag == 0
+        assert all(result.criterion_values[0] < result.criterion_values[p] for p in range(1, 21))
 
     def test_near_unit_root(self) -> None:
         """Near-unit-root series should be handled."""
@@ -456,7 +458,7 @@ class TestMethodConsistency:
         aic_lag = auto_select_lag(ar1, method="aic")
         bic_lag = auto_select_lag(ar1, method="bic")
 
-        # All should return valid integers >= 1 (PACF can be 0)
+        # An AR(1) with coefficient 0.7 at n = 300 is never given lag 0 by AIC or BIC
         assert isinstance(pacf_lag, int) and pacf_lag >= 0
         assert isinstance(aic_lag, int) and aic_lag >= 1
         assert isinstance(bic_lag, int) and bic_lag >= 1
@@ -629,6 +631,7 @@ class TestUnexpectedFitErrorsPropagate:
         """Keep per-lag diagnostics, but select the best finite score."""
         model = Mock()
         model.return_value.fit.side_effect = [
+            SimpleNamespace(bic=3.0),  # lag 0, the intercept-only model
             ValueError("simulated fit failure"),
             SimpleNamespace(bic=-np.inf),
             SimpleNamespace(bic=np.nan),
@@ -640,6 +643,7 @@ class TestUnexpectedFitErrorsPropagate:
         result = select_lag_bic(generate_ar(100, [0.7], seed=2), max_lag=5)
 
         assert result.optimal_lag == 5
+        assert result.criterion_values[0] == 3.0
         assert result.criterion_values[1] == np.inf
         assert result.criterion_values[2] == -np.inf
         assert np.isnan(result.criterion_values[3])

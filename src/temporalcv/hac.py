@@ -97,6 +97,7 @@ import numpy as np
 from temporalcv._integer import floor_cuberoot
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option
 
 __all__ = [
     "HACResult",
@@ -259,9 +260,11 @@ _KERNELS: dict[str, Callable[[int, int], float]] = {
 }
 
 
+_BANDWIDTH_METHODS = ("auto", "newey_west", "andrews")
+
+
 def _get_kernel(kernel: str) -> Callable[[int, int], float]:
-    if kernel not in _KERNELS:
-        raise ValueError(f"Unknown kernel '{kernel}'. Must be one of {sorted(_KERNELS)}")
+    check_option("kernel", kernel, tuple(_KERNELS))
     return _KERNELS[kernel]
 
 
@@ -293,6 +296,11 @@ def _as_series(x: ArrayLike, name: str) -> np.ndarray:
 def _resolve_bandwidth(bandwidth: int | str, series: np.ndarray, kernel: KernelName, n: int) -> int:
     """Resolve an int-or-method bandwidth and clamp to [0, n-1]."""
     if isinstance(bandwidth, str):
+        if bandwidth not in _BANDWIDTH_METHODS:
+            raise ValueError(
+                "bandwidth must be an int >= 0 or one of 'auto', 'newey_west', 'andrews'; "
+                f"got {bandwidth!r}."
+            )
         bw = optimal_bandwidth(series, method=bandwidth, kernel=kernel)  # type: ignore[arg-type]
     elif isinstance(bandwidth, bool) or not isinstance(bandwidth, (int, np.integer)):
         raise TypeError(
@@ -345,9 +353,13 @@ def optimal_bandwidth(
     Raises
     ------
     ValueError
-        On unknown method/kernel or non-1-D input.
+        On unknown method/kernel or non-1-D input. Both names are checked for
+        every input, a series of fewer than 2 observations included.
     """
-    _get_kernel(kernel)  # validate kernel name for EVERY method, not just andrews
+    # Both names are checked for EVERY call: before the short-series return below,
+    # and for the methods that do not use the kernel.
+    _get_kernel(kernel)
+    check_option("method", method, _BANDWIDTH_METHODS)
     arr = _as_series(residuals, "residuals")
     n = arr.size
     if n < 2:
@@ -356,32 +368,30 @@ def optimal_bandwidth(
     if method in ("newey_west", "auto"):
         return floor_cuberoot(n)
 
-    if method == "andrews":
-        if n < 3:
-            return 0
-        raw_rho = np.corrcoef(arr[:-1], arr[1:])[0, 1]
-        if not np.isfinite(raw_rho):
-            raise ValueError(
-                "andrews bandwidth is undefined for a (near-)constant series (zero variance)"
-            )
-        rho = float(np.clip(raw_rho, -0.99, 0.99))
-        if kernel == "bartlett":
-            # Andrews (1991): order-1 kernel uses alpha(1) = 4 rho^2 / (1 - rho^2)^2.
-            # dml_ts applied alpha(2) here too — deliberate deviation #6.
-            alpha_den = (1 - rho**2) ** 2
-            alpha = 0.0 if alpha_den < 1e-10 else 4 * rho**2 / alpha_den
-            bw = int(1.1447 * (alpha * n) ** (1 / 3))
-        else:
-            # Order-2 kernels (Parzen, QS): alpha(2) = 4 rho^2 / (1 - rho)^4.
-            alpha_den = (1 - rho) ** 4
-            alpha = 0.0 if alpha_den < 1e-10 else 4 * rho**2 / alpha_den
-            if kernel == "parzen":
-                bw = int(2.6614 * (alpha * n) ** (1 / 5))
-            else:  # quadratic_spectral
-                bw = int(1.3221 * (alpha * n) ** (1 / 5))
-        return max(0, min(bw, n - 1))
-
-    raise ValueError(f"Unknown bandwidth method '{method}'. Use 'newey_west', 'andrews', or 'auto'")
+    # method == "andrews"
+    if n < 3:
+        return 0
+    raw_rho = np.corrcoef(arr[:-1], arr[1:])[0, 1]
+    if not np.isfinite(raw_rho):
+        raise ValueError(
+            "andrews bandwidth is undefined for a (near-)constant series (zero variance)"
+        )
+    rho = float(np.clip(raw_rho, -0.99, 0.99))
+    if kernel == "bartlett":
+        # Andrews (1991): order-1 kernel uses alpha(1) = 4 rho^2 / (1 - rho^2)^2.
+        # dml_ts applied alpha(2) here too — deliberate deviation #6.
+        alpha_den = (1 - rho**2) ** 2
+        alpha = 0.0 if alpha_den < 1e-10 else 4 * rho**2 / alpha_den
+        bw = int(1.1447 * (alpha * n) ** (1 / 3))
+    else:
+        # Order-2 kernels (Parzen, QS): alpha(2) = 4 rho^2 / (1 - rho)^4.
+        alpha_den = (1 - rho) ** 4
+        alpha = 0.0 if alpha_den < 1e-10 else 4 * rho**2 / alpha_den
+        if kernel == "parzen":
+            bw = int(2.6614 * (alpha * n) ** (1 / 5))
+        else:  # quadratic_spectral
+            bw = int(1.3221 * (alpha * n) ** (1 / 5))
+    return max(0, min(bw, n - 1))
 
 
 # ---------------------------------------------------------------------------

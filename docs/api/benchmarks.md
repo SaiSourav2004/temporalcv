@@ -71,6 +71,28 @@ from temporalcv.benchmarks import load_fred_rates
 # Load interest rate data (requires FRED API key)
 rates = load_fred_rates(series="DGS10")  # 10-Year Treasury
 print(f"Shape: {len(rates.values)}")
+
+# Several series: one row per series, one column per date
+curve = load_fred_rates(series=["DGS10", "DGS2"], start="2010-01-01", end="2023-12-31")
+print(curve.values.shape)  # (2, n_obs)
+print(curve.timestamps[0], curve.timestamps[-1])
+```
+
+`values` has shape `(n_obs,)` for one series and `(n_series, n_obs)` for several, in the order the
+series were named, and `timestamps` holds the date of each observation. `frequency` is `"D"` (the
+observations as FRED returns them), `"W"` (the last observation of each week ending Friday, the
+default) or `"M"` (the last of each calendar month); any other value raises `ValueError`.
+
+Several series are stacked date by date. After resampling they must have the same dates, or the
+loader raises `ValueError` naming the two series, their date ranges and the number of dates that
+differ. Two daily Treasury series share a calendar. A daily and a monthly series do at `"M"`, with
+an `end` that both cover, and do not at `"W"`. A date on which any series has no value (a holiday,
+for example) is dropped from all of them.
+
+```{versionchanged} 2.5.0
+Several series are returned as `(n_series, n_obs)`. Before, the array was `(n_obs, n_series)`: the
+loader raised "leaves only ... test observations", or, with more series than dates, split along the
+series. `timestamps` was `None`.
 ```
 
 ### M5 Competition Data
@@ -88,11 +110,16 @@ dataset = load_m5(data_dir="/path/to/m5/data")
 from temporalcv.benchmarks import load_m3, load_m4
 
 # Load M3 monthly series
-m3_monthly = load_m3(category="monthly")
+m3_monthly = load_m3(subset="monthly")
 
 # Load M4 weekly series
-m4_weekly = load_m4(category="weekly")
+m4_weekly = load_m4(subset="weekly")
 ```
+
+`load_m3` takes `subset` in `"yearly"`, `"quarterly"`, `"monthly"`, `"other"`; `load_m4` also takes
+`"weekly"`, `"daily"` and `"hourly"`, and not `"other"`. Any other value raises `ValueError`. Until
+2.5.0 every `load_m3` call raised `Unknown group`, because the subset reached datasetsforecast in
+lower case.
 
 ### GluonTS Datasets
 
