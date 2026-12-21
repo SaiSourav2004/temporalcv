@@ -528,16 +528,32 @@ class TestConvertPredictions:
         assert p_up_0[0] > 0.99
         assert p_up_1[0] < 0.01
 
-    def test_zero_std_handled(self) -> None:
-        """Zero std should be handled (treated as near-deterministic)."""
-        predictions = np.array([1.0, -1.0])
-        stds = np.array([0.0, 0.0])
+    def test_zero_std_uses_strict_threshold(self) -> None:
+        """Only deterministic predictions strictly above the threshold count as UP."""
+        threshold = 0.125
+        above = np.nextafter(threshold, np.inf)
+        below = np.nextafter(threshold, -np.inf)
+        with np.errstate(divide="raise", invalid="raise"):
+            probs = convert_predictions_to_direction_probs(
+                [below, threshold, above, threshold], [0, 0, 0, 1], threshold=threshold
+            )
+        np.testing.assert_array_equal(probs, [0.0, 0.0, 1.0, 0.5])
 
-        p_up = convert_predictions_to_direction_probs(predictions, stds, threshold=0.0)
+    def test_zero_std_preserves_missing_prediction(self) -> None:
+        """A missing prediction must not become a certain negative."""
+        probs = convert_predictions_to_direction_probs([np.nan], [0.0])
+        assert np.isnan(probs[0])
 
-        # Should be near 1 and near 0 respectively
-        assert p_up[0] > 0.99
-        assert p_up[1] < 0.01
+    def test_probability_is_invariant_to_units(self) -> None:
+        """Rescaling a forecast and its uncertainty preserves its probability."""
+        expected = convert_predictions_to_direction_probs([-1, 1], [1, 1])
+        scaled = convert_predictions_to_direction_probs([-1e-12, 1e-12], [1e-12, 1e-12])
+        np.testing.assert_allclose(scaled, expected)
+
+    def test_small_upper_tail_is_preserved(self) -> None:
+        """A threshold nine standard deviations above the mean is still reachable."""
+        probs = convert_predictions_to_direction_probs([0], [1], threshold=9.0)
+        assert probs[0] == pytest.approx(1.12858840595384e-19, rel=1e-12, abs=0.0)
 
     def test_length_mismatch(self) -> None:
         """Should raise error on length mismatch."""
