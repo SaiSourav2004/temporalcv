@@ -9,7 +9,7 @@ assignees: ''
 ## Documentation Location
 
 - Page/Section: [e.g., API Reference > gates.py]
-- URL (if applicable): [e.g., https://temporalcv.readthedocs.io/...]
+- URL (if applicable): [e.g., https://brandon-behring.github.io/temporalcv/...]
 
 ## Issue Type
 

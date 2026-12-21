@@ -9,16 +9,16 @@
 <p align="center">
   <a href="https://github.com/brandon-behring/temporalcv/actions/workflows/ci.yml"><img src="https://github.com/brandon-behring/temporalcv/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://pypi.org/project/temporalcv/"><img src="https://img.shields.io/pypi/v/temporalcv.svg" alt="PyPI"></a>
-  <a href="https://temporalcv.readthedocs.io"><img src="https://readthedocs.org/projects/temporalcv/badge/?version=latest" alt="Docs"></a>
+  <a href="https://brandon-behring.github.io/temporalcv/"><img src="https://github.com/brandon-behring/temporalcv/actions/workflows/docs.yml/badge.svg" alt="Docs"></a>
   <a href="https://pypi.org/project/temporalcv/"><img src="https://img.shields.io/pypi/pyversions/temporalcv.svg" alt="Python"></a>
   <a href="https://codecov.io/gh/brandon-behring/temporalcv"><img src="https://codecov.io/gh/brandon-behring/temporalcv/branch/main/graph/badge.svg" alt="Coverage"></a>
   <a href="https://colab.research.google.com/github/brandon-behring/temporalcv/blob/main/notebooks/demo.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
 </p>
 
 <p align="center">
-  <a href="https://temporalcv.readthedocs.io">Documentation</a> •
-  <a href="https://temporalcv.readthedocs.io/en/latest/auto_examples/">Examples</a> •
-  <a href="https://temporalcv.readthedocs.io/en/latest/tutorials/leakage_detection.html">Leakage Tutorial</a>
+  <a href="https://brandon-behring.github.io/temporalcv/">Documentation</a> •
+  <a href="https://brandon-behring.github.io/temporalcv/auto_examples/">Examples</a> •
+  <a href="https://brandon-behring.github.io/temporalcv/tutorials/leakage_detection.html">Leakage Tutorial</a>
 </p>
 
 ---
@@ -232,10 +232,10 @@ pip install temporalcv[all]          # Everything
 
 | Resource | Description |
 |----------|-------------|
-| [Quickstart](https://temporalcv.readthedocs.io/en/latest/quickstart.html) | Get running in 5 minutes |
-| [Leakage Tutorial](https://temporalcv.readthedocs.io/en/latest/tutorials/leakage_detection.html) | Deep dive on detection |
-| [API Reference](https://temporalcv.readthedocs.io/en/latest/api/) | Full API docs |
-| [Examples Gallery](https://temporalcv.readthedocs.io/en/latest/auto_examples/) | 21 real-world cases |
+| [Quickstart](https://brandon-behring.github.io/temporalcv/quickstart.html) | Get running in 5 minutes |
+| [Leakage Tutorial](https://brandon-behring.github.io/temporalcv/tutorials/leakage_detection.html) | Deep dive on detection |
+| [API Guides](https://brandon-behring.github.io/temporalcv/api/cv.html) | One page per module, starting with cross-validation |
+| [Examples Gallery](https://brandon-behring.github.io/temporalcv/auto_examples/) | 21 real-world cases |
 
 ---
 
@@ -248,7 +248,7 @@ pip install temporalcv[all]          # Everything
 | Conformal coverage | Synthetic AR(1) | 95% nominal |
 | Benchmark | M4 Competition (4,773 series) | Historical: 94.7% of the series were scored before M4's official forecast origin ([record](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/resolve/r4_m4_origins.out)). To be rerun |
 
-See [Testing Strategy](https://temporalcv.readthedocs.io/en/latest/testing_strategy.html) for details.
+See [Testing Strategy](https://brandon-behring.github.io/temporalcv/testing_strategy.html) for details.
 
 ---
 
