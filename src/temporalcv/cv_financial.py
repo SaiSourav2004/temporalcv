@@ -319,6 +319,11 @@ class PurgedKFold(BaseCrossValidator):  # type: ignore[misc]
     shuffle : bool
         Whether to shuffle before splitting. Default False for time series.
 
+        .. deprecated:: 2.2.0
+           ``shuffle=True`` will be removed in temporalcv 3.0.0. It warns with
+           ``FutureWarning`` (``DeprecationWarning`` through 2.4.1, which Python
+           does not show by default).
+
     Examples
     --------
     >>> cv = PurgedKFold(n_splits=5, purge_gap=5, embargo_pct=0.01)
@@ -366,7 +371,7 @@ class PurgedKFold(BaseCrossValidator):  # type: ignore[misc]
                 "deprecation window the shuffle is seeded (reproducible and "
                 "consistent between split() and split_detailed()); migrate to "
                 "shuffle=False or PurgedWalkForward.",
-                DeprecationWarning,
+                FutureWarning,
                 stacklevel=2,
             )
 

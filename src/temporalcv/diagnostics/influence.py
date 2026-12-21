@@ -25,7 +25,7 @@ import numpy as np
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 from temporalcv._validation import check_option
-from temporalcv.statistical_tests import compute_hac_variance
+from temporalcv.statistical_tests import _dm_hac_variance
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -183,7 +183,7 @@ def compute_dm_influence(
     # ==========================================================================
     # HAC variance with bandwidth = h - 1 (appropriate for h-step forecasts)
     bandwidth = max(h - 1, 0) if h > 1 else None
-    hac_var = compute_hac_variance(d, bandwidth=bandwidth)
+    hac_var = _dm_hac_variance(d, bandwidth=bandwidth)
 
     # Influence function: ψ_i = (d_i - d̄) / √(HAC_var * n)
     # This measures how much each observation "pulls" the mean

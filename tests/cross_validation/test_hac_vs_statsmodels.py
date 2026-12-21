@@ -25,7 +25,9 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from temporalcv.statistical_tests import compute_hac_variance
+# The estimator the forecast-comparison tests use. Its public name, compute_hac_variance,
+# is deprecated since 2.5.0 (tests/test_deprecations.py covers the alias).
+from temporalcv.statistical_tests import _dm_hac_variance
 
 # Check if statsmodels is available
 try:
@@ -102,7 +104,7 @@ class TestHACVarianceIndependent:
         rng = np.random.default_rng(42)
         d = rng.standard_normal(100)
 
-        var_hac = compute_hac_variance(d, bandwidth=4)
+        var_hac = _dm_hac_variance(d, bandwidth=4)
         assert var_hac > 0, "HAC variance should be positive"
 
     def test_zero_bandwidth_equals_sample_variance(self) -> None:
@@ -111,7 +113,7 @@ class TestHACVarianceIndependent:
         n = 100
         d = rng.standard_normal(n)
 
-        var_hac = compute_hac_variance(d, bandwidth=0)
+        var_hac = _dm_hac_variance(d, bandwidth=0)
 
         # With bandwidth=0, only gamma_0 contributes
         # gamma_0 = var(d), so HAC variance = gamma_0 / n
@@ -142,8 +144,8 @@ class TestHACVarianceIndependent:
 
         bandwidth = 10
 
-        var_iid = compute_hac_variance(d_iid, bandwidth=bandwidth)
-        var_ar = compute_hac_variance(d_ar, bandwidth=bandwidth)
+        var_iid = _dm_hac_variance(d_iid, bandwidth=bandwidth)
+        var_ar = _dm_hac_variance(d_ar, bandwidth=bandwidth)
 
         # AR series should have larger HAC variance
         assert var_ar > var_iid, (
@@ -161,13 +163,13 @@ class TestHACVarianceIndependent:
             d = np.random.randn(n)
 
             # Calling without bandwidth should use automatic selection
-            var_hac = compute_hac_variance(d)
+            var_hac = _dm_hac_variance(d)
             assert np.isfinite(var_hac), f"Variance should be finite for n={n}"
 
     def test_constant_series(self) -> None:
         """Constant series should have zero variance."""
         d = np.ones(100) * 5.0
-        var_hac = compute_hac_variance(d, bandwidth=4)
+        var_hac = _dm_hac_variance(d, bandwidth=4)
 
         # Should be zero (or numerically very small)
         assert var_hac < 1e-10, "Constant series should have ~zero HAC variance"
@@ -218,9 +220,9 @@ class TestHACVsStatsmodels:
         bandwidth = 5
 
         # temporalcv variances
-        var_tcv_iid = compute_hac_variance(series_iid, bandwidth=bandwidth)
-        var_tcv_low = compute_hac_variance(series_ar_low, bandwidth=bandwidth)
-        var_tcv_high = compute_hac_variance(series_ar_high, bandwidth=bandwidth)
+        var_tcv_iid = _dm_hac_variance(series_iid, bandwidth=bandwidth)
+        var_tcv_low = _dm_hac_variance(series_ar_low, bandwidth=bandwidth)
+        var_tcv_high = _dm_hac_variance(series_ar_high, bandwidth=bandwidth)
 
         # statsmodels variances (need to wrap in OLS)
         X = np.ones((n, 1))
@@ -261,7 +263,7 @@ class TestHACVsStatsmodels:
         bandwidth = 5
 
         # temporalcv
-        var_tcv = compute_hac_variance(d, bandwidth=bandwidth)
+        var_tcv = _dm_hac_variance(d, bandwidth=bandwidth)
 
         # statsmodels
         X = np.ones((n, 1))
@@ -300,8 +302,8 @@ class TestHACVsStatsmodels:
             d[t] = 0.7 * d[t - 1] + rng.standard_normal()
 
         # temporalcv with different bandwidths
-        var_tcv_bw2 = compute_hac_variance(d, bandwidth=2)
-        var_tcv_bw10 = compute_hac_variance(d, bandwidth=10)
+        var_tcv_bw2 = _dm_hac_variance(d, bandwidth=2)
+        var_tcv_bw10 = _dm_hac_variance(d, bandwidth=10)
 
         # statsmodels with different bandwidths
         X = np.ones((n, 1))
@@ -336,7 +338,7 @@ class TestHACEdgeCases:
 
         # Minimum reasonable sample
         d = rng.standard_normal(10)
-        var_hac = compute_hac_variance(d, bandwidth=2)
+        var_hac = _dm_hac_variance(d, bandwidth=2)
 
         assert np.isfinite(var_hac), "Should work with small samples"
 
@@ -356,7 +358,7 @@ class TestHACEdgeCases:
 
         # bandwidth > n - this is an invalid/edge case
         try:
-            var_hac = compute_hac_variance(d, bandwidth=30)
+            var_hac = _dm_hac_variance(d, bandwidth=30)
             # If no error, result should be either finite or NaN
             # NaN is acceptable for undefined input
             assert np.isfinite(var_hac) or np.isnan(var_hac), (
@@ -371,7 +373,7 @@ class TestHACEdgeCases:
         rng = np.random.default_rng(42)
         d = rng.normal(0, 1e6, 100)
 
-        var_hac = compute_hac_variance(d, bandwidth=4)
+        var_hac = _dm_hac_variance(d, bandwidth=4)
 
         assert np.isfinite(var_hac), "Should handle large values"
         assert var_hac > 0, "Variance should be positive"
@@ -381,7 +383,7 @@ class TestHACEdgeCases:
         rng = np.random.default_rng(42)
         d = rng.normal(0, 1e-6, 100)
 
-        var_hac = compute_hac_variance(d, bandwidth=4)
+        var_hac = _dm_hac_variance(d, bandwidth=4)
 
         assert np.isfinite(var_hac), "Should handle small values"
         assert var_hac >= 0, "Variance should be non-negative"
@@ -406,7 +408,7 @@ class TestHACEdgeCases:
         rng = np.random.default_rng(42)
         d = d + rng.normal(0, 0.1, n)
 
-        var_hac = compute_hac_variance(d, bandwidth=2)
+        var_hac = _dm_hac_variance(d, bandwidth=2)
 
         # Should be non-negative (HAC can produce negative values in edge cases)
         # This tests the implementation's robustness
