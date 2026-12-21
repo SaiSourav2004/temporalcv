@@ -107,7 +107,11 @@ def gap_sensitivity_analysis(
         Target array of shape (n_samples,)
     gap_range : Sequence[int], default=range(0, 10)
         Gap values to test. Each gap is the number of samples between
-        training end and test start.
+        training end and test start. A gap at which the data do not hold
+        ``n_splits`` folds gets NaN.
+
+        .. versionchanged:: 2.5.0
+           Through 2.4.1 such a gap was scored on the folds that fitted.
     n_splits : int, default=5
         Number of CV splits at each gap value
     metric : {"mae", "rmse", "mse"}, default="mae"

@@ -3,7 +3,8 @@
 Tests invariants of PurgedKFold, CombinatorialPurgedCV, and PurgedWalkForward.
 """
 
-from math import ceil, comb
+from decimal import ROUND_CEILING, Decimal
+from math import comb
 
 import numpy as np
 from hypothesis import assume, given, settings
@@ -370,23 +371,31 @@ class TestEstimatePurgeGapInvariants:
 
 
 def _embargo_after_each_run_respected(
-    train_idx: np.ndarray, test_idx: np.ndarray, n_samples: int, embargo_pct: float
+    train_idx: np.ndarray,
+    test_idx: np.ndarray,
+    n_samples: int,
+    embargo_pct: float,
+    purge_gap: int,
 ) -> bool:
-    """No train index falls within ceil(embargo_pct*n) after any contiguous test run.
+    """No train index falls in the purge band or the embargo after any contiguous test run.
 
     The De Prado one-sided per-run embargo property (#38). The buggy pre-#38
     code used a single global ``test_max``, so the interior boundaries of a
     multi-block test set (CombinatorialPurgedCV, shuffled PurgedKFold) leaked
     into the training set.
+
+    Since 2.5.0 the embargo follows the purge band (#62): the rows excluded
+    after a run number ``purge_gap + ceil(embargo_pct * n)``, with the ceiling
+    taken exactly.
     """
-    n_embargo = ceil(embargo_pct * n_samples)
-    if n_embargo == 0 or len(test_idx) == 0:
+    n_embargo = int((Decimal(repr(embargo_pct)) * n_samples).to_integral_value(ROUND_CEILING))
+    if len(test_idx) == 0:
         return True
     sorted_test = np.unique(test_idx)
     run_ends = sorted_test[np.append(np.diff(sorted_test) != 1, True)]
     train_set = {int(i) for i in train_idx}
     for end in run_ends:
-        for i in range(int(end) + 1, min(int(end) + 1 + n_embargo, n_samples)):
+        for i in range(int(end) + 1, min(int(end) + 1 + purge_gap + n_embargo, n_samples)):
             if i in train_set:
                 return False
     return True
@@ -425,7 +434,9 @@ class TestEmbargoInvariants:
             assume(False)  # under-provisioned config raised — not an embargo case
             return
         for train_idx, test_idx in splits:
-            assert _embargo_after_each_run_respected(train_idx, test_idx, n_samples, embargo_pct)
+            assert _embargo_after_each_run_respected(
+                train_idx, test_idx, n_samples, embargo_pct, purge_gap
+            )
 
     @given(
         n_samples=st.integers(min_value=60, max_value=400),
@@ -446,7 +457,9 @@ class TestEmbargoInvariants:
             assume(False)
             return
         for train_idx, test_idx in splits:
-            assert _embargo_after_each_run_respected(train_idx, test_idx, n_samples, embargo_pct)
+            assert _embargo_after_each_run_respected(
+                train_idx, test_idx, n_samples, embargo_pct, purge_gap
+            )
 
     @given(params=valid_walk_forward_params())
     @settings(max_examples=100)

@@ -24,9 +24,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import LinearRegression, Ridge
 
 import temporalcv
+from temporalcv import cv
 from temporalcv import statistical_tests as st
 from temporalcv.bagging import MovingBlockBootstrap, TimeSeriesBagger
 from temporalcv.inference import wild_cluster_bootstrap
@@ -38,9 +39,21 @@ _E1 = _RNG.standard_normal(80)
 _E2 = _RNG.standard_normal(80)
 _Y = _RNG.standard_normal(80)
 _MODELS = {"a": _E1, "b": _E2}
+_X = _RNG.standard_normal((80, 2))
 
 # (module, callable, parameter) -> a call that passes ``value`` for that parameter.
 CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
+    ("temporalcv.cv", "WalkForwardCV.__init__", "window_type"): lambda v: cv.WalkForwardCV(
+        window_type=v, window_size=20
+    ),
+    ("temporalcv.cv", "NestedWalkForwardCV.__init__", "window_type"): lambda v: (
+        cv.NestedWalkForwardCV(
+            estimator=Ridge(), param_grid={"alpha": [1.0]}, window_type=v, window_size=20
+        )
+    ),
+    ("temporalcv.cv", "walk_forward_evaluate", "window_type"): lambda v: cv.walk_forward_evaluate(
+        Ridge(), _X, _Y, window_type=v, window_size=20
+    ),
     ("temporalcv.statistical_tests", "dm_test", "alternative"): lambda v: st.dm_test(
         _E1, _E2, alternative=v
     ),
@@ -110,7 +123,6 @@ PENDING_MODULES: dict[str, str] = {
     "temporalcv.compare.runner": "group 3, metrics",
     "temporalcv.compare.adapters.statsforecast_adapter": "group 3, metrics",
     "temporalcv.persistence": "group 3, metrics",
-    "temporalcv.cv": "group 4, splitters",
     "temporalcv.gates": "group 5, gates, regimes and changepoints",
     "temporalcv.regimes": "group 5, gates, regimes and changepoints",
     "temporalcv.changepoint": "group 5, gates, regimes and changepoints",

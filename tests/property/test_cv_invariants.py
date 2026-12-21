@@ -13,21 +13,26 @@ from hypothesis import strategies as st
 
 from temporalcv.cv import WalkForwardCV
 
+N_SPLITS = 5  # WalkForwardCV's default, which every test below uses
+
 # === Strategies ===
 
 
 @st.composite
 def valid_cv_params(draw):
-    """Generate valid parameters for WalkForwardCV."""
+    """Generate parameters under which WalkForwardCV yields its five default folds.
+
+    Since 2.5.0 a configuration that holds fewer folds raises (issue #62), so the
+    strategy draws only those in which the earliest fold has its window.
+    """
     n_samples = draw(st.integers(min_value=50, max_value=500))
     window_size = draw(st.integers(min_value=10, max_value=n_samples // 2))
     gap = draw(st.integers(min_value=0, max_value=10))
     test_size = draw(st.integers(min_value=1, max_value=5))
     window_type = draw(st.sampled_from(["sliding", "expanding"]))
 
-    # Ensure we have enough data for at least one split
-    min_required = window_size + gap + test_size
-    assume(n_samples >= min_required + 10)  # At least 10 extra for multiple splits
+    # The earliest fold needs window_size rows before the gap and the five test windows.
+    assume(n_samples >= window_size + gap + N_SPLITS * test_size)
 
     return {
         "n_samples": n_samples,
@@ -159,11 +164,9 @@ class TestWindowTypeInvariants:
 
         train_sizes = [len(train_idx) for train_idx, _ in cv.split(X, y)]
 
-        if train_sizes:  # Only check if we have splits
-            # All training sets should be same size
-            assert all(s == train_sizes[0] for s in train_sizes), (
-                f"Sliding window should have constant size: {set(train_sizes)}"
-            )
+        assert train_sizes == [window_size] * N_SPLITS, (
+            f"Sliding window should have constant size {window_size}: {train_sizes}"
+        )
 
     @given(valid_cv_params())
     @settings(max_examples=50)
@@ -184,12 +187,13 @@ class TestWindowTypeInvariants:
 
         train_sizes = [len(train_idx) for train_idx, _ in cv.split(X, y)]
 
-        if len(train_sizes) > 1:
-            # Each training set should be >= previous
-            for i in range(1, len(train_sizes)):
-                assert train_sizes[i] >= train_sizes[i - 1], (
-                    f"Expanding window should grow: {train_sizes}"
-                )
+        assert len(train_sizes) == N_SPLITS
+        # The first fold holds at least the stated minimum (it raised otherwise) ...
+        assert train_sizes[0] >= params["window_size"]
+        # ... and each later fold holds test_size rows more.
+        assert np.diff(train_sizes).tolist() == [params["test_size"]] * (N_SPLITS - 1), (
+            f"Expanding window should grow by test_size: {train_sizes}"
+        )
 
 
 # === Test Size Invariants ===
@@ -201,7 +205,7 @@ class TestTestSizeInvariants:
     @given(valid_cv_params())
     @settings(max_examples=100)
     def test_test_size_respected(self, params):
-        """Test size should match requested size (except possibly last split)."""
+        """Every fold has the requested test size, and there are five folds."""
         n_samples = params["n_samples"]
         test_size = params["test_size"]
         X = np.random.randn(n_samples, 3)
@@ -216,14 +220,7 @@ class TestTestSizeInvariants:
 
         splits = list(cv.split(X, y))
 
-        if splits:
-            # All but possibly last should have exact test_size
-            for _train_idx, test_idx in splits[:-1]:
-                assert len(test_idx) == test_size
-
-            # Last can be <= test_size (may have fewer remaining samples)
-            _, last_test_idx = splits[-1]
-            assert len(last_test_idx) <= test_size
+        assert [len(test_idx) for _train_idx, test_idx in splits] == [test_size] * N_SPLITS
 
 
 # === SplitInfo Invariants ===
