@@ -24,17 +24,85 @@ checks the rest.
 - **no coverage:** none of the above. For these the "Where" column says whether the defect is still on
   `main`, and how that was checked. An issue is drafted for each in the pull request that added this page.
 
+**A finding with several parts** has the state of its main defect. Where one part is fixed or scheduled and
+another has no coverage, the "Where" column says which, and the summary lists the finding under "Parts
+without coverage".
+
+**What was checked, and how far.** A state of "fixed" rests on the CHANGELOG or on the code of `main`, not
+on a new run of the audit's script, unless the row gives numbers. A "Still so on `main`" rests on the
+command or the lines the row names, run or read on 2026-12-21 at `05f5083`. Where a row says "not
+re-checked" or "not re-run", that part is unknown.
+
 The 2026-12-08 directory is a frozen record and is not changed by this page.
 
 ## Counts
 
 | State | Findings |
 |---|---|
-| fixed in a release | 39 |
-| scheduled | 30 |
-| decided not to act | 0 |
-| no coverage | 26 |
-| **all** | **95** |
+| fixed in a release | 64 |
+| scheduled | 43 |
+| decided not to act | 1 |
+| no coverage | 28 |
+| **all** | **136** |
+
+## Summary
+
+**28 of 136 findings have no coverage.** For 26 of them the part that was checked is still on `main`. The
+other two: 09 CLAR-01 is a proposal for the structure of the docs, not a defect; and the claim about
+double_ml_time_series was not found in the file checked.
+
+| Kind | Findings without coverage |
+|---|---|
+| Returns a wrong number or a wrong decision | 03 CODE-08, CODE-16 · 04 STAT-21 · 05 CVG-04, CVG-07, CVG-10, CVG-14, CVG-26 |
+| A hazard in the code that returns nothing wrong by itself | 03 CODE-11, CODE-17 · 16 G18 |
+| The documentation claims more than the code does | 04 STAT-15 · 05 CVG-13 · 08 DOC-10, DOC-12, DOC-13, DOC-14 · 09 CLAR-03, CLAR-07 |
+| A test or a CI step that cannot fail for the right reason | 06 TEST-03, TEST-05, TEST-06, TEST-07 · 07 CI-02, CI-03 |
+| Records and structure | 07 CI-09 · 09 CLAR-01 · 16 double_ml_time_series |
+
+**Parts without coverage.** These findings are fixed or scheduled in their main part, and one part of each
+has no roadmap row and no issue:
+
+| Finding | The part without coverage |
+|---|---|
+| 03 CODE-09 | The reprs that omit parameters, and the three return types of `predict_interval` |
+| 03 CODE-19 | A snapshot test of the public signatures |
+| 04 STAT-09 | No row and no issue names it. It is listed as scheduled because #81 replaces the two functions it is about; #81 cites 04 STAT-04 only |
+| 05 CVG-11 | The default threshold of MC-SS, which is taken from the evaluation data |
+| 07 CI-04 | Python 3.13 and later, and macOS, in the CI matrix |
+| 07 CI-05 | A written support policy |
+| 07 CI-08 | A `garch` extra and a `Changelog` URL in `pyproject.toml` |
+| 08 DOC-05 | The README's "5% ± 2%" for the Type I error rate, where the test accepts 2% to 10% |
+| 08 DOC-09 | `docs/guide/common_pitfalls.md:338` names `compare_to_naive`, which does not exist |
+
+**Scheduled without an issue.** These rest on a roadmap row alone: 04 STAT-07 (`dm_test` at h > 1),
+04 STAT-13 and 16 G14 (`BellmanConformalPredictor`), 05 CVG-08 (`gate_theoretical_bounds`), 16 G5
+(`ResidualBootstrap`), 16 G6 (`BootstrapUncertainty`), 16 E3 (`gw_test` at h > 1; the Known issues row
+links #80, which is closed), and the refactoring of `guardrails.py`. The first six are on the Known issues
+page.
+
+### Wrong numbers and decisions that the Known issues page does not list
+
+The [Known issues page](../known_issues.md) is read here as it stands in PR #120 (branch `release/2.5.0`).
+It says that it lists the functions that return a wrong number or decision. These findings are of that
+kind, are not fixed, and are not on it:
+
+| Finding | Function | What it returns | State |
+|---|---|---|---|
+| 05 CVG-04 | `CrossFitCV(test_size=…)` | Test indices beyond the data (rows 90 to 119 of 100), and fewer folds than `get_n_splits()` says, without a warning | no coverage |
+| 05 CVG-10 | `gate_residual_diagnostics` | HALT for zero-mean residuals that are autocorrelated: 33.5% of runs at ρ = 0.6 and 68.5% at ρ = 0.9, against 6.0% at ρ = 0 | no coverage |
+| 05 CVG-14 | `create_regime_indicators` with changepoints | Flags built from a detection on the whole series, so a row's feature depends on later rows | no coverage |
+| 05 CVG-26 | `gate_temporal_boundary` | PASS for a negative or zero `horizon`, and for a negative `extra_gap` that cancels the horizon | no coverage |
+| 05 CVG-07 | `WalkForwardCV()` with its default `test_size=1` | Every R² score is NaN under scikit-learn's `cross_val_score` | no coverage |
+| 04 STAT-21 | `moving_block_bootstrap` with its default block length | A 95% interval for the mean that covers 63.5% at φ = 0.9 (200 rows) | no coverage |
+| 03 CODE-16 | The comparison runner's checkpoints | A stored result is reused by the dataset's name alone, so a run with other models or settings can return the earlier result | no coverage |
+| 03 CODE-08 | `check_temporal_splitter` under `python -O` | A shuffled `KFold` passes, because the checks are `assert` statements | no coverage |
+| 04 STAT-09 | `reality_check_test`, `spa_test` | `statistic` and `individual_statistics` are √n too large, and a non-positive variance becomes 1e-10 without a warning. The page's row for these functions names the recentring only | scheduled (by #81, which does not name it) |
+| 16 X11, X12 | The comparison runner | It pools all series before the DM test, and uses a seasonal period of 12 for every frequency. The page's row for the M4 table names the forecast origins only, and the runner is public | scheduled (#99) |
+| 04 STAT-19 | Tests that use a HAC variance with an automatic bandwidth | Rejection in 8% to 15% of runs at a nominal 5% for persistent series. The audit's numbers; not re-run here | scheduled (#56) |
+
+Two more are of a nearby kind and are left to judgment: 03 CODE-17 (`select_lag_aic(max_lag=10**6)` on 60
+rows searches up to lag 29 and says nothing) and 03 CODE-11 (`predict_interval` returns arrays that share
+memory with the caller's input).
 
 ## 03 · Code quality, API design and safe defaults (`03_code_quality_and_api.md`)
 
@@ -82,7 +150,7 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 | STAT-18 | #52: a constant series gives finite, arbitrary criteria and a lag | fix-recommended | fixed in 2.4.1 | CHANGELOG 2.4.1: lag selection refuses a series that is constant to numerical precision (#52). Lag 0: 2.5.0, #112 |
 | STAT-19 | #56: no fixed-b or EWC; HAC t-tests with an automatic bandwidth reject 8–15% at a nominal 5% | fix-recommended | scheduled | 14 §2 2.4.0 "EWC and fixed-b as options"; #56 (2.6.0) |
 | STAT-20 | `pp_test` is Dickey–Fuller with zero lags | fix-recommended; blocker by 16 §8 | scheduled | 14 §2 2.4.0 row; #93 (2.6.0); on the Known issues page |
-| STAT-21 | The n^(1/3) block rule is tagged "[T1] optimal"; the moving-block interval covers 62% at φ = 0.9 | fix-recommended | **no coverage** | Still so on `main`: `inference/block_bootstrap_ci.py:10` reads "[T1] Optimal block length n^(1/3)", and `:108` "asymptotically optimal". The coverage was not re-measured |
+| STAT-21 | The n^(1/3) block rule is tagged "[T1] optimal"; the moving-block interval covers 62% at φ = 0.9 | fix-recommended | **no coverage** | Still so on `main`: `inference/block_bootstrap_ci.py:10` reads "[T1] Optimal block length n^(1/3)", and `:108` "asymptotically optimal". Re-measured: the 95% interval of `moving_block_bootstrap` for the mean, 200 rows, default block length 5, 400 runs, covers 91.0% at φ = 0.5 and 63.5% at φ = 0.9 |
 | STAT-23 | `cw_test(loss="absolute")` depends on the units of y | minor-observation; blocker by 16 §8 | fixed in 2.5.0 | #107 (issue #97): the option raises. The finding's other two parts (the two-sided default, the "CW = DM" sentence) stay minor and are not tracked here |
 
 ## 05 · Methodology: splitters, gates and metrics (`05_methodology_cv_gates_metrics.md`)
@@ -126,11 +194,11 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 | Finding | What it says | Severity | State | Where |
 |---|---|---|---|---|
 | CI-01 | PyPI 2.3.0 with statsmodels 0.15 returns lag 1 silently; the fix was unreleased | blocker | fixed in 2.4.0 | Release 2.4.0 of 2026-12-17 shipped `main` with #54, #60 and #61 (CHANGELOG 2.4.0) |
-| CI-02 | No canary for dependency drift: the nightly workflow was disabled, runs only two markers, and cannot see ERRORs | fix-recommended | **no coverage** | The workflow was re-enabled on 2026-12-21 (program plan, stage 0). The rest is still so on `main`: it runs `-m monte_carlo` and `-m slow` only, pipes through `tee` without `pipefail`, and its check greps for `FAILED` alone (`nightly-tests.yml:33,37,51`) |
+| CI-02 | No canary for dependency drift: the nightly workflow was disabled, runs only two markers, and cannot see ERRORs | fix-recommended | **no coverage** | The workflow is active again (`gh workflow list`; program plan, stage 0). The rest is still so on `main`: it runs `-m monte_carlo` and `-m slow` only, pipes through `tee` without `pipefail`, and its check greps for `FAILED` alone (`nightly-tests.yml:33,37,51`) |
 | CI-03 | Steps that cannot fail report green: Codecov, linkcheck, the notebook output check | fix-recommended | **no coverage** | Still so on `main`: `fail_ci_if_error: false` (`ci.yml:45`) and `linkcheck … \|\| true` (`:210`). The Codecov input became `files:` in 2.4.1; the notebook check was not re-read |
 | CI-04 | Matrix gaps: no Python 3.13 to 3.15, no macOS, no job at the lowest dependencies | fix-recommended | fixed in 2.4.1 | In part: the job at the floors (14 §2 2.3.1, the floors row). The matrix is still 3.10 to 3.12 on Linux and Windows (`ci.yml:15-16`), and no row holds the rest |
 | CI-05 | The support window: Python 3.10 is past its end of life; no stated policy | fix-recommended | scheduled | 14 §2 3.0.0 "Drop Python 3.10" (16 D4). The floors were corrected in 2.4.1. A written policy has no row |
-| CI-07 | Dependabot #1 to #5 are superseded and block new action updates; #6 conflicts | fix-recommended | fixed in 2.4.1 | #1 to #5 were closed on 2026-12-08 (14 §3); the mypy bound of #6 was widened in 2.4.1 (CHANGELOG) |
+| CI-07 | Dependabot #1 to #5 are superseded and block new action updates; #6 conflicts | fix-recommended | fixed in 2.4.1 | #1 to #5 were closed on 2026-12-08 (14 §3); the dev requirement allows mypy `<3.0` from 2.4.1 (CHANGELOG, #6) |
 | CI-08 | Packaging: the sdist fails its own tests; stray READMEs; URLs and extras drift | fix-recommended | fixed in 2.4.1 | In part: the sdist's contents and the documentation URL (CHANGELOG 2.4.1). `pyproject.toml` still has no `garch` extra and no `Changelog` URL, and no row holds them |
 | CI-09 | Release history: CHANGELOG versions that were never released, in the wrong order; stale notes | fix-recommended | **no coverage** | Still so on `main`: `CHANGELOG.md` lists `[1.1.0]` and `[1.2.0]` below `[1.0.1]`, and has no `[1.0.0]` |
 
@@ -165,3 +233,53 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 | CLAR-05 | A docs-testing harness: a static API lint now, execution with Sybil next | fix-recommended | scheduled | The lint is the CI job `doc-signatures` from 2.5.0 (#116). Execution: 14 §2 2.4.0, the documentation row; #88 (2.6.0) |
 | CLAR-06 | Generate the API reference from docstrings | fix-recommended | scheduled | 14 §2 2.4.0 "an API index and a module index"; #88 (2.6.0) |
 | CLAR-07 | Model cards, examples and glossary: label synthetic data, give real histories, add "signal" | fix-recommended | **no coverage** | Still so on `main`: the model cards' histories (DOC-10) and the example labels (DOC-14). The glossary was not re-read |
+
+## 16 §6 · Findings adopted from the other two audits, without a finding of their own in 03 to 09
+
+Ids are those of [16 §6](2026-12-08/16_cross_audit_synthesis.md#6-findings-adopted-from-the-other-two-audits);
+its severity scale is Wrong, Raises, Docs, Polish. X1 (C04 STAT-23), X3 (C03 CODE-06) and S6 (C03 CODE-05)
+are in the tables above. Rows that 16 §6 leaves without an id carry a short name here.
+
+| Finding | What it says | Severity | State | Where |
+|---|---|---|---|---|
+| X2 | The comparison runner ranks direction accuracy as if lower were better | Wrong | fixed in 2.5.0 | #111 |
+| X4 | Block influence never deletes the last `n mod h` rows | Wrong | fixed in 2.5.0 | #114 |
+| X5 | A shared `FeatureBagging` object changes a bagger that is already fitted | Wrong | fixed in 2.5.0 | #108 |
+| X6 | Tied probabilities give a PR-AUC that depends on the order of the rows | Wrong | fixed in 2.5.0 | #111. The area is still not average precision; the Known issues page of PR #120 says so |
+| X7 | Regime indicators flag rows when no break exists; NaN is labelled DOWN | Wrong | fixed in 2.5.0 | #114. The use of future rows is a different finding, CVG-14, and is open |
+| X8 | `simulate_ar(0.9999)` starts far from stationarity | Docs | fixed in 2.5.0 | #116: the docstrings state the size of the zero-start effect |
+| X9 | The binned Murphy components need not add up to the Brier score | Docs | fixed in 2.5.0 | #116: labelled approximate, with a doctest |
+| X10 | `CITATION.cff` fails the CFF 1.2.0 schema | Polish | fixed in 2.4.1 | CHANGELOG 2.4.1: `cffconvert --validate` passes |
+| X11 | The comparison runner pools all series before DM and direction accuracy | Wrong | scheduled | 14 §2 2.4.0, the benchmark rerun; #99 (2.6.0). The Known issues row for the M4 table names the forecast origins only |
+| X12 | The benchmark uses a seasonal period of 12 for every frequency | Wrong | scheduled | 14 §2 2.4.0, the benchmark rerun; #99 (2.6.0) |
+| X13 | The FRED loader for several series transposes the time axis | Raises | fixed in 2.5.0 | #112 |
+| X14 | `examples/10` fits its scaler before CV, uses a baseline 24 hours early, and calls a ratio of test MAEs "MASE" | Docs | scheduled | The baseline: 2.4.0 (CHANGELOG). The scaler and the ratio: 14 §2 2.4.0, the documentation row; both are still on `main` (`examples/10_end_to_end_pipeline.py:317-318,401`) |
+| X15 | The docs have no API index and no module index | Docs | scheduled | 14 §2 2.4.0, the documentation row; #88 (2.6.0) |
+| X16 | The README's "47.8%" does not say which MAE it divides by | Docs | fixed in 2.4.0 | Commit `3f804f3`: the README says the walk-forward MAE is 47.8% higher than the KFold MAE |
+| S7 | The M4 table scores 94.7% of its series before the official forecast origin | Wrong | scheduled | Marked historical since 2.4.0 (README, `docs/benchmarks.md`); the rerun is 14 §2 2.4.0 and #99 (2.6.0); on the Known issues page |
+| Release gates | Install the wheel in a clean environment and run double_ml_time_series's cases on the candidate | process | fixed in 2.4.1 | Run for 2.4.1 (PR #104) and listed for every release in the program plan |
+| Old and new outputs | Release notes give the old and the new output of every numeric change | process | fixed in 2.5.0 | CHANGELOG 2.5.0: each numeric entry states both |
+| G1 | The PELT `"bic"` penalty is not scaled by the variance | Wrong | fixed in 2.5.0 | #114, with `jump=1` |
+| G2 | Regime thresholds invert for a negative mean | Wrong | fixed in 2.5.0 | #114 |
+| G3 | `compute_hit_rate` counts a zero prediction as a hit | Wrong | fixed in 2.5.0 | #111 |
+| G4 | `compute_max_drawdown` misses a loss in the first period | Wrong | fixed in 2.5.0 | #111 |
+| G5 | `ResidualBootstrap` attenuates the autoregressive slope | Wrong | scheduled | 14 §2 2.4.0 "`ResidualBootstrap` keeps the AR slope"; on the Known issues page; no issue |
+| G6 | `BootstrapUncertainty` under-covers | Wrong | scheduled | The draws: 2.5.0 (#108). The method: 14 §2 2.4.0 "a method that covers"; on the Known issues page of PR #120; no issue |
+| G7 | `NestedCVResult.to_dict()` cannot be serialised to JSON | Raises | fixed in 2.4.1 | CHANGELOG 2.4.1 |
+| G8 | NaN turns a HALT into PASS in five gate functions | Wrong | fixed in 2.4.0 | CHANGELOG 2.4.0: gates raise on NaN or infinite input |
+| G9 | `check_against_ar1_bounds` WARNs on an exact oracle | Wrong | fixed in 2.5.0 | #114 |
+| G10 | The bagger draws child seeds and never uses them | Wrong | fixed in 2.5.0 | #108 |
+| G12 | `load_m3` passes a lowercase group name, so every subset raises | Raises | fixed in 2.5.0 | #112 |
+| G13 | Doctests fail without statsforecast | Polish | fixed in 2.5.0 | #116 |
+| G14 | `BellmanConformalPredictor` does not recover after a break | Wrong | scheduled | 14 §2 2.4.0 "written from the paper"; on the Known issues page; no issue |
+| G16 | The code blocks of `api/lag_selection.md` and `api/stationarity.md` fail | Docs | fixed in 2.4.1 | CHANGELOG 2.4.1: both pages are rewritten and their blocks run |
+| G17 | The README's diagram routes PASS to "Deploy" | Docs | fixed in 2.4.0 | Commit `3f804f3`: the README no longer has the word |
+| G18 | `import temporalcv` loads statsmodels and pandas eagerly | Polish | **no coverage** | 16 §6 places it in 3.0.0; no row of 14 §2 and no issue hold it (the 3.0.0 row moves matplotlib to an extra and keeps statsmodels in the core). Still so on `main`: after `import temporalcv`, statsmodels, pandas and patsy are loaded |
+| S1 | `compare_multiple_models` tests one-sided after choosing the winner | Wrong | fixed in 2.5.0 | #107 (issue #96) |
+| E3 | `gw_test` at h > 1 rejects 87–100% under the null | Wrong | scheduled | 14 §2 2.4.0 "`gw_test` gains `h`"; on the Known issues page, where the row links #80, which is closed |
+| S16 | The α-space ACI prototype | — | scheduled | 14 §2 2.4.0; #55 (2.6.0) |
+| EWC and fixed-b | Prototypes for #56 | — | scheduled | 14 §2 2.4.0; #56 (2.6.0) |
+| Buffered splitter | A specification for #57: `check_buffered_splitter`, `buffered_two_sided` | — | scheduled | 14 §2 2.4.0; #57 (2.6.0) |
+| API structure | Tiered exports; matplotlib to a `[viz]` extra; split the large modules; retire `guardrails.py` | — | scheduled | 14 §2 3.0.0, three rows, and #117 (2.6.0) for the tiers. `guardrails.py`: 14 §2 2.4.0 "refactored onto the gates"; no issue |
+| Private repo G | The Julia port shares the PT variance bug, the non-PSD HAC and a cube-root bug | — | decided not to act | 14 §8 defers the port; the program plan records the owner's choice of a superseded note there (2026-12-21) |
+| double_ml_time_series | It duplicates `long_run_covariance` and carries comments from before the embargo fix | — | **no coverage** | Another repository. 16 §6 sends it to 14 §5, whose row for that repository does not mention it. Not found in the part checked: at its commit `66aef23`, `dml_ts/dml/inference.py` imports the HAC functions from temporalcv and defines no long-run covariance. The comments were not searched in full |
