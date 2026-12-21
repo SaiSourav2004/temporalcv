@@ -6,7 +6,9 @@ where the persistence baseline (predict no change) is trivially good.
 
 Key concepts:
 - **Move threshold**: Separates "significant" moves from noise (FLAT)
-- **MC-SS**: Move-Conditional Skill Score relative to persistence
+- **MC-SS**: Move-Conditional Skill Score relative to persistence. It is not a
+  proper score: report it beside MAE or MASE, never in their place (see
+  :func:`compute_move_conditional_metrics`)
 - **3-class direction**: UP/DOWN/FLAT makes persistence a fair baseline
 
 Knowledge Tiers
@@ -104,7 +106,10 @@ class MoveConditionalResult:
     n_flat : int
         Count of flat periods
     skill_score : float
-        MC-SS = 1 - (model_mae_moves / persistence_mae_moves)
+        MC-SS = 1 - (model_mae_moves / persistence_mae_moves). Not a proper
+        score: an inflated forecast can score higher while its MAE gets
+        worse, so read it beside the MAE (see
+        :func:`compute_move_conditional_metrics`).
     move_threshold : float
         Threshold used for classification
     """
@@ -380,6 +385,19 @@ def compute_move_conditional_metrics(
 
     CRITICAL: For walk-forward evaluation, `threshold` should be computed
     from training data only to prevent leakage.
+
+    **MC-SS is not a proper score.** It is computed on the rows where the
+    actual moved, and those rows are chosen by the outcome. On them the
+    actual is larger in size than a forecast could expect beforehand, so a
+    forecast scaled up beyond its best fit gets a higher MC-SS while its MAE
+    over all rows gets worse. With changes ``0.5 * signal + noise`` (unit
+    variances, 10,000 test rows, a training threshold), doubling the best
+    forecast ``0.5 * signal`` raises MC-SS from 0.191 to 0.319 and the MAE
+    from 0.809 to 0.900, which is the MAE of predicting no change (0.901).
+    Report MC-SS beside MAE or MASE, never in their place, and do not select
+    or tune a model on it. The API page shows the run; the finding is E8 of
+    the 2026-12-08 audit's cross-audit synthesis, where MC-SS was largest
+    for an inflated forecast in all seven simulated designs.
 
     **Why target_mode="level" raises an error:**
     The persistence baseline assumes predicting "no change" (zero).

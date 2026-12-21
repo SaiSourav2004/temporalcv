@@ -72,15 +72,29 @@ class BrierScoreResult:
     brier_score : float
         Mean squared error of probability forecasts (0 = perfect, 1 = worst)
     reliability : float
-        Calibration component (lower is better)
+        Calibration component (lower is better), from ten probability bins
     resolution : float
-        Refinement component (higher is better)
+        Refinement component (higher is better), from ten probability bins
     uncertainty : float
         Base rate uncertainty
     n_samples : int
         Number of samples
     n_classes : int
         Number of classes (2 or 3)
+
+    Notes
+    -----
+    ``brier_score`` is computed from the forecasts as given. ``reliability``
+    and ``resolution`` are computed after the forecasts are grouped into ten
+    equal-width probability bins, so the components are approximate:
+    ``reliability - resolution + uncertainty`` equals ``brier_score`` only
+    when all forecasts in a bin are equal. Otherwise it leaves out the spread
+    of the forecasts within a bin and their covariance with the outcomes
+    there. The difference is small for forecasts spread over the unit
+    interval (0.1664 against a score of 0.1654 for 5,000 calibrated uniform
+    forecasts) and large when different forecasts share a bin: probabilities
+    ``[0.01, 0.09]`` with outcomes ``[0, 1]`` have a score of 0.4141 and
+    components that add up to 0.4525.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -223,6 +237,11 @@ def _compute_brier_decomposition(
     Murphy (1973) decomposition:
         BS = Reliability - Resolution + Uncertainty
 
+    The identity is exact when all forecasts in a bin are equal. With
+    different forecasts in a bin it is approximate: the components leave out
+    the within-bin variance of the forecasts and twice their within-bin
+    covariance with the outcomes.
+
     Where:
         Reliability = (1/N) * sum_k n_k * (f_k - o_k)^2  (calibration error)
         Resolution = (1/N) * sum_k n_k * (o_k - o_bar)^2  (refinement)
@@ -298,7 +317,9 @@ def compute_direction_brier(
     Returns
     -------
     BrierScoreResult
-        Brier score with decomposition
+        Brier score with an approximate decomposition: the components come
+        from ten probability bins and need not add up to the score (see
+        :class:`BrierScoreResult`)
 
     Raises
     ------
@@ -331,6 +352,12 @@ def compute_direction_brier(
     >>> result_3 = compute_direction_brier(probs_3, actuals_3, n_classes=3)
     >>> result_3.n_classes
     3
+
+    >>> # The components are binned: two different forecasts in one bin
+    >>> # do not add up to the score
+    >>> r = compute_direction_brier(np.array([0.01, 0.09]), np.array([0, 1]))
+    >>> f"{r.brier_score:.4f}", f"{r.reliability - r.resolution + r.uncertainty:.4f}"
+    ('0.4141', '0.4525')
     """
     is_integer = isinstance(n_classes, (int, np.integer)) and not isinstance(n_classes, bool)
     if not is_integer or n_classes not in (2, 3):

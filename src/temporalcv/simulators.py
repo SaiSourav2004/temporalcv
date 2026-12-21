@@ -19,6 +19,9 @@ Conventions
 - Paths start from zero initial conditions and a burn-in prefix is
   discarded, so returned paths are *approximately* stationary draws (the
   zero-init transient decays geometrically; lengthen ``burn_in`` to tighten).
+  The default burn-in of 100 is enough for an AR(1) coefficient up to about
+  0.9 and far too short near a unit root: at 0.9999 the first returned point
+  has 2% of the stationary variance. See the Notes of :func:`simulate_arma`.
 - Output is always a 2-D ``(n_paths, n)`` matrix — panel-consistent, no
   shape magic for the single-path case.
 
@@ -143,7 +146,8 @@ def simulate_arma(
     burn_in : int, optional
         Number of leading observations to generate and discard. Defaults to
         ``max(100, 10 * (p + q))``. Must be >= 0 if given (``0`` means the
-        zero-init transient is NOT discarded).
+        zero-init transient is NOT discarded). The default does not depend on
+        the coefficients: for a persistent process pass a longer one (Notes).
     rng : np.random.Generator | int | None, optional
         Random generator, integer seed, or None (fresh entropy). Routed
         through ``np.random.default_rng``.
@@ -166,6 +170,31 @@ def simulate_arma(
         (floats and bools are rejected, never truncated).
 
     Knowledge Tier: [T1] Standard ARMA generation (Hamilton 1994).
+
+    Notes
+    -----
+    **Size of the zero-start effect.** The recursion starts from zero, so the
+    variance of a path grows towards its stationary value and the burn-in
+    removes only part of that growth. For an AR(1) with coefficient ``phi``
+    and a burn-in of ``b``, the first returned point has variance
+    ``sigma**2 * (1 - phi**(2 * (b + 1))) / (1 - phi**2)``, against
+    ``sigma**2 / (1 - phi**2)`` at stationarity. With ``sigma = 1`` and the
+    default burn-in of 100:
+
+    ====== ============= =========== ======= =======================
+    phi    stationary    first point share   burn-in for a 99% share
+    ====== ============= =========== ======= =======================
+    0.9    5.26          5.26        100.00% 21
+    0.99   50.25         43.65       86.87%  229
+    0.999  500.25        91.54       18.30%  2,301
+    0.9999 5,000.25      100.00      2.00%   23,024
+    ====== ============= =========== ======= =======================
+
+    A simulation of 200,000 paths at 0.9999 gives 99.5 (standard error 0.3).
+    The later points of such a path are still below the stationary variance,
+    so its sample variance and its autocorrelations are those of a process
+    that has just started, not of a stationary one. The burn-in that gives a
+    share ``s`` is ``log(1 - s) / (2 * log(abs(phi))) - 1``.
 
     Examples
     --------
@@ -228,7 +257,11 @@ def simulate_ar(
     Simulate paths from a Gaussian AR(p) process.
 
     Convenience wrapper over :func:`simulate_arma` with no MA part; see it
-    for conventions, parameters, and raises.
+    for conventions, parameters, and raises. The path starts from zero and
+    the default burn-in is 100 whatever the coefficients: near a unit root
+    the returned path is far from stationary (at 0.9999 its first point has
+    2% of the stationary variance), so pass a longer ``burn_in`` there. The
+    Notes of :func:`simulate_arma` give the sizes.
 
     Returns
     -------
