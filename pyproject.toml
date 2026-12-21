@@ -32,20 +32,24 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "numpy>=1.21,<3.0",
+    "numpy>=1.22,<3.0",
     "scipy>=1.7,<2.0",
     "scikit-learn>=1.0,<2.0",
-    "statsmodels>=0.13,<1.0",
+    "statsmodels>=0.14,<1.0",
     "matplotlib>=3.5,<4.0",  # Required for temporalcv.viz
 ]
 
 [project.optional-dependencies]
-dev = [
+# What the test suite needs. The CI job "floors" installs this extra at its lowest versions.
+test = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
-    "pytest-benchmark>=4.0",
-    "hypothesis>=6.0",
-    "mypy>=1.0,<2.0",
+    "pytest-benchmark>=4.0",        # the `benchmark` fixture, used outside tests/benchmarks too
+    "hypothesis>=6.16",             # 6.16 is the first release with strategies.DrawFn
+]
+dev = [
+    "temporalcv[test]",
+    "mypy>=1.0,<3.0",
     "ruff>=0.15.16,<0.18",
     "pre-commit>=3.0",
     "pip-audit>=2.0",
@@ -109,8 +113,9 @@ include = [
     "/src",
     "/tests",
     "/examples",
-    "README.md",
-    "LICENSE",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
 ]
 
 [tool.pytest.ini_options]
@@ -121,7 +126,6 @@ filterwarnings = [
 ]
 
 [tool.mypy]
-python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true

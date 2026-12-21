@@ -225,7 +225,7 @@ class GARCHVolatility:
         scaled_values = values * scale
 
         # Fit GARCH model
-        model = arch_model(scaled_values, vol="Garch", p=self.p, q=self.q, rescale=False)
+        model = arch_model(scaled_values, vol="garch", p=self.p, q=self.q, rescale=False)
 
         # Suppress convergence warnings for short series
         import warnings

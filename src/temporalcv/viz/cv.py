@@ -148,7 +148,7 @@ class CVFoldsDisplay(BaseDisplay):
         """
         trains = []
         tests = []
-        gaps = []
+        gaps: list[np.ndarray] = []  # annotated: mypy 2 otherwise types it from the first append
 
         for train, test in cv.split(X, y, groups):
             trains.append(train)
@@ -210,7 +210,7 @@ class CVFoldsDisplay(BaseDisplay):
         trains = [s[0] for s in splits]
         tests = [s[1] for s in splits]
 
-        gaps = []
+        gaps: list[np.ndarray] = []  # annotated: mypy 2 otherwise types it from the first append
         for train, test in splits:
             if len(train) > 0 and len(test) > 0:
                 gap_start = int(train[-1] + 1)
