@@ -144,6 +144,7 @@ from temporalcv.diagnostics import (
 from temporalcv.gates import (
     GateResult,
     GateStatus,
+    SignalTestResult,
     StratifiedValidationReport,
     ValidationReport,
     gate_residual_diagnostics,
@@ -152,6 +153,7 @@ from temporalcv.gates import (
     gate_synthetic_ar1,
     gate_temporal_boundary,
     gate_theoretical_bounds,
+    predictive_signal_test,
     run_gates,
     run_gates_stratified,
 )
@@ -339,6 +341,8 @@ __all__ = [
     "GateResult",
     "ValidationReport",
     "StratifiedValidationReport",
+    "SignalTestResult",
+    "predictive_signal_test",
     "gate_signal_verification",
     "gate_synthetic_ar1",
     "gate_suspicious_improvement",
