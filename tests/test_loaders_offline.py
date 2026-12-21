@@ -328,8 +328,9 @@ class TestFredFrequency:
 UPSTREAM_M3_GROUPS = ("Yearly", "Quarterly", "Monthly", "Other")
 UPSTREAM_M4_GROUPS = ("Yearly", "Quarterly", "Monthly", "Weekly", "Daily", "Hourly", "Other")
 
-# Forecast horizons of the M3 competition (Makridakis & Hibon 2000, Table 1).
-M3_COMPETITION_HORIZON = {"yearly": 6, "quarterly": 8, "monthly": 18, "other": 8}
+# The forecast horizon datasetsforecast 1.1.0 records for each M3 group (``m3.py``, the
+# ``horizon`` field of its Yearly, Quarterly, Monthly and Other classes).
+UPSTREAM_M3_HORIZON = {"yearly": 6, "quarterly": 8, "monthly": 18, "other": 8}
 
 
 def _frame(lengths: dict[str, int]) -> pd.DataFrame:
@@ -380,7 +381,7 @@ class TestM3:
         self, monash: dict[str, FakeLoader], tmp_path: Path, subset: Any
     ) -> None:
         """Before, each of the four raised ``Exception: Unknown group <subset>``."""
-        horizon = M3_COMPETITION_HORIZON[subset]
+        horizon = UPSTREAM_M3_HORIZON[subset]
 
         ds = load_m3(subset=subset)
         train, test = ds.get_train_test_split()
