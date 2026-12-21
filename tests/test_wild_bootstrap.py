@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from temporalcv.inference import (
     WildBootstrapResult,
     wild_cluster_bootstrap,
 )
+from temporalcv.inference.wild_bootstrap import _webb_weights
 
 
 class TestWildBootstrapBasic:
@@ -240,3 +242,107 @@ class TestDataclassProperties:
         assert hasattr(result, "n_clusters")
         assert hasattr(result, "weight_type")
         assert hasattr(result, "bootstrap_distribution")
+
+
+# Seven fold statistics of the 2026-12-08 audit (04 STAT-06): mean 0.3043, sd 0.0172.
+AUDIT_FOLDS = np.array([0.3, 0.32, 0.29, 0.31, 0.33, 0.3, 0.28])
+
+
+class TestWebbWeights:
+    """The Webb six-point distribution (Webb 2014, eq. 4): mean 0, variance 1."""
+
+    def test_webb_points_are_the_six_published_values(self) -> None:
+        """Weights take exactly +/-sqrt(3/2), +/-1, +/-sqrt(1/2).
+
+        Before 2.5.0 the points were +/-1.5, +/-1, +/-0.5.
+        """
+        weights = _webb_weights(6000, np.random.default_rng(0))
+        expected = np.array([-np.sqrt(1.5), -1.0, -np.sqrt(0.5), np.sqrt(0.5), 1.0, np.sqrt(1.5)])
+
+        np.testing.assert_allclose(np.unique(weights), expected, rtol=0, atol=1e-15)
+
+    def test_webb_weight_variance_is_one(self) -> None:
+        """E[w] = 0 and E[w^2] = 1; the old points gave E[w^2] = 7/6 = 1.1667."""
+        points = np.unique(_webb_weights(6000, np.random.default_rng(0)))
+        assert points.mean() == pytest.approx(0.0, abs=1e-15)
+        assert np.mean(points**2) == pytest.approx(1.0, abs=1e-15)
+
+        weights = _webb_weights(600_000, np.random.default_rng(1))
+        assert weights.mean() == pytest.approx(0.0, abs=0.005)
+        assert np.mean(weights**2) == pytest.approx(1.0, abs=0.005)
+
+
+class TestStudentTInterval:
+    """The interval and SE are the Student t ones over folds (2026-12-08 audit, 16 E2)."""
+
+    def test_interval_on_audit_folds(self) -> None:
+        """Pinned values: se 0.006494, interval [0.28839, 0.32018].
+
+        Before 2.5.0 the same call gave se 0.1179 and the interval
+        [-0.241, 0.221], which excludes the estimate 0.3043.
+        """
+        result = wild_cluster_bootstrap(AUDIT_FOLDS, random_state=0)
+
+        assert result.estimate == pytest.approx(0.3042857, abs=1e-7)
+        assert result.se == pytest.approx(0.0064944, abs=1e-7)
+        assert result.ci_lower == pytest.approx(0.2883946, abs=1e-7)
+        assert result.ci_upper == pytest.approx(0.3201769, abs=1e-7)
+        assert result.ci_lower < result.estimate < result.ci_upper
+
+    def test_interval_matches_scipy_t_interval(self) -> None:
+        """ci = estimate +/- t(1 - alpha/2, G - 1) * s / sqrt(G) for several alpha."""
+        folds = np.array([0.15, 0.22, -0.05, 0.18, 0.12])
+        sem = stats.sem(folds)
+
+        for alpha in (0.01, 0.05, 0.10, 0.20):
+            result = wild_cluster_bootstrap(folds, n_bootstrap=99, alpha=alpha, random_state=3)
+            low, high = stats.t.interval(1 - alpha, len(folds) - 1, loc=folds.mean(), scale=sem)
+
+            assert result.se == pytest.approx(sem, rel=1e-12)
+            assert result.ci_lower == pytest.approx(low, rel=1e-12)
+            assert result.ci_upper == pytest.approx(high, rel=1e-12)
+
+    def test_interval_moves_with_the_estimate(self) -> None:
+        """Adding a constant to every fold shifts the interval by it and keeps the SE.
+
+        The old percentile interval stayed centred at 0 whatever the estimate.
+        """
+        base = wild_cluster_bootstrap(AUDIT_FOLDS, random_state=0)
+        shifted = wild_cluster_bootstrap(AUDIT_FOLDS + 10.0, random_state=0)
+
+        assert shifted.se == pytest.approx(base.se, rel=1e-9)
+        assert shifted.ci_lower == pytest.approx(base.ci_lower + 10.0, rel=1e-12)
+        assert shifted.ci_upper == pytest.approx(base.ci_upper + 10.0, rel=1e-12)
+        centre = (shifted.ci_lower + shifted.ci_upper) / 2
+        assert centre == pytest.approx(shifted.estimate, rel=1e-12)
+
+    def test_interval_does_not_depend_on_the_bootstrap(self) -> None:
+        """Seed, number of draws and weight type change the p-value only."""
+        reference = wild_cluster_bootstrap(AUDIT_FOLDS, n_bootstrap=999, random_state=0)
+
+        for kwargs in (
+            {"n_bootstrap": 999, "random_state": 1},
+            {"n_bootstrap": 49, "random_state": 0},
+            {"n_bootstrap": 999, "random_state": 0, "weight_type": "rademacher"},
+        ):
+            other = wild_cluster_bootstrap(AUDIT_FOLDS, **kwargs)  # type: ignore[arg-type]
+            assert other.se == reference.se
+            assert other.ci_lower == reference.ci_lower
+            assert other.ci_upper == reference.ci_upper
+
+    def test_bootstrap_distribution_is_the_null_distribution(self) -> None:
+        """The draws mean(w * d) are centred at 0, far from the estimate 0.3043."""
+        result = wild_cluster_bootstrap(AUDIT_FOLDS, n_bootstrap=4999, random_state=0)
+
+        assert abs(np.mean(result.bootstrap_distribution)) < 0.01
+        # sd of mean(w * d) is sqrt(sum(d^2)) / G = 0.1151 for variance-1 weights
+        # (the old Webb points, variance 7/6, gave about 0.124).
+        expected_sd = np.sqrt(np.sum(AUDIT_FOLDS**2)) / len(AUDIT_FOLDS)
+        assert np.std(result.bootstrap_distribution, ddof=1) == pytest.approx(expected_sd, rel=0.03)
+
+    def test_identical_folds_give_zero_width_interval(self) -> None:
+        """With no spread across folds the SE is 0 and the interval is a point."""
+        result = wild_cluster_bootstrap(np.full(6, 0.25), n_bootstrap=99, random_state=0)
+
+        assert result.se == 0.0
+        assert result.ci_lower == result.ci_upper == pytest.approx(0.25)

@@ -98,9 +98,25 @@ class SplitConformalPredictor:
 | `alpha` | `float` | `0.05` | Miscoverage rate (0.05 = 95% intervals) |
 
 **Attributes**:
-- `quantile_`: Calibrated quantile (after `calibrate()`)
+- `quantile_`: Calibrated cutoff (after `calibrate()`): the k-th smallest absolute
+  calibration residual, with k = ⌈(n+1)(1−α)⌉; `inf` when k > n
 
 **Warning**: Assumes exchangeability. For time series, consider `AdaptiveConformalPredictor`.
+
+**Cutoff rank**: with residuals 1, 2, ..., n the cutoff is 18 at n = 19, α = 0.1;
+90 at n = 99, α = 0.1; and 38 at n = 39, α = 0.05. Under exchangeability the
+coverage is at least 1 − α, and at most 1 − α + 1/(n+1) when ties have probability
+zero (Lei et al. 2018).
+
+**Unbounded intervals**: when ⌈(n+1)(1−α)⌉ exceeds n, which happens for
+n < (1−α)/α (n < 19 at α = 0.05), no finite cutoff gives the guarantee.
+`calibrate()` then warns, `quantile_` is `inf`, and `predict_interval()` returns
+(−inf, inf) for every point. Use more calibration data or a larger α.
+
+**Changed in 2.5.0**: the cutoff was one rank higher (19, 91 and 39 in the three
+cases above), and the largest residual when the rank exceeded n, which covers
+n/(n+1), for example 90.9% at n = 10 for a 95% target. `AdaptiveConformalPredictor`
+and `BellmanConformalPredictor` still start from the old cutoff.
 
 #### Methods
 
@@ -117,6 +133,8 @@ def calibrate(
 ```
 
 **Requires**: At least 10 calibration samples
+
+**Warns**: `UserWarning` when the intervals are unbounded (see above)
 
 **Returns**: self (for chaining)
 
@@ -222,7 +240,7 @@ Bootstrap-based prediction intervals.
 class BootstrapUncertainty:
     def __init__(
         self,
-        n_bootstrap: int = 100,
+        n_bootstrap: int = 10_000,
         alpha: float = 0.05,
         random_state: int = 42,
     )
@@ -232,9 +250,17 @@ class BootstrapUncertainty:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `n_bootstrap` | `int` | `100` | Bootstrap samples |
+| `n_bootstrap` | `int` | `10000` | Residuals drawn for each prediction |
 | `alpha` | `float` | `0.05` | Miscoverage rate |
 | `random_state` | `int` | `42` | Random seed |
+
+**Changed in 2.5.0**: the default `n_bootstrap` was 100. With 100 calibration
+residuals and a 95% target (i.i.d. N(0, 1) errors, 2,000 replications) the
+intervals covered 92.45% at 100 draws and cover 94.14% at 10,000, which is also
+the coverage of the residuals' own percentiles. The 0.86 points still missing come
+from the method, not from the draws. Time and memory grow as `n_bootstrap` ×
+number of predictions (the draws alone take 80 MB per 1,000 predictions at the
+default); pass `n_bootstrap=100` to reproduce old intervals.
 
 #### Methods
 

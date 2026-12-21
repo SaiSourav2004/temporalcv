@@ -9,6 +9,8 @@ Key properties tested:
 3. Adaptive intervals adjust to distribution shift
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -236,6 +238,132 @@ class TestSplitConformalPredictor:
 
 
 # =============================================================================
+# Split Conformal Rank Tests
+# =============================================================================
+
+
+def _calibrate_on_ranks(n: int, alpha: float, seed: int = 0) -> SplitConformalPredictor:
+    """Calibrate on absolute residuals 1, 2, ..., n (shuffled): the cutoff is its own rank."""
+    scores = np.random.default_rng(seed).permutation(np.arange(1.0, n + 1.0))
+    scp = SplitConformalPredictor(alpha=alpha)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        scp.calibrate(np.zeros(n), scores)
+    return scp
+
+
+class TestSplitConformalRank:
+    """The cutoff is the ceil((n+1)(1-alpha))-th smallest score (Lei et al. 2018).
+
+    Before 2.5.0 the cutoff was one rank higher whenever that rank was below n,
+    and the largest score when the rank exceeded n (2026-12-08 audit, 04 STAT-14;
+    issue #76).
+    """
+
+    @pytest.mark.parametrize(
+        ("n", "alpha", "rank", "old_rank"),
+        [
+            (19, 0.10, 18, 19),
+            (99, 0.10, 90, 91),
+            (39, 0.05, 38, 39),
+            (50, 0.05, 49, 50),
+            (100, 0.05, 96, 97),
+            (100, 0.10, 91, 92),
+            (200, 0.10, 181, 182),
+            (20, 0.10, 19, 20),
+            (19, 0.05, 19, 19),
+            (10, 0.10, 10, 10),
+        ],
+    )
+    def test_cutoff_is_the_kth_smallest_score(
+        self, n: int, alpha: float, rank: int, old_rank: int
+    ) -> None:
+        """With scores 1..n the cutoff equals the rank ceil((n+1)(1-alpha))."""
+        assert rank == int(np.ceil(round((n + 1) * (1 - alpha), 9)))
+        assert old_rank == min(rank + 1, n)
+
+        scp = _calibrate_on_ranks(n, alpha)
+
+        assert scp.quantile_ == float(rank)
+
+    def test_rank_survives_floating_point_error(self) -> None:
+        """(n + 1) * (1 - 0.7) is 6.000000000000001 at n = 19; the rank is 6, not 7."""
+        assert (19 + 1) * (1 - 0.7) > 6.0
+
+        scp = _calibrate_on_ranks(19, 0.7)
+
+        assert scp.quantile_ == 6.0
+
+    def test_unbounded_interval_when_rank_exceeds_n(self) -> None:
+        """n = 10, alpha = 0.05: rank 11 > 10, so the interval is infinite, with a warning.
+
+        Before 2.5.0 the cutoff was the largest score, 10, which covers
+        10/11 = 90.9% and not 95%.
+        """
+        scores = np.arange(1.0, 11.0)
+        scp = SplitConformalPredictor(alpha=0.05)
+
+        with pytest.warns(UserWarning, match=r"rank .* = 11 exceeds n.*unbounded.*at least 19"):
+            scp.calibrate(np.zeros(10), scores)
+
+        assert scp.quantile_ == float("inf")
+
+        intervals = scp.predict_interval(np.array([-2.0, 0.0, 5.0]))
+        assert np.all(intervals.lower == -np.inf)
+        assert np.all(intervals.upper == np.inf)
+        assert intervals.mean_width == float("inf")
+        assert intervals.coverage(np.array([-1e12, 0.0, 1e12])) == 1.0
+
+    @pytest.mark.parametrize(("alpha", "n_min"), [(0.05, 19), (0.10, 9), (0.01, 99)])
+    def test_smallest_calibration_size_with_a_finite_interval(
+        self, alpha: float, n_min: int
+    ) -> None:
+        """The interval is finite from n = ceil((1-alpha)/alpha) on, unbounded below it."""
+        n_finite = max(n_min, 10)  # calibrate() needs at least 10 samples
+        assert np.isfinite(_calibrate_on_ranks(n_finite, alpha).quantile_)
+        if n_min > 10:
+            assert _calibrate_on_ranks(n_min - 1, alpha).quantile_ == float("inf")
+
+    def test_no_unbounded_warning_when_rank_fits(self) -> None:
+        """n = 19 at alpha = 0.05 has rank 19 = n: finite, and no 'unbounded' warning."""
+        scp = SplitConformalPredictor(alpha=0.05)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            scp.calibrate(np.zeros(19), np.arange(1.0, 20.0))
+
+        assert scp.quantile_ == 19.0
+        assert not [w for w in caught if "unbounded" in str(w.message)]
+
+    def test_interval_quality_of_unbounded_intervals(self) -> None:
+        """Unbounded intervals score inf (not NaN) and cover everything."""
+        scp = _calibrate_on_ranks(10, 0.05)
+        actuals = np.linspace(-3.0, 3.0, 25)
+
+        quality = evaluate_interval_quality(scp.predict_interval(np.zeros(25)), actuals)
+
+        assert quality["coverage"] == 1.0
+        assert quality["mean_width"] == float("inf")
+        assert quality["interval_score"] == float("inf")
+
+    def test_walk_forward_conformal_reports_unbounded_calibration(self) -> None:
+        """A 12-point calibration set at alpha = 0.05 gives unbounded holdout intervals."""
+        rng = np.random.default_rng(7)
+        predictions = rng.standard_normal(40)
+        actuals = predictions + rng.standard_normal(40) * 0.5
+
+        with pytest.warns(UserWarning, match="unbounded"):
+            intervals, quality = walk_forward_conformal(
+                predictions, actuals, calibration_fraction=0.3, alpha=0.05
+            )
+
+        assert quality["calibration_size"] == 12
+        assert quality["quantile"] == float("inf")
+        assert quality["coverage"] == 1.0
+        assert np.all(np.isinf(intervals.width))
+
+
+# =============================================================================
 # Adaptive Conformal Predictor Tests
 # =============================================================================
 
@@ -366,6 +494,44 @@ class TestBootstrapUncertainty:
 
         assert boot.residuals_ is not None
         assert len(boot.residuals_) == len(y)
+
+    def test_default_number_of_draws(self) -> None:
+        """The default is 10,000 draws (100 before 2.5.0; 2026-12-08 audit, 16 G6)."""
+        assert BootstrapUncertainty().n_bootstrap == 10_000
+
+    def test_explicit_100_draws_reproduce_the_old_default(self, linear_data) -> None:
+        """n_bootstrap=100 gives exactly the intervals of the old default."""
+        true_values, y, _ = linear_data
+        residuals = y[:100] - true_values[:100]
+        predictions = true_values[100:]
+
+        boot = BootstrapUncertainty(n_bootstrap=100, alpha=0.05, random_state=42)
+        intervals = boot.fit(true_values[:100], y[:100]).predict_interval(predictions)
+
+        rng = np.random.RandomState(42)
+        draws = np.zeros((100, len(predictions)))
+        for i in range(100):
+            draws[i] = predictions + rng.choice(residuals, size=len(predictions), replace=True)
+        np.testing.assert_array_equal(intervals.lower, np.percentile(draws, 2.5, axis=0))
+        np.testing.assert_array_equal(intervals.upper, np.percentile(draws, 97.5, axis=0))
+
+    def test_default_draws_give_steadier_intervals_than_100(self) -> None:
+        """At identical predictions the intervals agree; at 100 draws their width varies by 12%.
+
+        All points share one residual distribution, so their intervals should be equal.
+        """
+        rng = np.random.default_rng(20261208)
+        residuals = rng.standard_normal(100)
+        same_prediction = np.zeros(100)
+
+        def width_cv(boot: BootstrapUncertainty) -> float:
+            width = boot.fit(np.zeros(100), residuals).predict_interval(same_prediction).width
+            return float(np.std(width, ddof=1) / np.mean(width))
+
+        cv_default = width_cv(BootstrapUncertainty(alpha=0.05, random_state=0))
+        cv_100 = width_cv(BootstrapUncertainty(n_bootstrap=100, alpha=0.05, random_state=0))
+
+        assert cv_default < 0.02 < 0.05 < cv_100
 
     def test_fit_validates_lengths(self) -> None:
         """fit should validate array lengths."""

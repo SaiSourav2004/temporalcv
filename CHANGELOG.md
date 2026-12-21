@@ -7,7 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No unreleased changes.
+### Changed
+
+- **`wild_cluster_bootstrap` reports the Student t interval over folds, and its Webb weights have
+  variance 1** (#83). The interval was the 2.5% and 97.5% percentiles of the bootstrap draws
+  `mean(w·d)`, which are centred at 0 and not at the estimate, and `se` was the spread of those draws.
+  Now `se = s/√G` and the interval is `estimate ± t(1−α/2, G−1)·se`; neither depends on the draws.
+  For the folds `[0.3, 0.32, 0.29, 0.31, 0.33, 0.3, 0.28]` (mean 0.3043) with `random_state=0`, `se`
+  goes from 0.1179 to 0.0065, the interval from [−0.241, 0.221] to [0.288, 0.320], and the p-value
+  from 0.004 to 0.002. The Webb points were ±1.5, ±1, ±0.5 (variance 7/6); they are ±√(3/2), ±1,
+  ±√(1/2) (variance 1; Webb 2014, eq. 4). The p-value's statistic is the same, with the corrected
+  weights. On the audit's design with equal, independent, normal clusters (10,000 samples per cell),
+  at 5 / 8 / 12 clusters the size of the p-value at the 5% level goes from 0.009 / 0.025 / 0.031 to
+  0.044 / 0.047 / 0.052, and the coverage of the 95% interval for a mean one fold standard deviation
+  from zero goes from 0.730 / 0.507 / 0.147 to 0.948 / 0.952 / 0.948. The docstring no longer says to
+  halve the p-value for a one-sided test, and it now says that few, unequal, skewed clusters
+  over-reject whatever the method: 0.088–0.091 for this p-value at 8 to 20 such clusters, at a
+  nominal 0.05.
+- **`SplitConformalPredictor` takes the ⌈(n+1)(1−α)⌉-th smallest calibration residual, and returns an
+  unbounded interval when that rank exceeds n** (#76). The cutoff was one rank higher, and the largest
+  residual when the rank exceeded n. With residuals 1, 2, ..., n, `quantile_` goes from 19 to 18 at
+  n = 19, α = 0.1; from 91 to 90 at n = 99, α = 0.1; and from 39 to 38 at n = 39, α = 0.05. At
+  n = 10, α = 0.05 the rank is 11: `quantile_` goes from 10 to `inf`, `predict_interval` returns
+  (−inf, inf), and `calibrate` warns that a finite interval at this α needs at least 19 calibration
+  samples. Coverage of a new point, by simulation with exchangeable residuals (20,000 samples): from
+  0.952 to 0.906 at n = 20, α = 0.1 (theory 20/21 and 19/21), and from 0.908, below the 0.95 target,
+  to 1 at n = 10, α = 0.05. `walk_forward_conformal` calibrates with this class and changes with it.
+  `evaluate_interval_quality` gives an unbounded interval an infinite `interval_score`.
+  `AdaptiveConformalPredictor` and `BellmanConformalPredictor` still start from the old cutoff.
+- **`BootstrapUncertainty` draws 10,000 residuals for each prediction by default, not 100.** Each
+  bound is a percentile of the draws, and 100 draws made the interval noisy and too narrow. With 100
+  calibration residuals and 100 test points, i.i.d. N(0, 1), and a 95% target (2,000 replications),
+  coverage goes from 92.45% to 94.14%, which is also what the residuals' own percentiles cover: the
+  1.69 points that 100 draws cost are recovered, and the 0.86 points still missing come from the
+  method. A call with the default takes about 100 times the time and memory it took (the draws alone
+  take 80 MB per 1,000 predictions). `n_bootstrap=100` gives the old intervals exactly.
+
+### Fixed
+
+- **Fitting a second `TimeSeriesBagger` with the same `FeatureBagging` object no longer changes the
+  first.** `predict` read the feature subsets from the strategy object, and each fit replaced them. With
+  one `FeatureBagging(0.5)` shared by two baggers (`random_state` 1 and 2, three estimators, four
+  features), the first bagger's predictions moved by up to 15.19 after the second fit; they now do
+  not move. A bagger keeps its own copy of the strategy from its fit, as the new attribute
+  `strategy_`, and predicts with the copy. A strategy that cannot be deep-copied makes `fit` raise
+  `TypeError`.
+- **`TimeSeriesBagger` uses the per-estimator seeds it draws.** It spawned one child seed for each
+  estimator and passed none of them on, so with a stochastic base model whose own `random_state` was
+  `None`, two fits with the same bagger `random_state` gave different predictions: by up to 0.042 in
+  one pair of fits of a random forest on 200 observations. Each cloned base model now has every `random_state`
+  parameter that is `None` set from its child seed (scikit-learn parameter protocol, nested
+  parameters included), and the two fits agree exactly. A `random_state` set on the base model is
+  kept, and results with a deterministic base model are unchanged.
 
 ---
 

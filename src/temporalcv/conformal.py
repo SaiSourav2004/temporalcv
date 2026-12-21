@@ -15,7 +15,8 @@ Knowledge Tiers
 [T1] Finite-sample coverage guarantee: P(Y ∈ Ĉ) ≥ 1 - α (Vovk et al. 2005)
 [T1] Adaptive conformal inference for distribution shift (Gibbs & Candès 2021)
 [T1] Bellman conformal inference for optimal adaptation (Yang, Candès & Lei 2024, arXiv v2)
-[T1] Quantile formula: q = ceil((n+1)(1-α))/n (standard conformal result)
+[T1] Split conformal cutoff: the k-th smallest calibration score, with
+     k = ceil((n+1)(1-α)); when k > n the interval is unbounded (Lei et al. 2018)
 [T2] Bootstrap uncertainty as complementary approach (empirical)
 [T3] Default gamma=0.1 for adaptive conformal (recommended in paper, may need tuning)
 [T3] Calibration fraction=0.3 as default split (implementation choice)
@@ -58,6 +59,7 @@ References
 from __future__ import annotations
 
 import logging
+import math
 import warnings
 from dataclasses import dataclass
 from typing import Any, ClassVar, cast
@@ -68,6 +70,86 @@ from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 
 logger = logging.getLogger(__name__)
+
+# Guards ceil() against floating-point error in (n + 1) * (1 - alpha): for example
+# 10 * (1 - 0.7) evaluates to 3.0000000000000004, whose ceiling is 4 and not 3.
+_RANK_TOLERANCE = 1e-9
+
+
+def _split_conformal_rank(n: int, alpha: float) -> int:
+    """
+    Rank of the split conformal cutoff among ``n`` calibration scores.
+
+    The rank is ``k = ceil((n + 1) * (1 - alpha))``: with exchangeable scores, a
+    new score is at most the k-th smallest calibration score with probability at
+    least ``1 - alpha`` (Lei et al. 2018, Algorithm 2 and Theorem 2.2). ``k`` can
+    exceed ``n``; no finite cutoff then gives the guarantee.
+
+    Parameters
+    ----------
+    n : int
+        Number of calibration scores
+    alpha : float
+        Miscoverage rate in (0, 1)
+
+    Returns
+    -------
+    int
+        The rank k, at least 1; ``k == n + 1`` means the cutoff is unbounded
+
+    Examples
+    --------
+    >>> _split_conformal_rank(19, 0.1), _split_conformal_rank(99, 0.1)
+    (18, 90)
+    >>> _split_conformal_rank(10, 0.05)  # exceeds n = 10
+    11
+    """
+    return max(1, math.ceil((n + 1) * (1 - alpha) - _RANK_TOLERANCE))
+
+
+def _min_calibration_size(alpha: float) -> int:
+    """
+    Smallest calibration size whose split conformal cutoff is finite.
+
+    ``ceil((n + 1) * (1 - alpha)) <= n`` holds exactly when ``n >= (1 - alpha) / alpha``.
+
+    Examples
+    --------
+    >>> _min_calibration_size(0.05), _min_calibration_size(0.1)
+    (19, 9)
+    """
+    return max(1, math.ceil((1 - alpha) / alpha - _RANK_TOLERANCE))
+
+
+def _split_conformal_quantile(scores: np.ndarray, alpha: float) -> float:
+    """
+    Split conformal cutoff: the k-th smallest score, ``k = ceil((n + 1)(1 - alpha))``.
+
+    Parameters
+    ----------
+    scores : np.ndarray
+        Nonconformity scores of the calibration set, shape (n,)
+    alpha : float
+        Miscoverage rate in (0, 1)
+
+    Returns
+    -------
+    float
+        The k-th smallest score, or ``inf`` when k exceeds n (the caller warns)
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _split_conformal_quantile(np.arange(1.0, 100.0), 0.1)  # scores 1..99
+    90.0
+    >>> _split_conformal_quantile(np.arange(1.0, 11.0), 0.05)  # rank 11 > n = 10
+    inf
+    """
+    n = len(scores)
+    k = _split_conformal_rank(n, alpha)
+    if k > n:
+        return float("inf")
+    return float(np.partition(scores, k - 1)[k - 1])
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -171,7 +253,8 @@ class SplitConformalPredictor:
     alpha : float
         Miscoverage rate
     quantile_ : float or None
-        Calibrated quantile of residuals (set after calibrate())
+        Calibrated cutoff (set after calibrate()): the k-th smallest absolute
+        calibration residual, k = ceil((n+1)(1-alpha)); ``inf`` when k > n
 
     Examples
     --------
@@ -246,10 +329,29 @@ class SplitConformalPredictor:
         ValueError
             If fewer than 10 calibration samples
 
+        Warns
+        -----
+        UserWarning
+            Always, that exchangeability is assumed; for fewer than 50
+            calibration samples, that the cutoff is unstable; and when the
+            rank ceil((n+1)(1-alpha)) exceeds n, that the intervals are
+            unbounded.
+
         Notes
         -----
-        Uses the quantile formula: ceil((n+1)(1-alpha))/n
-        which provides finite-sample coverage guarantee.
+        The cutoff ``quantile_`` is the k-th smallest absolute calibration
+        residual, with k = ceil((n+1)(1-alpha)). Under exchangeability this
+        gives coverage of at least 1 - alpha, and at most 1 - alpha + 1/(n+1)
+        when ties among the residuals have probability zero (Lei et al. 2018,
+        Algorithm 2 and Theorem 2.2, with n the calibration size). With
+        residuals 1, 2, ..., n the cutoff is 18 at n=19, alpha=0.1; 90 at
+        n=99, alpha=0.1; and 38 at n=39, alpha=0.05.
+
+        When k exceeds n, which happens for n < (1-alpha)/alpha (n < 19 at
+        alpha=0.05, n < 9 at alpha=0.1), no finite cutoff gives the guarantee:
+        ``quantile_`` is ``inf``, ``predict_interval`` returns (-inf, inf) for
+        every point, and a UserWarning says so. Use more calibration data or a
+        larger alpha for a finite interval.
 
         Warning
         -------
@@ -314,14 +416,19 @@ class SplitConformalPredictor:
         # Nonconformity scores: absolute residuals
         scores = np.abs(actuals - predictions)
 
-        # Quantile for coverage guarantee
-        # Use ceiling((n+1)(1-alpha))/n quantile for finite-sample validity
-        # method="higher" ensures conservative coverage (ceiling interpolation)
-        n = len(scores)
-        q = np.ceil((n + 1) * (1 - self.alpha)) / n
-        q = min(q, 1.0)  # Cap at 1.0
-
-        self.quantile_ = float(np.quantile(scores, q, method="higher"))
+        # Cutoff for the coverage guarantee: the k-th smallest score,
+        # k = ceil((n+1)(1-alpha)). When k > n the cutoff is infinite.
+        self.quantile_ = _split_conformal_quantile(scores, self.alpha)
+        if np.isinf(self.quantile_):
+            warnings.warn(
+                f"Calibration set size n={n_cal} is too small for alpha={self.alpha}: "
+                f"the conformal rank ceil((n+1)(1-alpha)) = "
+                f"{_split_conformal_rank(n_cal, self.alpha)} exceeds n, so the prediction "
+                f"intervals are unbounded (-inf, inf). A finite interval at this alpha "
+                f"needs at least {_min_calibration_size(self.alpha)} calibration samples.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         return self
 
@@ -1068,12 +1175,29 @@ class BootstrapUncertainty:
 
     Parameters
     ----------
-    n_bootstrap : int, default=100
-        Number of bootstrap samples
+    n_bootstrap : int, default=10000
+        Number of residuals drawn for each prediction. Each bound is a
+        percentile of these draws, so few draws give a noisy and too narrow
+        interval: see Notes. Time and memory grow as n_bootstrap ×
+        n_predictions (the draws alone take 80 MB per 1,000 predictions at
+        the default).
     alpha : float, default=0.05
         Miscoverage rate
     random_state : int, default=42
         Random seed for reproducibility
+
+    Notes
+    -----
+    The default was 100 before 2.5.0. With 100 calibration residuals and 100
+    test points, i.i.d. N(0, 1), and a 95% target, the intervals covered
+    92.45% at 100 draws, 93.96% at 1,000 and 94.14% at 10,000 (2,000
+    replications, Monte Carlo standard error 0.07 points). 94.14% is also
+    what the percentiles of the residuals themselves cover, so more draws
+    cannot add coverage: the remaining 0.86 points below 95% come from the
+    method, which takes plain percentiles of the residuals with no
+    finite-sample correction. ``SplitConformalPredictor`` has that
+    correction. Pass ``n_bootstrap=100`` to reproduce intervals computed
+    with the old default.
 
     Examples
     --------
@@ -1098,7 +1222,7 @@ class BootstrapUncertainty:
 
     def __init__(
         self,
-        n_bootstrap: int = 100,
+        n_bootstrap: int = 10_000,
         alpha: float = 0.05,
         random_state: int = 42,
     ):
@@ -1108,7 +1232,7 @@ class BootstrapUncertainty:
         Parameters
         ----------
         n_bootstrap : int
-            Number of bootstrap samples
+            Number of residuals drawn for each prediction (default: 10,000)
         alpha : float
             Miscoverage rate
         random_state : int
@@ -1292,15 +1416,11 @@ def evaluate_interval_quality(
     # Lower is better
     alpha = 1 - intervals.confidence
     width = intervals.upper - intervals.lower
-    below = (actuals < intervals.lower).astype(float)
-    above = (actuals > intervals.upper).astype(float)
-    interval_score = float(
-        np.mean(
-            width
-            + (2 / alpha) * (intervals.lower - actuals) * below
-            + (2 / alpha) * (actuals - intervals.upper) * above
-        )
-    )
+    # np.where, not a 0/1 mask: an unbounded interval has lower = -inf and
+    # upper = inf, and (-inf) * 0 is NaN. Its score is inf (infinite width).
+    below_by = np.where(actuals < intervals.lower, intervals.lower - actuals, 0.0)
+    above_by = np.where(actuals > intervals.upper, actuals - intervals.upper, 0.0)
+    interval_score = float(np.mean(width + (2 / alpha) * below_by + (2 / alpha) * above_by))
 
     return {
         "coverage": coverage,

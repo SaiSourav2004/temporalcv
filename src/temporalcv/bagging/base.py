@@ -143,6 +143,40 @@ def _clone_model(model: SupportsFitPredict) -> SupportsFitPredict:
     return cloned_model
 
 
+def _seed_estimator(estimator: SupportsFitPredict, seed: np.random.SeedSequence) -> None:
+    """
+    Seed an estimator's unset ``random_state`` parameters from ``seed``.
+
+    Follows the scikit-learn parameter protocol: every parameter that
+    ``get_params()`` names ``random_state`` or ``<step>__random_state`` and whose
+    value is None is set to an integer drawn from ``seed``. A value the user set
+    is kept. An estimator without ``get_params``/``set_params``, or without such
+    a parameter, is left as it is. The integers are below 2**31, the range
+    scikit-learn's own ensembles use, because some libraries read a seed as a
+    32-bit signed integer.
+
+    Parameters
+    ----------
+    estimator : SupportsFitPredict
+        A freshly cloned, unfitted estimator (modified in place)
+    seed : np.random.SeedSequence
+        The child seed that belongs to this estimator
+    """
+    get_params = getattr(estimator, "get_params", None)
+    set_params = getattr(estimator, "set_params", None)
+    if not callable(get_params) or not callable(set_params):
+        return
+    unset = sorted(
+        name
+        for name, value in get_params().items()
+        if value is None and (name == "random_state" or name.endswith("__random_state"))
+    )
+    if not unset:
+        return
+    seeds = seed.generate_state(len(unset))  # uint32; the shift keeps 31 bits
+    set_params(**{name: int(value) >> 1 for name, value in zip(unset, seeds)})
+
+
 class TimeSeriesBagger:
     """
     Generic bagging wrapper for any model with fit/predict interface.
@@ -161,12 +195,24 @@ class TimeSeriesBagger:
     aggregation : {"mean", "median"}, default="mean"
         How to combine predictions
     random_state : int or None, default=None
-        For reproducibility. None for non-deterministic behavior.
+        For reproducibility. None for non-deterministic behavior. One child
+        seed drives the bootstrap samples; each estimator gets its own child
+        seed, which sets every ``random_state`` parameter of the cloned base
+        model that is None (scikit-learn parameter protocol, nested
+        parameters included). A ``random_state`` you set on the base model
+        is kept, so all estimators then share it. A base model that draws
+        random numbers without exposing a ``random_state`` parameter is not
+        made reproducible.
 
     Attributes
     ----------
     estimators_ : list[SupportsFitPredict]
         Fitted estimators (after fit)
+    strategy_ : SupportsBootstrap
+        This bagger's own copy of ``strategy``, taken after it generated the
+        bootstrap samples (after fit). ``predict`` reads the copy, so fitting
+        another bagger with the same ``strategy`` object does not change this
+        bagger's predictions.
     is_fitted : bool
         Whether the bagger has been fitted
 
@@ -223,6 +269,7 @@ class TimeSeriesBagger:
         self.aggregation = aggregation
         self.random_state = random_state
         self.estimators_: list[SupportsFitPredict] = []
+        self.strategy_: SupportsBootstrap | None = None
         self._fitted = False
 
     @property
@@ -250,6 +297,8 @@ class TimeSeriesBagger:
         ------
         ValueError
             If X and y have mismatched lengths or are empty
+        TypeError
+            If the strategy cannot be deep-copied
         """
         X = np.asarray(X)
         y = np.asarray(y)
@@ -267,20 +316,36 @@ class TimeSeriesBagger:
         rng = np.random.default_rng(child_seeds[0])
         samples = self.strategy.generate_samples(X, y, self.n_estimators, rng)
 
-        # Fit estimators
-        self.estimators_ = []
-        for _i, (X_boot, y_boot) in enumerate(samples):
-            estimator = _clone_model(self.base_model)
-            estimator.fit(X_boot, y_boot)
-            self.estimators_.append(estimator)
+        # Keep this bagger's own copy of the strategy's fitted state (for example
+        # FeatureBagging's feature subsets). predict() reads the copy, so a later
+        # fit of another bagger that shares the strategy object cannot change it.
+        try:
+            fitted_strategy = copy.deepcopy(self.strategy)
+        except Exception as exc:
+            raise TypeError(
+                f"TimeSeriesBagger keeps its own copy of the strategy's fitted state, "
+                f"but {type(self.strategy).__name__} cannot be deep-copied: {exc}"
+            ) from exc
 
+        # Fit estimators: estimator i is seeded from child seed i + 1
+        estimators: list[SupportsFitPredict] = []
+        for i, (X_boot, y_boot) in enumerate(samples):
+            estimator = _clone_model(self.base_model)
+            _seed_estimator(estimator, child_seeds[i + 1])
+            estimator.fit(X_boot, y_boot)
+            estimators.append(estimator)
+
+        # Assigned together, so a fit that raises leaves an earlier fit intact
+        self.estimators_ = estimators
+        self.strategy_ = fitted_strategy
         self._fitted = True
         return self
 
-    def _check_fitted(self) -> None:
-        """Raise RuntimeError if not fitted."""
-        if not self._fitted:
+    def _fitted_strategy(self) -> SupportsBootstrap:
+        """Return this bagger's copy of the strategy; raise RuntimeError if not fitted."""
+        if not self._fitted or self.strategy_ is None:
             raise RuntimeError("TimeSeriesBagger must be fitted before predict. Call fit() first.")
+        return self.strategy_
 
     def predict(self, X: ArrayLike) -> np.ndarray:
         """
@@ -296,14 +361,14 @@ class TimeSeriesBagger:
         np.ndarray
             Aggregated predictions
         """
-        self._check_fitted()
+        strategy = self._fitted_strategy()
         X = np.asarray(X)
 
-        # Use strategy's transform_for_predict for each estimator
+        # Use the fitted strategy's transform_for_predict for each estimator
         # (critical for feature bagging!)
         predictions = np.array(
             [
-                est.predict(self.strategy.transform_for_predict(X, i))
+                est.predict(strategy.transform_for_predict(X, i))
                 for i, est in enumerate(self.estimators_)
             ]
         )
@@ -328,11 +393,11 @@ class TimeSeriesBagger:
         np.ndarray
             Shape (n_estimators, n_samples) array of predictions
         """
-        self._check_fitted()
+        strategy = self._fitted_strategy()
         X = np.asarray(X)
         all_preds: np.ndarray = np.array(
             [
-                est.predict(self.strategy.transform_for_predict(X, i))
+                est.predict(strategy.transform_for_predict(X, i))
                 for i, est in enumerate(self.estimators_)
             ]
         )
