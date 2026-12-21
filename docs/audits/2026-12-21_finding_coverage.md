@@ -30,11 +30,11 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 
 | State | Findings |
 |---|---|
-| fixed in a release | 23 |
-| scheduled | 22 |
+| fixed in a release | 30 |
+| scheduled | 24 |
 | decided not to act | 0 |
-| no coverage | 12 |
-| **all** | **57** |
+| no coverage | 19 |
+| **all** | **73** |
 
 ## 03 · Code quality, API design and safe defaults (`03_code_quality_and_api.md`)
 
@@ -107,3 +107,29 @@ The 2026-12-08 directory is a frozen record and is not changed by this page.
 | CVG-16 | #57: a separate contract for buffered cross-fitting | fix-recommended | scheduled | 14 §2 2.4.0 row; #57 (2.6.0) |
 | CVG-26 | `gate_temporal_boundary` PASSes a negative or zero `horizon` and a negative `extra_gap` | fix-recommended | **no coverage** | Still so on `main`: `horizon=-3` gives PASS ("Gap 0 >= required -3"); `horizon=5, extra_gap=-5` gives PASS for adjacent folds. The documented rule was corrected in 2.4.0 (DOC-11) |
 | CVG-27 | The signal gate with `n_shuffles=19` can never HALT, and its warning says it can | fix-recommended | fixed in 2.4.0 | CHANGELOG 2.4.0: the gate warns when it can never HALT and names the smallest `n_shuffles` that can (20 at α = 0.05) |
+
+## 06 · Tests (`06_tests.md`)
+
+| Finding | What it says | Severity | State | Where |
+|---|---|---|---|---|
+| TEST-01 | The R "reference" CSV is not the output of its script; R's real output fails the test | blocker | scheduled | 14 §2 2.4.0 "The R reference is regenerated"; #87 (2.6.0) |
+| TEST-02 | The conformal cutoff is one order statistic too high, and no test can see it | fix-recommended; blocker by 16 §8 | fixed in 2.5.0 | #108: `TestSplitConformalRank` in `tests/test_conformal.py` calibrates on residuals 1 to n, where the cutoff is its own rank |
+| TEST-03 | The gap of `NestedWalkForwardCV` is never asserted; a mutant that ignores it passes every test | fix-recommended | **no coverage** | Still so on `main`: `test_gap_enforcement_both_levels` asserts only `nested_cv.best_params_ is not None` (`tests/test_cv.py:1048`). The mutant was not re-run |
+| TEST-04 | The "known-answer" tests test their own helpers; the self-normalized and PT tests copy the library's internals | fix-recommended | fixed in 2.5.0 | #107, for the two cases named: `tests/known_answer/test_sn_critical_values.py` ties the constants to Lobato's Table 1, and `TestPTTestVarianceRegression` tests the paper's variance. The other helper-only tests were not checked one by one |
+| TEST-05 | The golden fixture claims R provenance and holds hand-set ranges; a wrong sign hides | fix-recommended | **no coverage** | Still so on `main`: `tests/fixtures/golden_reference.json:3` says "Values computed in R". The finding asks to fold it into the R run of TEST-01; #87 names TEST-01 only |
+| TEST-06 | The Monte Carlo tier: too few runs, bands too wide, i.i.d. designs | fix-recommended | **no coverage** | Still so on `main` for the DM tests: 500 runs, and bands of 0.90–0.98 and 0.02–0.10 (`tests/monte_carlo/test_dm_coverage.py:34,52,78`). The reference tests of 2.5.0 use their own designs and do not replace this tier |
+| TEST-07 | 156 tests assert only that something exists; the lag test passed a broken AIC twice | fix-recommended | **no coverage** | Still so on `main` for the case named: `test_ar2_detection` asserts `optimal_lag >= 1` (`tests/test_lag_selection.py:158`). The count of 156 was not re-measured, and no mutation pass exists |
+| TEST-10 | The declared dependency floors fail | fix-recommended | fixed in 2.4.1 | CHANGELOG 2.4.1: `numpy>=1.22`, `statsmodels>=0.14`, `hypothesis>=6.16`, and a CI job at the floors |
+
+## 07 · CI, packaging and release (`07_ci_packaging_release.md`)
+
+| Finding | What it says | Severity | State | Where |
+|---|---|---|---|---|
+| CI-01 | PyPI 2.3.0 with statsmodels 0.15 returns lag 1 silently; the fix was unreleased | blocker | fixed in 2.4.0 | Release 2.4.0 of 2026-12-17 shipped `main` with #54, #60 and #61 (CHANGELOG 2.4.0) |
+| CI-02 | No canary for dependency drift: the nightly workflow was disabled, runs only two markers, and cannot see ERRORs | fix-recommended | **no coverage** | The workflow was re-enabled on 2026-12-21 (program plan, stage 0). The rest is still so on `main`: it runs `-m monte_carlo` and `-m slow` only, pipes through `tee` without `pipefail`, and its check greps for `FAILED` alone (`nightly-tests.yml:33,37,51`) |
+| CI-03 | Steps that cannot fail report green: Codecov, linkcheck, the notebook output check | fix-recommended | **no coverage** | Still so on `main`: `fail_ci_if_error: false` (`ci.yml:45`) and `linkcheck … \|\| true` (`:210`). The Codecov input became `files:` in 2.4.1; the notebook check was not re-read |
+| CI-04 | Matrix gaps: no Python 3.13 to 3.15, no macOS, no job at the lowest dependencies | fix-recommended | fixed in 2.4.1 | In part: the job at the floors (14 §2 2.3.1, the floors row). The matrix is still 3.10 to 3.12 on Linux and Windows (`ci.yml:15-16`), and no row holds the rest |
+| CI-05 | The support window: Python 3.10 is past its end of life; no stated policy | fix-recommended | scheduled | 14 §2 3.0.0 "Drop Python 3.10" (16 D4). The floors were corrected in 2.4.1. A written policy has no row |
+| CI-07 | Dependabot #1 to #5 are superseded and block new action updates; #6 conflicts | fix-recommended | fixed in 2.4.1 | #1 to #5 were closed on 2026-12-08 (14 §3); the mypy bound of #6 was widened in 2.4.1 (CHANGELOG) |
+| CI-08 | Packaging: the sdist fails its own tests; stray READMEs; URLs and extras drift | fix-recommended | fixed in 2.4.1 | In part: the sdist's contents and the documentation URL (CHANGELOG 2.4.1). `pyproject.toml` still has no `garch` extra and no `Changelog` URL, and no row holds them |
+| CI-09 | Release history: CHANGELOG versions that were never released, in the wrong order; stale notes | fix-recommended | **no coverage** | Still so on `main`: `CHANGELOG.md` lists `[1.1.0]` and `[1.2.0]` below `[1.0.1]`, and has no `[1.0.0]` |
