@@ -25,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over-reject whatever the method: 0.088–0.091 for this p-value at 8 to 20 such clusters, at a
   nominal 0.05.
 - **`SplitConformalPredictor` takes the ⌈(n+1)(1−α)⌉-th smallest calibration residual, and returns an
-  unbounded interval when that rank exceeds n** (#76). The cutoff was one rank higher, and the largest
-  residual when the rank exceeded n. With residuals 1, 2, ..., n, `quantile_` goes from 19 to 18 at
+  unbounded interval when that rank exceeds n** (#76). The cutoff was one rank higher when the rank was
+  below n, and the largest residual when the rank exceeded n. With residuals 1, 2, ..., n, `quantile_` goes from 19 to 18 at
   n = 19, α = 0.1; from 91 to 90 at n = 99, α = 0.1; and from 39 to 38 at n = 39, α = 0.05. At
   n = 10, α = 0.05 the rank is 11: `quantile_` goes from 10 to `inf`, `predict_interval` returns
   (−inf, inf), and `calibrate` warns that a finite interval at this α needs at least 19 calibration
@@ -35,13 +35,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to 1 at n = 10, α = 0.05. `walk_forward_conformal` calibrates with this class and changes with it.
   `evaluate_interval_quality` gives an unbounded interval an infinite `interval_score`.
   `AdaptiveConformalPredictor` and `BellmanConformalPredictor` still start from the old cutoff.
-- **`BootstrapUncertainty` draws 10,000 residuals for each prediction by default, not 100.** Each
-  bound is a percentile of the draws, and 100 draws made the interval noisy and too narrow. With 100
-  calibration residuals and 100 test points, i.i.d. N(0, 1), and a 95% target (2,000 replications),
-  coverage goes from 92.45% to 94.14%, which is also what the residuals' own percentiles cover: the
-  1.69 points that 100 draws cost are recovered, and the 0.86 points still missing come from the
-  method. A call with the default takes about 100 times the time and memory it took (the draws alone
-  take 80 MB per 1,000 predictions). `n_bootstrap=100` gives the old intervals exactly.
+- **`BootstrapUncertainty` draws 10,000 residuals for each prediction by default, not 100, and holds
+  at most 20,000,000 draws at once.** Each bound is a percentile of the draws, and 100 draws made the
+  interval noisy and too narrow. With 100 calibration residuals and 100 test points, i.i.d. N(0, 1),
+  and a 95% target (2,000 replications), coverage goes from 92.45% to 94.14%, which is also what the
+  residuals' own percentiles cover: the 1.69 points that 100 draws cost are recovered, and the 0.86
+  points still missing come from the method. Time grows with the draws: at the default a call takes
+  0.4 seconds for 1,000 predictions and 33 seconds for 100,000, against 0.01 and 0.4 seconds with 100
+  draws. Memory does not: `predict_interval` holds at most 20,000,000 draws (160 MB), and measured
+  80 MB for 1,000 predictions and 162 MB for 100,000 at the default. A call with
+  `n_bootstrap × n_predictions` up to 20,000,000 is computed in one array, as before, and for the
+  same `n_bootstrap` and `random_state` gives the intervals of 2.4.1 exactly: with `n_bootstrap=100`,
+  the old default, that holds up to 200,000 predictions. A larger call (more than 2,000 predictions
+  at the default) takes the predictions in consecutive blocks of `20,000,000 // n_bootstrap`, drawn
+  in order from one generator. Its intervals are fixed by `random_state`, but they are not the
+  intervals one array would give, because the random values reach the predictions in another order;
+  on the design above the two cover alike (93.74% and 93.68% at 400 draws, 300 replications, paired
+  standard error 0.07 points).
 
 ### Fixed
 

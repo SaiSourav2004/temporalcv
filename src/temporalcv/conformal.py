@@ -71,6 +71,11 @@ from temporalcv._typing import ArrayLike
 
 logger = logging.getLogger(__name__)
 
+# The most residual draws BootstrapUncertainty.predict_interval holds at once:
+# 20,000,000 float64 values are 160 MB. A call that needs more is served in
+# blocks of predictions.
+_BOOTSTRAP_DRAW_BUDGET = 20_000_000
+
 # Guards ceil() against floating-point error in (n + 1) * (1 - alpha): for example
 # 10 * (1 - 0.7) evaluates to 3.0000000000000004, whose ceiling is 4 and not 3.
 _RANK_TOLERANCE = 1e-9
@@ -1178,9 +1183,8 @@ class BootstrapUncertainty:
     n_bootstrap : int, default=10000
         Number of residuals drawn for each prediction. Each bound is a
         percentile of these draws, so few draws give a noisy and too narrow
-        interval: see Notes. Time and memory grow as n_bootstrap ×
-        n_predictions (the draws alone take 80 MB per 1,000 predictions at
-        the default).
+        interval: see Notes. Time grows as n_bootstrap × n_predictions;
+        memory is bounded, see Notes.
     alpha : float, default=0.05
         Miscoverage rate
     random_state : int, default=42
@@ -1198,6 +1202,20 @@ class BootstrapUncertainty:
     finite-sample correction. ``SplitConformalPredictor`` has that
     correction. Pass ``n_bootstrap=100`` to reproduce intervals computed
     with the old default.
+
+    ``predict_interval`` holds at most 20,000,000 draws (160 MB) at once.
+    A call with ``n_bootstrap * n_predictions`` up to that budget draws them
+    in one array, and for a given ``n_bootstrap`` and ``random_state`` its
+    intervals are those of every earlier release. A larger call (more than
+    2,000 predictions at the default) takes the predictions in consecutive
+    blocks of ``20_000_000 // n_bootstrap``, at least one, and draws the
+    blocks in order from one generator. Its intervals are still fixed by
+    ``random_state``, but they are not the intervals one array would give,
+    because the generator's values reach the predictions in another order;
+    they cover alike. An ``n_bootstrap`` above the budget holds the draws of
+    one prediction, ``8 * n_bootstrap`` bytes. Measured at the default: 0.4
+    seconds and 80 MB for 1,000 predictions, 33 seconds and 162 MB for
+    100,000.
 
     Examples
     --------
@@ -1296,28 +1314,36 @@ class BootstrapUncertainty:
         -------
         PredictionInterval
             Bootstrap prediction intervals
+
+        Notes
+        -----
+        The draws are held at most 20,000,000 at a time (160 MB). A call with
+        more than ``20_000_000 / n_bootstrap`` predictions is computed in
+        blocks of predictions, which changes its random draws but not what
+        the intervals cover: see the Notes of the class.
         """
         if self.residuals_ is None:
             raise RuntimeError("Estimator not fitted. Call fit() first.")
 
         predictions = np.asarray(predictions)
         rng = np.random.RandomState(self.random_state)
-
-        # Bootstrap resampling of residuals
         n_pred = len(predictions)
-        bootstrap_samples = np.zeros((self.n_bootstrap, n_pred))
 
-        for i in range(self.n_bootstrap):
-            # Sample residuals with replacement
-            sampled_residuals = rng.choice(self.residuals_, size=n_pred, replace=True)
-            bootstrap_samples[i] = predictions + sampled_residuals
-
-        # Compute quantiles
-        lower_q = self.alpha / 2
-        upper_q = 1 - self.alpha / 2
-
-        lower = np.percentile(bootstrap_samples, lower_q * 100, axis=0)
-        upper = np.percentile(bootstrap_samples, upper_q * 100, axis=0)
+        if self.n_bootstrap * n_pred <= _BOOTSTRAP_DRAW_BUDGET:
+            # One block: the draws, and so the bounds, of every earlier release.
+            lower, upper = self._interval_bounds(predictions, self.residuals_, rng)
+        else:
+            # Consecutive blocks of predictions, drawn in order from the same
+            # generator, so that no more than the budget of draws is held at
+            # once (one prediction's draws, if n_bootstrap alone exceeds it).
+            block_size = max(1, _BOOTSTRAP_DRAW_BUDGET // self.n_bootstrap)
+            lower = np.empty(n_pred, dtype=np.float64)
+            upper = np.empty(n_pred, dtype=np.float64)
+            for start in range(0, n_pred, block_size):
+                block = slice(start, start + block_size)
+                lower[block], upper[block] = self._interval_bounds(
+                    predictions[block], self.residuals_, rng
+                )
 
         return PredictionInterval(
             point=predictions,
@@ -1326,6 +1352,53 @@ class BootstrapUncertainty:
             confidence=1 - self.alpha,
             method="bootstrap",
         )
+
+    def _interval_bounds(
+        self,
+        predictions: np.ndarray,
+        residuals: np.ndarray,
+        rng: np.random.RandomState,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Draw the residuals for one block of predictions and take the percentiles.
+
+        Parameters
+        ----------
+        predictions : np.ndarray
+            Point predictions of the block, shape (n,)
+        residuals : np.ndarray
+            Calibration residuals to draw from
+        rng : np.random.RandomState
+            Generator the draws are taken from: n values for the first draw
+            of every prediction, then n for the second, and so on
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            (lower, upper) bounds, each of shape (n,)
+        """
+        n_pred = len(predictions)
+        bootstrap_samples = np.zeros((self.n_bootstrap, n_pred))
+
+        for i in range(self.n_bootstrap):
+            # Sample residuals with replacement
+            sampled_residuals = rng.choice(residuals, size=n_pred, replace=True)
+            bootstrap_samples[i] = predictions + sampled_residuals
+
+        # Compute quantiles
+        lower_q = self.alpha / 2
+        upper_q = 1 - self.alpha / 2
+
+        # The draws are local to this call, so the percentiles reorder them in
+        # place and not in a copy of the whole array. An order statistic does
+        # not depend on the order it is found in: the bounds are unchanged.
+        lower: np.ndarray = np.percentile(
+            bootstrap_samples, lower_q * 100, axis=0, overwrite_input=True
+        )
+        upper: np.ndarray = np.percentile(
+            bootstrap_samples, upper_q * 100, axis=0, overwrite_input=True
+        )
+        return lower, upper
 
 
 def evaluate_interval_quality(

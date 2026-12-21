@@ -9,11 +9,13 @@ Key properties tested:
 3. Adaptive intervals adjust to distribution shift
 """
 
+import tracemalloc
 import warnings
 
 import numpy as np
 import pytest
 
+from temporalcv import conformal
 from temporalcv.conformal import (
     AdaptiveConformalPredictor,
     BootstrapUncertainty,
@@ -586,6 +588,215 @@ class TestBootstrapUncertainty:
 
         np.testing.assert_array_almost_equal(intervals1.lower, intervals2.lower)
         np.testing.assert_array_almost_equal(intervals1.upper, intervals2.upper)
+
+
+def _bounds_from_one_array(
+    residuals: np.ndarray,
+    predictions: np.ndarray,
+    n_bootstrap: int,
+    alpha: float,
+    rng: np.random.RandomState,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The computation of 2.4.1: every draw in one array, percentiles of a copy of it."""
+    draws = np.zeros((n_bootstrap, len(predictions)))
+    for i in range(n_bootstrap):
+        draws[i] = predictions + rng.choice(residuals, size=len(predictions), replace=True)
+    return (
+        np.percentile(draws, alpha / 2 * 100, axis=0),
+        np.percentile(draws, (1 - alpha / 2) * 100, axis=0),
+    )
+
+
+class TestBootstrapUncertaintyDrawBudget:
+    """predict_interval holds a bounded number of draws; a larger call goes in blocks."""
+
+    @pytest.fixture
+    def residuals(self) -> np.ndarray:
+        return np.random.default_rng(20261221).standard_normal(100)
+
+    @pytest.fixture
+    def block_lengths(self, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+        """Record the number of predictions in each block that is drawn."""
+        lengths: list[int] = []
+        draw_block = BootstrapUncertainty._interval_bounds
+
+        def recording(self, predictions, residuals, rng):  # type: ignore[no-untyped-def]
+            lengths.append(len(predictions))
+            return draw_block(self, predictions, residuals, rng)
+
+        monkeypatch.setattr(BootstrapUncertainty, "_interval_bounds", recording)
+        return lengths
+
+    def test_budget_is_twenty_million_draws(self) -> None:
+        """160 MB of float64 draws."""
+        assert conformal._BOOTSTRAP_DRAW_BUDGET == 20_000_000
+
+    @pytest.mark.parametrize(
+        "n_bootstrap, n_predictions, alpha",
+        [(100, 50, 0.05), (1_000, 37, 0.10), (10_000, 20, 0.05), (7, 3, 0.5)],
+    )
+    def test_under_the_budget_the_intervals_are_those_of_2_4_1(
+        self,
+        residuals: np.ndarray,
+        block_lengths: list[int],
+        n_bootstrap: int,
+        n_predictions: int,
+        alpha: float,
+    ) -> None:
+        """One block, and bounds equal bit for bit to the 2.4.1 computation."""
+        predictions = np.linspace(-3.0, 3.0, n_predictions)
+        boot = BootstrapUncertainty(n_bootstrap=n_bootstrap, alpha=alpha, random_state=7)
+        intervals = boot.fit(np.zeros(100), residuals).predict_interval(predictions)
+
+        lower, upper = _bounds_from_one_array(
+            residuals, predictions, n_bootstrap, alpha, np.random.RandomState(7)
+        )
+        assert block_lengths == [n_predictions]
+        assert intervals.lower.tobytes() == lower.tobytes()
+        assert intervals.upper.tobytes() == upper.tobytes()
+
+    def test_a_call_exactly_at_the_budget_is_one_block(
+        self, residuals: np.ndarray, block_lengths: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """n_bootstrap * n_predictions equal to the budget still takes the one array."""
+        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", 1_000)
+        predictions = np.linspace(-1.0, 1.0, 20)
+        boot = BootstrapUncertainty(n_bootstrap=50, alpha=0.1, random_state=3)
+        intervals = boot.fit(np.zeros(100), residuals).predict_interval(predictions)
+
+        lower, upper = _bounds_from_one_array(
+            residuals, predictions, 50, 0.1, np.random.RandomState(3)
+        )
+        assert block_lengths == [20]
+        np.testing.assert_array_equal(intervals.lower, lower)
+        np.testing.assert_array_equal(intervals.upper, upper)
+
+    @pytest.mark.parametrize(
+        "n_predictions, expected_blocks", [(2_000, [2_000]), (2_001, [2_000, 1])]
+    )
+    def test_the_default_draws_go_in_blocks_above_2000_predictions(
+        self,
+        residuals: np.ndarray,
+        monkeypatch: pytest.MonkeyPatch,
+        n_predictions: int,
+        expected_blocks: list[int],
+    ) -> None:
+        """With the real budget and 10,000 draws the blocks are 2,000 predictions.
+
+        The draws themselves are replaced by zeros, so that the test allocates nothing.
+        """
+        lengths: list[int] = []
+
+        def no_draws(self, predictions, residuals, rng):  # type: ignore[no-untyped-def]
+            lengths.append(len(predictions))
+            return np.zeros(len(predictions)), np.zeros(len(predictions))
+
+        monkeypatch.setattr(BootstrapUncertainty, "_interval_bounds", no_draws)
+        boot = BootstrapUncertainty(alpha=0.05).fit(np.zeros(100), residuals)
+        intervals = boot.predict_interval(np.zeros(n_predictions))
+
+        assert lengths == expected_blocks
+        assert intervals.lower.shape == intervals.upper.shape == (n_predictions,)
+
+    def test_blocks_are_consecutive_and_cover_every_prediction(
+        self, residuals: np.ndarray, block_lengths: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """103 predictions at 40 draws and a budget of 1,000 go in blocks of 25."""
+        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", 1_000)
+        predictions = np.linspace(-5.0, 5.0, 103)
+        boot = BootstrapUncertainty(n_bootstrap=40, alpha=0.1, random_state=0)
+        intervals = boot.fit(np.zeros(100), residuals).predict_interval(predictions)
+
+        assert block_lengths == [25, 25, 25, 25, 3]
+        assert intervals.lower.shape == intervals.upper.shape == (103,)
+        assert np.all(np.isfinite(intervals.lower)) and np.all(np.isfinite(intervals.upper))
+        assert np.all(intervals.lower <= intervals.upper)
+        # Each bound is a prediction plus a residual percentile: inside the residual range.
+        assert np.all(intervals.lower >= predictions + residuals.min())
+        assert np.all(intervals.upper <= predictions + residuals.max())
+        np.testing.assert_array_equal(intervals.point, predictions)
+
+    def test_blocked_intervals_are_fixed_by_the_seed(
+        self, residuals: np.ndarray, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same random_state, same intervals; another random_state, other intervals."""
+        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", 1_000)
+        predictions = np.linspace(-5.0, 5.0, 103)
+
+        def run(random_state: int) -> PredictionInterval:
+            boot = BootstrapUncertainty(n_bootstrap=40, alpha=0.1, random_state=random_state)
+            return boot.fit(np.zeros(100), residuals).predict_interval(predictions)
+
+        first, again, other = run(11), run(11), run(12)
+        np.testing.assert_array_equal(first.lower, again.lower)
+        np.testing.assert_array_equal(first.upper, again.upper)
+        assert not np.array_equal(first.lower, other.lower)
+
+    def test_blocks_are_drawn_in_order_from_one_generator(
+        self, residuals: np.ndarray, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each block continues the generator where the block before it stopped.
+
+        The result is therefore not that of one array, where the generator's first values
+        are the first draw of every prediction and not all the draws of the first block.
+        """
+        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", 1_000)
+        predictions = np.linspace(-5.0, 5.0, 103)
+        boot = BootstrapUncertainty(n_bootstrap=40, alpha=0.1, random_state=5)
+        blocked = boot.fit(np.zeros(100), residuals).predict_interval(predictions)
+
+        rng = np.random.RandomState(5)
+        blocks = [
+            _bounds_from_one_array(residuals, predictions[start : start + 25], 40, 0.1, rng)
+            for start in range(0, 103, 25)
+        ]
+        np.testing.assert_array_equal(blocked.lower, np.concatenate([low for low, _ in blocks]))
+        np.testing.assert_array_equal(blocked.upper, np.concatenate([up for _, up in blocks]))
+
+        whole_lower, _ = _bounds_from_one_array(
+            residuals, predictions, 40, 0.1, np.random.RandomState(5)
+        )
+        assert not np.array_equal(blocked.lower, whole_lower)
+
+    def test_a_block_holds_one_prediction_when_n_bootstrap_exceeds_the_budget(
+        self, residuals: np.ndarray, block_lengths: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """budget // n_bootstrap is 0 there; the block is one prediction, never none."""
+        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", 10)
+        predictions = np.array([0.0, 1.0, 2.0, 3.0])
+        boot = BootstrapUncertainty(n_bootstrap=50, alpha=0.1, random_state=1)
+        intervals = boot.fit(np.zeros(100), residuals).predict_interval(predictions)
+
+        assert block_lengths == [1, 1, 1, 1]
+        assert np.all(intervals.lower < intervals.upper)
+
+    def test_blocked_peak_memory_stays_near_the_budget(
+        self, residuals: np.ndarray, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """5,000,000 draws under a budget of 200,000 peak near 1.6 MB, not at 40 MB."""
+        budget = 200_000
+        budget_bytes = budget * 8
+        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", budget)
+        predictions = np.zeros(5_000)
+        boot = BootstrapUncertainty(n_bootstrap=1_000, alpha=0.05, random_state=0)
+        boot.fit(np.zeros(100), residuals)
+
+        already_tracing = tracemalloc.is_tracing()
+        if not already_tracing:
+            tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            before, _ = tracemalloc.get_traced_memory()
+            intervals = boot.predict_interval(predictions)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            if not already_tracing:
+                tracemalloc.stop()
+
+        one_array_bytes = boot.n_bootstrap * len(predictions) * 8
+        assert one_array_bytes == 25 * budget_bytes
+        assert peak - before < 1.5 * budget_bytes
+        assert intervals.lower.shape == (5_000,)
 
 
 # =============================================================================

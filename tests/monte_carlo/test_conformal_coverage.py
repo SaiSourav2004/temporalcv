@@ -16,6 +16,7 @@ import warnings
 import numpy as np
 import pytest
 
+from temporalcv import conformal
 from temporalcv.conformal import BootstrapUncertainty, SplitConformalPredictor
 
 # =============================================================================
@@ -350,3 +351,55 @@ class TestBootstrapUncertaintyDraws:
             f"default recovers {recovered:.4f} of the {cost_of_100_draws:.4f} that 100 draws cost"
         )
         assert abs(np.mean(with_default) - np.mean(limit)) < 0.003
+
+
+@pytest.mark.slow
+@pytest.mark.monte_carlo
+class TestBootstrapUncertaintyBlocks:
+    """
+    A call over the draw budget takes the predictions in blocks. The blocks get
+    other random draws than one array would, so the intervals differ draw by
+    draw; they must not differ in distribution.
+
+    Design of the 2026-12-08 audit (16 G6): 100 calibration residuals and 100
+    test errors, i.i.d. N(0, 1), 95% target. With 400 draws, 300 replications
+    covered 93.74% in one array and 93.68% in four blocks of 25 predictions: a
+    difference of 0.06 points with a paired standard error of 0.07.
+    """
+
+    def test_blocked_and_one_array_intervals_cover_alike(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Coverage agrees within Monte Carlo error, and mean width within 1%."""
+        N_REPS, N_CAL, N_TEST, ALPHA, N_BOOTSTRAP = 300, 100, 100, 0.05, 400
+        rng = np.random.default_rng(20261208)
+        calibration = rng.standard_normal((2000, N_CAL))[:N_REPS]
+        test = rng.standard_normal((2000, N_TEST))[:N_REPS]
+        zeros_cal, zeros_test = np.zeros(N_CAL), np.zeros(N_TEST)
+
+        def run() -> tuple[np.ndarray, np.ndarray]:
+            coverage, width = [], []
+            for r in range(N_REPS):
+                interval = BootstrapUncertainty(N_BOOTSTRAP, ALPHA, random_state=r)
+                interval = interval.fit(zeros_cal, calibration[r]).predict_interval(zeros_test)
+                coverage.append(np.mean((test[r] >= interval.lower) & (test[r] <= interval.upper)))
+                width.append(interval.mean_width)
+            return np.array(coverage), np.array(width)
+
+        assert N_BOOTSTRAP * N_TEST <= conformal._BOOTSTRAP_DRAW_BUDGET
+        one_array_coverage, one_array_width = run()
+
+        # 10,000 draws at once: blocks of 25 predictions, four to a call.
+        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", 10_000)
+        blocked_coverage, blocked_width = run()
+
+        assert not np.array_equal(blocked_width, one_array_width), "the blocked path did not run"
+
+        difference = blocked_coverage - one_array_coverage
+        standard_error = float(np.std(difference, ddof=1) / np.sqrt(N_REPS))
+        assert abs(difference.mean()) < 4 * standard_error, (
+            f"coverage {blocked_coverage.mean():.4f} blocked, {one_array_coverage.mean():.4f} "
+            f"in one array: {difference.mean():+.4f} with standard error {standard_error:.4f}"
+        )
+        assert standard_error < 0.002
+        assert abs(blocked_width.mean() / one_array_width.mean() - 1) < 0.01

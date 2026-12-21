@@ -258,9 +258,18 @@ class BootstrapUncertainty:
 residuals and a 95% target (i.i.d. N(0, 1) errors, 2,000 replications) the
 intervals covered 92.45% at 100 draws and cover 94.14% at 10,000, which is also
 the coverage of the residuals' own percentiles. The 0.86 points still missing come
-from the method, not from the draws. Time and memory grow as `n_bootstrap` ×
-number of predictions (the draws alone take 80 MB per 1,000 predictions at the
-default); pass `n_bootstrap=100` to reproduce old intervals.
+from the method, not from the draws. Pass `n_bootstrap=100` to reproduce old
+intervals.
+
+**Time and memory**: time grows as `n_bootstrap` × number of predictions. At the
+default, a call measured 0.4 seconds for 1,000 predictions and 33 seconds for
+100,000. Memory is bounded: `predict_interval` holds at most 20,000,000 draws
+(160 MB) at once, and measured 80 MB and 162 MB for those two calls.
+
+| `n_bootstrap` × predictions | How the draws are taken | Intervals |
+|-----------------------------|-------------------------|-----------|
+| At most 20,000,000 | One array | Those of every earlier release for the same `n_bootstrap` and `random_state` |
+| More (above 2,000 predictions at the default, above 200,000 at `n_bootstrap=100`) | Consecutive blocks of `20_000_000 // n_bootstrap` predictions, in order from one generator | Fixed by `random_state`, but not those one array would give; they cover alike |
 
 #### Methods
 
