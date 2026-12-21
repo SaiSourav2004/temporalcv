@@ -260,7 +260,10 @@ class SplitResult:
     @property
     def absolute_errors(self) -> np.ndarray:
         """Absolute prediction errors."""
-        return cast(np.ndarray, np.abs(self.errors))  # type: ignore[redundant-cast]  # redundant only under numpy>=2.5 stubs
+        # An annotated local, not cast(): np.abs is typed Any under numpy<2.5 stubs and
+        # ndarray from 2.5, so a cast is needed under one and redundant under the other.
+        result: np.ndarray = np.abs(self.errors)
+        return result
 
     @property
     def mae(self) -> float:
@@ -389,7 +392,10 @@ class WalkForwardResults:
     @property
     def absolute_errors(self) -> np.ndarray:
         """All absolute errors concatenated."""
-        return cast(np.ndarray, np.abs(self.errors))  # type: ignore[redundant-cast]  # redundant only under numpy>=2.5 stubs
+        # An annotated local, not cast(): np.abs is typed Any under numpy<2.5 stubs and
+        # ndarray from 2.5, so a cast is needed under one and redundant under the other.
+        result: np.ndarray = np.abs(self.errors)
+        return result
 
     @property
     def mae(self) -> float:

@@ -39,7 +39,7 @@ jobs:
         if: matrix.python-version == '3.11' && matrix.os == 'ubuntu-latest'
         uses: codecov/codecov-action@v7
         with:
-          file: ./coverage.xml
+          files: ./coverage.xml
           fail_ci_if_error: false
           verbose: true
 
@@ -69,6 +69,36 @@ jobs:
         run: |
           pip install -e ".[compare]"
           pytest --doctest-modules src/temporalcv/ --override-ini="addopts=" -q
+
+  # The declared lower bounds, on the oldest supported Python. uv's lowest-direct
+  # resolution installs every requirement of the package and of its `test` extra at
+  # the lowest version its specifier allows (wheels only), so a floor that is too low
+  # fails here: numpy 1.21 failed 32 of 78 conformal tests before the floor was 1.22.
+  # pandas is not pinned: statsmodels needs it, and pandas 2.1 and later require
+  # numpy 1.22.4, so the resolver picks a pandas that works with numpy 1.22.0.
+  floors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+
+      - name: Install the declared floors
+        run: |
+          python -m pip install uv
+          uv venv --python "$(command -v python)" .venv-floors
+          uv pip install --python .venv-floors/bin/python \
+            --resolution lowest-direct --only-binary :all: -e ".[test]"
+          uv pip list --python .venv-floors/bin/python \
+            | grep -iE '^(numpy|scipy|scikit-learn|statsmodels|matplotlib|pandas|pytest|pytest-benchmark|hypothesis) '
+
+      - name: Run tests at the floors
+        env:
+          MPLBACKEND: Agg
+        run: .venv-floors/bin/python -m pytest tests/ --ignore=tests/benchmarks/ -p no:cacheprovider -o addopts= -q
 
   # Separate job for leakage-specific tests (critical for this package)
   leakage-tests:

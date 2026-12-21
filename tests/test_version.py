@@ -16,13 +16,24 @@ import runpy
 import sys
 from pathlib import Path
 
+import pytest
+
 import temporalcv
 
 _ROOT = Path(__file__).resolve().parents[1]
 
 
+def _require(path: str) -> Path:
+    """Return the file, or skip: the sdist ships the tests but not the docs, the citation file
+    or the specification, so a test run from an unpacked sdist has nothing to compare."""
+    file = _ROOT / path
+    if not file.exists():
+        pytest.skip(f"{path} is not shipped here")
+    return file
+
+
 def _extract(path: str, pattern: str) -> str:
-    text = (_ROOT / path).read_text(encoding="utf-8")
+    text = _require(path).read_text(encoding="utf-8")
     match = re.search(pattern, text, re.MULTILINE)
     assert match is not None, f"version pattern {pattern!r} not found in {path}"
     return match.group(1)
@@ -40,7 +51,7 @@ def _sphinx_config() -> dict[str, object]:
     """Run ``docs/conf.py`` as a script and return the names it defines."""
     saved_path = list(sys.path)
     try:
-        return runpy.run_path(str(_ROOT / "docs" / "conf.py"))
+        return runpy.run_path(str(_require("docs/conf.py")))
     finally:
         sys.path[:] = saved_path  # conf.py puts ``../src`` on the path for autodoc
 
