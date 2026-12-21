@@ -27,7 +27,17 @@ import pytest
 from sklearn.linear_model import LinearRegression, Ridge
 
 import temporalcv
-from temporalcv import cv, hac, lag_selection, metrics, persistence
+from temporalcv import (
+    changepoint,
+    cv,
+    gates,
+    hac,
+    lag_selection,
+    metrics,
+    persistence,
+    regimes,
+    stationarity,
+)
 from temporalcv import statistical_tests as st
 from temporalcv.bagging import MovingBlockBootstrap, TimeSeriesBagger
 from temporalcv.benchmarks import create_synthetic_dataset
@@ -35,6 +45,7 @@ from temporalcv.benchmarks.fred import load_fred_rates
 from temporalcv.benchmarks.monash import load_m3, load_m4
 from temporalcv.compare import NaiveAdapter, run_benchmark_suite, run_comparison
 from temporalcv.compare.adapters import StatsforecastAdapter
+from temporalcv.diagnostics import compute_dm_influence, gap_sensitivity_analysis
 from temporalcv.inference import wild_cluster_bootstrap
 
 BOGUS = "two_sided"  # the misspelling of the issue; not a member of any option list
@@ -189,18 +200,116 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
         "StatsforecastAdapter.__init__",
         "model",
     ): lambda v: StatsforecastAdapter(model=v),
+    ("temporalcv.gates", "gate_signal_verification", "method"): lambda v: (
+        gates.gate_signal_verification(Ridge(), _X, _Y, method=v, n_shuffles=20, random_state=0)
+    ),
+    ("temporalcv.gates", "gate_signal_verification", "permutation"): lambda v: (
+        gates.gate_signal_verification(
+            Ridge(), _X, _Y, permutation=v, n_shuffles=20, random_state=0
+        )
+    ),
+    ("temporalcv.gates", "gate_signal_verification", "block_size"): lambda v: (
+        gates.gate_signal_verification(
+            Ridge(),
+            _X,
+            _Y,
+            method="permutation",
+            permutation="block",
+            block_size=v,
+            n_shuffles=20,
+            random_state=0,
+        )
+    ),
+    ("temporalcv.gates", "gate_signal_verification", "bootstrap_block_length"): lambda v: (
+        gates.gate_signal_verification(
+            Ridge(),
+            _X,
+            _Y,
+            n_shuffles=20,
+            bootstrap_ci=True,
+            n_bootstrap=20,
+            bootstrap_block_length=v,
+            random_state=0,
+        )
+    ),
+    ("temporalcv.gates", "gate_synthetic_ar1", "bootstrap_block_length"): lambda v: (
+        gates.gate_synthetic_ar1(
+            Ridge(),
+            n_samples=150,
+            bootstrap_ci=True,
+            n_bootstrap=20,
+            bootstrap_block_length=v,
+            random_state=0,
+        )
+    ),
+    ("temporalcv.gates", "run_gates_stratified", "regimes"): lambda v: gates.run_gates_stratified(
+        [], _Y, _Y - _E1, regimes=v
+    ),
+    ("temporalcv.regimes", "classify_volatility_regime", "basis"): lambda v: (
+        regimes.classify_volatility_regime(_Y, basis=v)
+    ),
+    ("temporalcv.changepoint", "detect_changepoints", "method"): lambda v: (
+        changepoint.detect_changepoints(_Y, method=v)
+    ),
+    ("temporalcv.changepoint", "detect_changepoints", "penalty"): lambda v: (
+        changepoint.detect_changepoints(_Y, method="variance", penalty=v)
+    ),
+    # The options are checked before the import of ruptures, so these two entries do not
+    # need the optional dependency. A valid value needs it: see ``ALSO_ACCEPTS``.
+    ("temporalcv.changepoint", "detect_changepoints_pelt", "penalty"): lambda v: (
+        changepoint.detect_changepoints_pelt(_Y, penalty=v)
+    ),
+    ("temporalcv.changepoint", "detect_changepoints_pelt", "cost_model"): lambda v: (
+        changepoint.detect_changepoints_pelt(_Y, cost_model=v)
+    ),
+    ("temporalcv.changepoint", "classify_regimes_from_changepoints", "method"): lambda v: (
+        changepoint.classify_regimes_from_changepoints(_Y, [], method=v)
+    ),
+    ("temporalcv.diagnostics.influence", "compute_dm_influence", "loss"): lambda v: (
+        compute_dm_influence(_E1, _E2, loss=v)
+    ),
+    ("temporalcv.diagnostics.sensitivity", "gap_sensitivity_analysis", "metric"): lambda v: (
+        gap_sensitivity_analysis(Ridge(), _X, _Y, gap_range=[0, 1], n_splits=3, metric=v)
+    ),
+    ("temporalcv.diagnostics.sensitivity", "gap_sensitivity_analysis", "window_type"): lambda v: (
+        gap_sensitivity_analysis(
+            Ridge(), _X, _Y, gap_range=[0, 1], n_splits=3, window_type=v, window_size=20
+        )
+    ),
+    ("temporalcv.stationarity", "adf_test", "regression"): lambda v: stationarity.adf_test(
+        _Y, regression=v
+    ),
+    ("temporalcv.stationarity", "kpss_test", "regression"): lambda v: stationarity.kpss_test(
+        _Y, regression=v
+    ),
+    ("temporalcv.stationarity", "pp_test", "regression"): lambda v: stationarity.pp_test(
+        _Y, regression=v
+    ),
+    ("temporalcv.stationarity", "check_stationarity", "regression"): lambda v: (
+        stationarity.check_stationarity(_Y, regression=v)
+    ),
+}
+
+# Parameters that take a keyword or a value of another type, such as ``"auto"`` or an
+# integer: the values of ``test_wrong_type_or_case_raises`` that are valid there. A call
+# with one of them must not raise.
+ALSO_ACCEPTS: dict[tuple[str, str, str], tuple[object, ...]] = {
+    ("temporalcv.gates", "gate_signal_verification", "block_size"): (1,),
+    ("temporalcv.gates", "gate_signal_verification", "bootstrap_block_length"): (1,),
+    ("temporalcv.gates", "gate_synthetic_ar1", "bootstrap_block_length"): (1,),
+    ("temporalcv.gates", "run_gates_stratified", "regimes"): (None,),
+    ("temporalcv.changepoint", "detect_changepoints", "penalty"): (1,),
+    ("temporalcv.changepoint", "detect_changepoints_pelt", "penalty"): (1,),
+}
+
+# Entries of ``ALSO_ACCEPTS`` whose valid call runs an optional dependency.
+NEEDS_OPTIONAL: dict[tuple[str, str, str], str] = {
+    ("temporalcv.changepoint", "detect_changepoints_pelt", "penalty"): "ruptures",
 }
 
 # Modules whose ``Literal`` parameters are not yet in ``CALLS``, with the 2.5.0 group that
 # adds them (docs/plans/active/2026-12-21_program_to_3.0.0.md, stage 2).
-PENDING_MODULES: dict[str, str] = {
-    "temporalcv.gates": "group 5, gates, regimes and changepoints",
-    "temporalcv.regimes": "group 5, gates, regimes and changepoints",
-    "temporalcv.changepoint": "group 5, gates, regimes and changepoints",
-    "temporalcv.diagnostics.influence": "group 5, gates, regimes and changepoints",
-    "temporalcv.diagnostics.sensitivity": "group 5, gates, regimes and changepoints",
-    "temporalcv.stationarity": "group 5, gates, regimes and changepoints",
-}
+PENDING_MODULES: dict[str, str] = {}
 
 
 def _literal_args(annotation: object) -> list[tuple[object, ...]]:
@@ -309,12 +418,55 @@ def test_unknown_option_raises(key: tuple[str, str, str]) -> None:
         assert repr(value) in message, f"{value!r} is not named in: {message}"
 
 
-@pytest.mark.parametrize("key", sorted(CALLS), ids=lambda k: f"{k[1]}({k[2]})")
-@pytest.mark.parametrize("value", [None, 1, "TWO-SIDED"])
+def _is_also_accepted(key: tuple[str, str, str], value: object) -> bool:
+    """Whether ``value`` is valid for a parameter that takes a keyword or another type."""
+    return any(value is other or value == other for other in ALSO_ACCEPTS.get(key, ()))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param(key, value, id=f"{key[1]}({key[2]})-{value!r}")
+        for key in sorted(CALLS)
+        for value in (None, 1, "TWO-SIDED")
+        if not _is_also_accepted(key, value)
+    ],
+)
 def test_wrong_type_or_case_raises(key: tuple[str, str, str], value: object) -> None:
     """``None``, a number and a differently cased string are refused too."""
     with pytest.raises(ValueError, match=key[2]):
         CALLS[key](value)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param(key, value, id=f"{key[1]}({key[2]})-{value!r}")
+        for key in sorted(ALSO_ACCEPTS)
+        for value in ALSO_ACCEPTS[key]
+    ],
+)
+def test_value_of_the_other_type_is_accepted(key: tuple[str, str, str], value: object) -> None:
+    """A parameter that takes a keyword or another type still takes the other type."""
+    if key in NEEDS_OPTIONAL:
+        pytest.importorskip(NEEDS_OPTIONAL[key])
+    CALLS[key](value)
+
+
+def test_also_accepts_names_only_union_typed_parameters() -> None:
+    """An entry of ``ALSO_ACCEPTS`` for a plain ``Literal`` would hide an unchecked option."""
+    assert set(ALSO_ACCEPTS) <= set(CALLS)
+    assert set(NEEDS_OPTIONAL) <= set(ALSO_ACCEPTS)
+    plain = []
+    for key in ALSO_ACCEPTS:
+        module, qualified, parameter = key
+        fn: Any = importlib.import_module(module)
+        for part in qualified.split("."):
+            fn = getattr(fn, part)
+        annotation = _parameter_annotations(fn)[0][parameter]
+        if typing.get_origin(annotation) is typing.Literal:
+            plain.append(key)
+    assert not plain, f"ALSO_ACCEPTS entries whose parameter is a plain Literal: {plain}"
 
 
 def test_the_issue_example() -> None:

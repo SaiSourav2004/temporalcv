@@ -4,29 +4,34 @@ Structural break detection in time series.
 
 ## Overview
 
-Detects changepoints (structural breaks) useful for:
-- Identifying regime boundaries (LOW → HIGH volatility)
-- Training models on post-changepoint data only
-- Creating regime indicators as features
+A changepoint is a row at which the level of a series shifts. The module finds them, labels the
+segments between them, and builds indicator features from them.
 
 ## Algorithms
 
-| Algorithm | Description | Dependencies |
-|-----------|-------------|--------------|
-| **Variance-based** | Rolling variance threshold | None (always available) |
-| **PELT** | Pruned Exact Linear Time | `ruptures` (optional) |
+| Function | Method | Dependencies |
+|----------|--------|--------------|
+| `detect_changepoints_variance` | The difference between the means of two adjacent windows, against a multiple of the noise standard deviation | None |
+| `detect_changepoints_pelt` | PELT (Killick, Fearnhead & Eckley 2012): the segmentation that minimizes a cost plus a penalty per changepoint | `ruptures` (`pip install temporalcv[changepoint]`) |
+| `detect_changepoints` | Calls one of the two: `method="variance"`, `"pelt"`, or `"auto"` (PELT where `ruptures` is installed) | — |
 
 ## Data Classes
 
-### `ChangepointResult`
-
 ```python
 @dataclass(frozen=True)
+class Changepoint:
+    index: int                       # the first row of the new segment
+    cost_reduction: float            # a local measure of the size of the change
+    regime_before: str | None = None
+    regime_after: str | None = None
+
+
+@dataclass(frozen=True)
 class ChangepointResult:
-    changepoints: list[int]      # Indices of detected changepoints
-    n_segments: int              # Number of segments
-    method: str                  # Algorithm used
-    details: dict[str, Any]      # Algorithm-specific details
+    changepoints: tuple[Changepoint, ...]
+    n_segments: int                  # len(changepoints) + 1
+    method: str                      # "variance" or "pelt"
+    penalty: float                   # the penalty that was applied
 ```
 
 ## Usage
@@ -34,79 +39,127 @@ class ChangepointResult:
 ### Variance-Based Detection
 
 ```python
-from temporalcv.changepoint import detect_changepoints
+import numpy as np
+from temporalcv.changepoint import detect_changepoints_variance
 
-# Simple variance-based detection (always available)
-result = detect_changepoints(
-    series,
-    method='variance',
-    window=20,
-    threshold=2.0,  # Standard deviations
-)
+rng = np.random.default_rng(42)
+series = np.concatenate([np.ones(30), 5 * np.ones(30)]) + rng.normal(0, 0.1, 60)
 
-print(f"Found {len(result.changepoints)} changepoints")
+result = detect_changepoints_variance(series, penalty=3.0, min_segment_length=4, window=8)
+print([cp.index for cp in result.changepoints])  # [30]
 ```
 
-### PELT Algorithm (requires ruptures)
+A row is a changepoint where the means of the `window` rows before it and after it differ by more
+than `penalty` times the standard deviation of the first differences of the series (a robust
+estimate, from their median absolute deviation), and that difference is a local peak.
+
+### PELT (requires ruptures)
 
 ```python
-from temporalcv.changepoint import detect_changepoints
+import numpy as np
+from temporalcv.changepoint import detect_changepoints_pelt
 
-# More sophisticated detection
-result = detect_changepoints(
-    series,
-    method='pelt',
-    penalty='bic',
-    min_size=30,
-)
+rng = np.random.default_rng(42)
+series = np.concatenate([rng.normal(0, 1, 50), rng.normal(3, 1, 50), rng.normal(1, 1, 50)])
 
-for cp in result.changepoints:
-    print(f"Changepoint at index {cp}")
+result = detect_changepoints_pelt(series, penalty="bic", cost_model="l2")
+print([cp.index for cp in result.changepoints])  # [50, 100]
 ```
 
-## Complete Example: Regime-Aware Cross-Validation
+**The penalty.** A number is used as given, in the units of the cost. The keywords charge `log(n)`
+(`"bic"`) or `2` (`"aic"`) per parameter:
+
+| `cost_model` | Cost of a segment | `"bic"` | `"aic"` |
+|--------------|-------------------|---------|---------|
+| `"l2"` (default) | Sum of squared deviations from the segment mean | `2 · log(n) · σ̂²` | `4 · σ̂²` |
+| `"l1"` | Sum of absolute deviations from the segment median | `2 · log(n) · σ̂` | `4 · σ̂` |
+| `"rbf"` | A kernel cost, bounded per row and free of the units of the series | `log(n)` | `2` |
+
+For `"l2"` and `"l1"` a changepoint counts as two parameters, its position and the level of the
+segment it opens. `σ̂` is the noise standard deviation, estimated from the first differences of
+the series (their median absolute deviation, divided by 0.6745 and by √2), so a shift in level
+does not inflate it and the result does not depend on the units of the series.
+
+Measured on 200 simulated series of 200 rows (`jump=1`, `min_size=2`):
+
+| `cost_model`, penalty | Changepoints found in white noise, per series | A shift of one standard deviation at row 100, found within 10 rows |
+|-----------------------|-----------------------------------------------|--------------------------------------------------------------------|
+| `"l2"`, `"bic"` | 0.11 | 93% |
+| `"l1"`, `"bic"` | 0.00 | 86% |
+| `"rbf"`, `"bic"` | 0.00 | 89% |
+| `"l2"`, `"aic"` | 6.12 | not measured |
+
+`"aic"` does not grow with `n` and reports changepoints in pure noise. The squared-error cost is
+not robust: on noise from a t distribution with 3 degrees of freedom, `"l2"` with `"bic"` reports
+3.0 changepoints per series, and `"l1"` and `"rbf"` report none.
+
+**`jump`.** The spacing of the rows at which a changepoint may be placed. The default, 1, allows
+every row, and the search is then exact. `ruptures` itself defaults to 5.
+
+```{versionchanged} 2.5.0
+Through 2.4.1 `"bic"` and `"aic"` were `log(n)` and `2` for every cost, on a cost in the squared
+units of the series: white noise of standard deviation 100 gave 38 changepoints out of a possible 39
+in 200 rows, and a shift of three standard deviations at a scale of 0.01 gave none. The search used
+`ruptures`' default `jump=5`, so a changepoint could only be found at a multiple of 5. A misspelled
+`penalty` or `cost_model` now raises `ValueError`.
+```
+
+### The dispatcher
 
 ```python
 import numpy as np
 from temporalcv.changepoint import detect_changepoints
-from temporalcv import WalkForwardCV
 
-# Generate series with volatility regime change
-np.random.seed(42)
-n = 500
-low_vol = np.random.randn(250) * 0.5   # Low volatility regime
-high_vol = np.random.randn(250) * 2.0  # High volatility regime
-series = np.concatenate([low_vol, high_vol])
+rng = np.random.default_rng(42)
+series = np.concatenate([np.ones(30), 5 * np.ones(30)]) + rng.normal(0, 0.1, 60)
 
-# Detect the regime change
-result = detect_changepoints(series, method='variance', window=30, threshold=2.0)
-print(f"Changepoints: {result.changepoints}")  # Should find ~index 250
-
-# Option 1: Train only on post-changepoint data
-if result.changepoints:
-    last_cp = result.changepoints[-1]
-    train_data = series[last_cp:]
-    print(f"Training on {len(train_data)} samples (post-regime-change)")
-
-# Option 2: Create regime indicator as feature
-regime_indicator = np.zeros(len(series))
-for i, cp in enumerate(result.changepoints):
-    regime_indicator[cp:] = i + 1
-X = np.column_stack([series[:-1], regime_indicator[:-1]])
-y = series[1:]
-
-# Use regime-aware CV
-cv = WalkForwardCV(n_splits=5, window_type='sliding')
-for train_idx, test_idx in cv.split(X, y):
-    # Train includes regime information
-    pass
+result = detect_changepoints(series, method="variance", penalty=3.0, window=8)
+print(result.method, [cp.index for cp in result.changepoints])  # variance [30]
 ```
 
-## Applications
+`min_segment_length` is the minimum segment length of either method (`min_size` for PELT). Other
+keyword arguments, such as `window` or `jump`, are passed to the method. The variance method has no
+information criterion: with `penalty="bic"` or `"aic"` it uses its own default, 3.0.
 
-1. **Regime-aware CV** - Split data at regime boundaries
-2. **Feature engineering** - Create regime indicators
-3. **Model retraining** - Trigger retraining on structural breaks
+## Regimes From Changepoints
+
+`classify_regimes_from_changepoints` gives each segment a class, `"LOW"`, `"MEDIUM"` or `"HIGH"`,
+by the standard deviation of its first differences (`method="volatility"`), its mean (`"level"`)
+or its slope (`"trend"`).
+With three or more segments the thresholds are the 33rd and 67th percentiles of the segment values.
+With fewer, they are the mean of the segment values minus and plus half its absolute value, so one
+segment alone is `"MEDIUM"`. Pass `thresholds=(low, high)` to set them, for example from training
+data.
+
+`create_regime_indicators` builds features from the changepoints.
+
+```python
+import numpy as np
+from temporalcv.changepoint import create_regime_indicators, detect_changepoints_variance
+
+rng = np.random.default_rng(42)
+series = np.concatenate([np.ones(30), 5 * np.ones(30)]) + rng.normal(0, 0.1, 60)
+found = detect_changepoints_variance(series)
+
+indicators = create_regime_indicators(series, found, recent_window=4)
+print(sorted(indicators))
+# ['is_regime_change', 'periods_since_change', 'regime_HIGH', 'regime_LOW', 'regime_MEDIUM',
+#  'regime_labels']
+print(np.flatnonzero(indicators["is_regime_change"]).tolist())  # [31, 32, 33, 34]
+```
+
+`is_regime_change` is 1 for the `recent_window` rows that follow a changepoint. A series without a
+changepoint has no such row. `periods_since_change` counts from the last changepoint; before the
+first one it counts from the start of the series.
+
+```{versionchanged} 2.5.0
+Through 2.4.1 the first `recent_window` rows after the start of the series were flagged as a recent
+regime change, also in a series with no changepoint. For a negative mean the two default thresholds
+were in the wrong order: one segment at −10 was `"LOW"` where one at +10 was `"MEDIUM"`.
+```
+
+The changepoints of a series are found from the whole series. Indicators built from them are
+features that know the future unless the changepoints were found on training data only.
 
 ## See Also
 
@@ -115,5 +168,7 @@ for train_idx, test_idx in cv.split(X, y):
 
 ## References
 
-- Killick, Fearnhead & Eckley (2012). JASA 107(500), 1590-1598.
-- Truong, Oudre & Vayer (2020). Signal Processing 167, 107299.
+- Killick, R., Fearnhead, P. & Eckley, I. A. (2012). Optimal detection of changepoints with a linear
+  computational cost. *Journal of the American Statistical Association* 107(500), 1590–1598.
+- Truong, C., Oudre, L. & Vayatis, N. (2020). Selective review of offline change point detection
+  methods. *Signal Processing* 167, 107299.

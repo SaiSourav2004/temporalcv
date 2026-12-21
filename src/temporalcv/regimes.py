@@ -61,6 +61,7 @@ import numpy as np
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option
 
 
 def classify_volatility_regime(
@@ -125,6 +126,7 @@ def classify_volatility_regime(
     classify_direction_regime : Classify by direction (UP/DOWN/FLAT).
     run_gates_stratified : Run validation gates per-regime.
     """
+    check_option("basis", basis, ("changes", "levels"))
     values = np.asarray(values)
 
     # Warn about near-zero data with levels basis
@@ -217,6 +219,9 @@ def classify_direction_regime(
     - |value| > threshold and value < 0 -> 'DOWN'
     - |value| <= threshold -> 'FLAT'
 
+    A NaN has no direction and raises ``ValueError``. Through 2.4.1 it was
+    labelled 'DOWN', because it is neither within the threshold nor positive.
+
     This provides a fair baseline for persistence model comparison.
     Without threshold, persistence (predicts 0) gets 0% direction accuracy,
     making all comparisons trivially "significant".
@@ -234,10 +239,17 @@ def classify_direction_regime(
     classify_volatility_regime : Classify by volatility level.
     compute_move_threshold : Compute threshold from training data.
     """
-    values = np.asarray(values)
+    values = np.asarray(values, dtype=float)
 
-    if threshold < 0:
+    if not threshold >= 0:
         raise ValueError(f"threshold must be non-negative, got {threshold}")
+
+    missing = np.flatnonzero(np.isnan(values))
+    if len(missing):
+        raise ValueError(
+            f"values holds {len(missing)} NaN (first at index {int(missing[0])}), which has "
+            f"no direction. Drop or fill those rows before classifying."
+        )
 
     directions: list[str] = []
     for v in values:

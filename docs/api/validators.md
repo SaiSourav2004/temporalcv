@@ -34,6 +34,35 @@ if result.status == GateStatus.HALT:
     print("Model beats the theoretical minimum — investigate for leakage")
 ```
 
+The minimum one-step MSE of an AR(1) is its innovation variance, `sigma_sq`. The result is read from
+the ratio of `model_mse` to the minimum for horizon `h`:
+
+| Ratio | Status | With the defaults |
+|-------|--------|-------------------|
+| below `1 / tolerance` | HALT | below 66.7% of the minimum |
+| from there to `1 / warn_tolerance` | WARN | 66.7% to 80% |
+| `1 / warn_tolerance` and above | PASS | 80% and above |
+
+A measured MSE is an average over the test set, so the ratio of the best possible forecast varies
+around 1 with a standard deviation of about `sqrt(2 / n)` for `n` one-step forecasts: 0.10 for 200,
+0.20 for 50. The thresholds do not know `n`. Simulated with the exact conditional mean of an AR(1)
+with coefficient 0.9 (2,000 runs each):
+
+| Forecasts | Parameters | WARN | HALT |
+|-----------|------------|------|------|
+| 200 | true | 1.7% | 0.1% |
+| 200 | estimated on 500 rows | 3.1% | 0.0% |
+| 100 | estimated on 500 rows | 7.6% | 0.9% |
+| 50 | estimated on 500 rows | 12.4% | 3.4% |
+
+A HALT on a short test set is therefore weak evidence of leakage.
+
+```{versionchanged} 2.5.0
+WARN means below the minimum by a margin. Through 2.4.1 it meant below 1.2 times the minimum, so the
+exact conditional mean, whose ratio is about 1, drew a WARN in 97.0% of the runs of 200 forecasts.
+`warn_tolerance` is new; `warn_tolerance=1/1.2` gives the band of 2.4.1.
+```
+
 Also exported: `theoretical_ar1_mse_bound`, `theoretical_ar1_mae_bound`,
 `theoretical_ar2_mse_bound`, and the synthetic-series helpers
 `generate_ar1_series` / `generate_ar2_series` (which delegate to

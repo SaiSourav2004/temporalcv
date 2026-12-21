@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from sklearn.base import clone
 
 
 def require_finite(**inputs: Any) -> None:
@@ -107,3 +109,55 @@ def require_same_length(**arrays: NDArray[Any]) -> None:
     if len(set(lengths.values())) > 1:
         got = ", ".join(f"{name}={length}" for name, length in lengths.items())
         raise ValueError(f"Array lengths must match. Got {got}")
+
+
+def check_option_or(
+    name: str,
+    value: object,
+    allowed: tuple[str, ...],
+    otherwise: str,
+    types: tuple[type, ...] = (),
+) -> None:
+    """
+    Check a parameter that takes a keyword or a value of another type.
+
+    Such as ``"auto"`` or an integer. A string must be one of ``allowed``. A
+    value that is not a string must be an instance of ``types`` (a ``bool`` is
+    not taken for a number); with no ``types`` it is left for the caller to
+    check. ``otherwise`` names the other type in the message.
+
+    Raises
+    ------
+    ValueError
+        Naming the parameter, the accepted keywords and the other type.
+    """
+    if isinstance(value, str):
+        valid = value in allowed
+    else:
+        valid = not types or (isinstance(value, types) and not isinstance(value, bool))
+    if not valid:
+        accepted = ", ".join(repr(a) for a in allowed)
+        raise ValueError(f"{name} must be {accepted} or {otherwise}; got {value!r}.")
+
+
+def fresh_copy(model: Any) -> Any:
+    """
+    An unfitted copy of ``model``, so that no fit changes the caller's object.
+
+    ``sklearn.base.clone`` for an estimator; ``copy.deepcopy`` for an object
+    without ``get_params``. A model that can be neither cloned nor copied
+    raises ``TypeError``: fitting the caller's object fold after fold would
+    carry state from one fit into the next.
+    """
+    try:
+        return clone(model)
+    except TypeError:
+        pass
+    try:
+        return copy.deepcopy(model)
+    except Exception as exc:
+        raise TypeError(
+            f"Cannot make a fresh copy of a {type(model).__name__}: sklearn.base.clone and "
+            f"copy.deepcopy both failed ({type(exc).__name__}: {exc}). Each fold is fitted on "
+            f"its own copy; give the model get_params/set_params or make it deep-copyable."
+        ) from exc

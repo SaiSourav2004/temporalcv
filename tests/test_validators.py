@@ -184,12 +184,17 @@ class TestCheckAgainstAR1Bounds:
         assert result.status == GateStatus.HALT
         assert "leakage" in result.message.lower()
 
-    def test_warn_when_suspiciously_close(self) -> None:
-        """Should WARN when model MSE is unusually good but not impossible."""
-        # MSE = 1.1 is 110% of theoretical (1.0), which is > 66.7% but < 120%
-        result = check_against_ar1_bounds(model_mse=1.1, phi=0.9, sigma_sq=1.0, h=1, tolerance=1.5)
+    def test_warn_when_below_the_minimum_by_a_margin(self) -> None:
+        """Should WARN when model MSE is below the minimum, short of the HALT margin."""
+        # MSE = 0.75 is 75% of theoretical (1.0): above 66.7% (HALT) and below 80% (WARN)
+        result = check_against_ar1_bounds(model_mse=0.75, phi=0.9, sigma_sq=1.0, h=1, tolerance=1.5)
         assert result.status == GateStatus.WARN
-        assert "unusually good" in result.message.lower()
+        assert "warning threshold" in result.message.lower()
+
+    def test_pass_just_above_the_minimum(self) -> None:
+        """MSE = 1.1 is above the minimum: a PASS (it was a WARN through 2.4.1)."""
+        result = check_against_ar1_bounds(model_mse=1.1, phi=0.9, sigma_sq=1.0, h=1, tolerance=1.5)
+        assert result.status == GateStatus.PASS
 
     def test_pass_when_within_expected_range(self) -> None:
         """Should PASS when model MSE is within expected range."""

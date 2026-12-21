@@ -84,9 +84,18 @@ import numpy as np
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
-from temporalcv._validation import require_finite, require_not_nan
+from temporalcv._validation import (
+    check_option,
+    check_option_or,
+    fresh_copy,
+    require_finite,
+    require_not_nan,
+)
 from temporalcv.cv import WalkForwardCV
 from temporalcv.protocols import SupportsFitPredict
+
+# What a block length may be besides the keyword "auto".
+_INTEGER = (int, np.integer)
 
 
 class GateStatus(str, Enum):
@@ -240,18 +249,12 @@ class ValidationReport:
 
 
 def _clone_model(model: Any) -> Any:
-    """Clone model if possible, otherwise return original.
+    """A fresh copy of the model for one fit; the caller's object is never fitted.
 
-    Handles sklearn models and mock objects gracefully.
+    Through 2.4.1 an object that ``sklearn.base.clone`` refused was returned
+    itself, so one instance was fitted on the real target and on every shuffle.
     """
-    try:
-        from sklearn.base import clone
-
-        return clone(model)
-    except (ImportError, TypeError):
-        # ImportError: sklearn not available
-        # TypeError: model doesn't support cloning (e.g., mock objects)
-        return model
+    return fresh_copy(model)
 
 
 def _compute_cv_mae(
@@ -522,8 +525,7 @@ def gate_signal_verification(
     y = np.asarray(y)
 
     # Validate method parameter
-    if method not in ("effect_size", "permutation"):
-        raise ValueError(f"method must be 'effect_size' or 'permutation', got {method!r}")
+    check_option("method", method, ("effect_size", "permutation"))
 
     # The gate HALTs when p < alpha, and no p-value is 0 or below
     if method == "permutation" and not alpha > 0:
@@ -539,8 +541,11 @@ def gate_signal_verification(
             f"Got X.shape[0]={X.shape[0]}, len(y)={len(y)}"
         )
 
-    if permutation not in ("iid", "block"):
-        raise ValueError(f"permutation must be 'iid' or 'block', got {permutation!r}")
+    check_option("permutation", permutation, ("iid", "block"))
+    check_option_or("block_size", block_size, ("auto",), "an integer", _INTEGER)
+    check_option_or(
+        "bootstrap_block_length", bootstrap_block_length, ("auto",), "an integer", _INTEGER
+    )
 
     # Set default n_shuffles based on method
     if n_shuffles is None:
@@ -833,6 +838,9 @@ def gate_synthetic_ar1(
     require_not_nan(tolerance=tolerance)
 
     # Validate phi for stationarity
+    check_option_or(
+        "bootstrap_block_length", bootstrap_block_length, ("auto",), "an integer", _INTEGER
+    )
     if not (-1 < phi < 1):
         raise ValueError(
             f"phi must be in (-1, 1) for stationarity. Got phi={phi}. "
@@ -1716,8 +1724,9 @@ def run_gates_stratified(
     Run validation gates overall + stratified by regime.
 
     Provides regime-conditional validation to expose issues hidden
-    by aggregate metrics. Only numeric gates (suspicious_improvement,
-    theoretical_bounds) are run per-regime.
+    by aggregate metrics. One gate is run per regime:
+    ``gate_suspicious_improvement``, on the model's errors and the errors of
+    the persistence forecast ``actuals[t - 1]`` over the rows of that regime.
 
     Knowledge Tier: [T2] - Regime-conditional evaluation from myga-forecasting-v4
 
@@ -1726,14 +1735,20 @@ def run_gates_stratified(
     overall_gates : List[GateResult]
         Pre-computed gate results for overall dataset
     actuals : ArrayLike
-        Actual values (for regime classification and per-regime metrics)
+        Actual values, consecutive in time (for regime classification and
+        per-regime metrics). The persistence forecast of row ``t`` is
+        ``actuals[t - 1]``, so row 0 enters no per-regime metric.
     predictions : ArrayLike
         Model predictions (for per-regime metrics)
     regimes : array | "auto" | None, default=None
         Regime labels:
         - None: No stratification (returns overall only)
-        - "auto": Auto-classify volatility regimes from actuals
-        - array: Use provided regime labels
+        - "auto": the volatility regime of each row, from the
+          ``volatility_window`` changes that end one row earlier. The cut-offs
+          between LOW, MED and HIGH are percentiles of that rolling volatility
+          over the whole series, as in :func:`classify_volatility_regime`.
+        - array: one label per row. Labels chosen with a row's own outcome
+          make the per-regime comparison conditional on that outcome.
     min_n_per_regime : int, default=10
         Minimum samples per regime. Below this, regime is masked.
     volatility_window : int, default=13
@@ -1754,6 +1769,23 @@ def run_gates_stratified(
     - Model may pass overall but fail in HIGH volatility regime
     - FLAT direction regime may have artificially good metrics
     - Per-regime sample sizes affect reliability
+
+    A regime is a subset of rows, so a per-regime improvement is noisier than
+    the overall one, and the report takes the worst of several. The exact
+    conditional mean of an AR(1) with coefficient 0.5 improves on persistence
+    by about 13%: with 600 rows no regime reaches the 20% HALT threshold
+    (0 of 50 simulated series); with 200 rows one does in 7 of 50.
+
+    .. versionchanged:: 2.5.0
+       Three corrections. The persistence error of a regime is
+       ``|actuals[t] - actuals[t - 1]|`` over its rows; it was the mean absolute
+       difference between consecutive rows of the regime, which can be many
+       periods apart. With ``regimes="auto"`` a row's regime comes from the
+       changes before it; the window used to include the row's own change, so
+       the regime selected on the persistence error it was compared with.
+       ``gate_theoretical_bounds`` is no longer run per regime: it fitted an
+       AR(1) to the scattered rows of a regime. Through 2.4.1 the report was
+       HALT for the exact conditional mean in 32 of those 50 series of 600 rows.
 
     Example
     -------
@@ -1777,6 +1809,7 @@ def run_gates_stratified(
         mask_low_n_regimes,
     )
 
+    check_option_or("regimes", regimes, ("auto",), "an array with one label per row (or None)")
     actuals = np.asarray(actuals)
     predictions = np.asarray(predictions)
 
@@ -1794,13 +1827,31 @@ def run_gates_stratified(
 
     require_finite(actuals=actuals, predictions=predictions)
 
-    # Get regime labels
-    if isinstance(regimes, str) and regimes == "auto":
-        regime_labels = classify_volatility_regime(
-            actuals, window=volatility_window, basis="changes"
+    if actuals.ndim != 1 or predictions.shape != actuals.shape:
+        raise ValueError(
+            f"actuals and predictions must be 1-D arrays of one length; got shapes "
+            f"{actuals.shape} and {predictions.shape}."
         )
+
+    # Get regime labels
+    if isinstance(regimes, str):
+        # classify_volatility_regime labels row t from a window that ends with the
+        # change into row t, which is the persistence error of row t. Moving the
+        # labels one row forward makes the regime of a row a fact known before it.
+        same_row = classify_volatility_regime(actuals, window=volatility_window, basis="changes")
+        regime_labels = np.concatenate((["MED"], same_row[:-1])) if len(same_row) else same_row
     else:
         regime_labels = np.asarray(regimes)
+        if regime_labels.shape != actuals.shape:
+            raise ValueError(
+                f"regimes must hold one label per row of actuals; got shape "
+                f"{regime_labels.shape} for {actuals.shape}."
+            )
+
+    # Row 0 has no persistence forecast. Both error series start at row 1, so the
+    # model and the baseline are compared on the same rows.
+    model_errors = np.abs(actuals[1:] - predictions[1:])
+    persistence_errors = np.abs(np.diff(actuals))
 
     # Get counts and mask low-n regimes
     regime_counts = get_regime_counts(regime_labels)
@@ -1814,13 +1865,14 @@ def run_gates_stratified(
     unique_regimes = [r for r in np.unique(masked_labels) if r != "MASKED"]
 
     for regime in unique_regimes:
-        regime_mask = masked_labels == regime
-        regime_actuals = actuals[regime_mask]
-        regime_preds = predictions[regime_mask]
+        regime_rows = (masked_labels == regime)[1:]
+        if not regime_rows.any():
+            by_regime[str(regime)] = ValidationReport(gates=[])
+            continue
 
         # Compute per-regime metrics
-        regime_model_mae = float(np.mean(np.abs(regime_actuals - regime_preds)))
-        regime_persistence_mae = float(np.mean(np.abs(np.diff(regime_actuals))))
+        regime_model_mae = float(np.mean(model_errors[regime_rows]))
+        regime_persistence_mae = float(np.mean(persistence_errors[regime_rows]))
 
         # Run numeric gates
         regime_gates: list[GateResult] = []
@@ -1840,30 +1892,16 @@ def run_gates_stratified(
                 message=f"[{regime}] {improvement_result.message}",
                 metric_value=improvement_result.metric_value,
                 threshold=improvement_result.threshold,
-                details={**improvement_result.details, "regime": regime},
+                details={
+                    **improvement_result.details,
+                    "regime": str(regime),
+                    "n_rows": int(regime_rows.sum()),
+                },
                 recommendation=improvement_result.recommendation,
             )
             regime_gates.append(improvement_result)
 
-        # gate_theoretical_bounds (if enough data)
-        if len(regime_actuals) >= 30:
-            theoretical_result = gate_theoretical_bounds(
-                model_mae=regime_model_mae,
-                y_train=regime_actuals,
-                tolerance=0.10,
-            )
-            theoretical_result = GateResult(
-                name=theoretical_result.name,
-                status=theoretical_result.status,
-                message=f"[{regime}] {theoretical_result.message}",
-                metric_value=theoretical_result.metric_value,
-                threshold=theoretical_result.threshold,
-                details={**theoretical_result.details, "regime": regime},
-                recommendation=theoretical_result.recommendation,
-            )
-            regime_gates.append(theoretical_result)
-
-        by_regime[regime] = ValidationReport(gates=regime_gates)
+        by_regime[str(regime)] = ValidationReport(gates=regime_gates)
 
     return StratifiedValidationReport(
         overall=overall_report,

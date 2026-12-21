@@ -29,6 +29,7 @@ import numpy as np
 
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
+from temporalcv._validation import check_option, check_option_or
 
 # Optional pandas import
 try:
@@ -224,11 +225,38 @@ def detect_changepoints_variance(
     )
 
 
+# What a changepoint adds to a piecewise-constant model: its position and the
+# level of the segment it opens.
+_PARAMETERS_PER_CHANGEPOINT = 2
+
+# What a penalty may be besides the keywords.
+_NUMBER = (int, float, np.integer, np.floating)
+
+
+def _noise_scale(arr: np.ndarray) -> float:
+    """
+    The standard deviation of the noise, estimated from first differences.
+
+    ``MAD(diff) / 0.6745 / sqrt(2)``: a difference of two independent noise
+    terms has ``sqrt(2)`` times their standard deviation, and the median
+    absolute deviation ignores the few differences that span a level shift.
+    Where more than half the differences are equal the MAD is 0, and the
+    standard deviation of the differences is used.
+    """
+    diffs = np.diff(arr)
+    if len(diffs) == 0:
+        return 0.0
+    mad = float(np.median(np.abs(diffs - np.median(diffs))))
+    scale = mad / 0.6745 if mad > 0 else float(np.std(diffs))
+    return scale / float(np.sqrt(2.0))
+
+
 def detect_changepoints_pelt(
     series: ArrayLike,
-    penalty: str | float = "bic",
+    penalty: Literal["bic", "aic"] | float = "bic",
     min_size: int = 2,
-    cost_model: str = "l2",
+    cost_model: Literal["l2", "l1", "rbf"] = "l2",
+    jump: int = 1,
 ) -> ChangepointResult:
     """Detect changepoints using PELT algorithm (Pruned Exact Linear Time).
 
@@ -239,18 +267,34 @@ def detect_changepoints_pelt(
     ----------
     series : array-like
         Time series data (1D).
-    penalty : str | float
-        Penalty for adding changepoints:
-        - 'bic': BIC penalty (log(n) * n_params) - recommended
-        - 'aic': AIC penalty (2 * n_params)
-        - float: Custom penalty value
+    penalty : {'bic', 'aic'} | float
+        Penalty for adding a changepoint, in the units of the cost:
+        - 'bic': ``log(n)`` per parameter - recommended
+        - 'aic': ``2`` per parameter
+        - float: the penalty itself, used as given
+
+        With ``'l2'`` and ``'l1'`` a changepoint adds two parameters, its
+        position and the level of the segment it opens, and the penalty is
+        multiplied by the scale of the cost: the noise variance for ``'l2'``
+        (a sum of squares) and the noise standard deviation for ``'l1'`` (a
+        sum of absolute deviations). So ``'bic'`` is ``2 * log(n) * variance``
+        for ``'l2'``. The noise standard deviation is estimated from the first
+        differences of the series, so the same changepoints are found whatever
+        the units of the series. With ``'rbf'`` the cost is a kernel cost,
+        bounded per row and free of the units, and the penalty is ``log(n)``
+        or ``2`` as it stands. ``'aic'`` does not grow with ``n`` and reports
+        changepoints in pure noise (see Notes).
     min_size : int
         Minimum segment length.
-    cost_model : str
+    cost_model : {'l2', 'l1', 'rbf'}
         Cost function model:
         - 'l2': Squared error (default, good for mean shifts)
         - 'l1': Absolute error (robust to outliers)
         - 'rbf': Radial basis function (nonparametric)
+    jump : int, default=1
+        Spacing of the rows at which a changepoint may be placed. 1 allows
+        every row, and the search is then exact. ``ruptures`` itself defaults
+        to 5, which allows a changepoint only at a multiple of 5.
 
     Returns
     -------
@@ -283,7 +327,46 @@ def detect_changepoints_pelt(
 
     PELT is exact and optimal - it finds the changepoints that minimize
     the total cost (sum of segment costs + penalty * n_changepoints).
+
+    Minus twice the Gaussian log-likelihood of a mean-shift model is the sum
+    of squared deviations divided by the noise variance, so a penalty of
+    ``log(n)`` per parameter on the likelihood is ``variance * log(n)`` per
+    parameter on the ``'l2'`` cost. For ``'l1'`` the scaling by the standard
+    deviation is a convention, not a likelihood.
+
+    Measured on 200 series of 200 rows, with ``jump=1`` and ``min_size=2``:
+
+    ==========  =======  ==================  ====================
+    cost_model  penalty  changepoints found  a shift of 1 standard
+                         in white noise      deviation at row 100
+                         (mean per series)   found within 10 rows
+    ==========  =======  ==================  ====================
+    ``'l2'``    'bic'    0.11                93%
+    ``'l1'``    'bic'    0.00                86%
+    ``'rbf'``   'bic'    0.00                89%
+    ``'l2'``    'aic'    6.12                (not measured)
+    ==========  =======  ==================  ====================
+
+    The squared-error cost is not robust: on noise from a t distribution with
+    3 degrees of freedom ``'l2'`` with ``'bic'`` reports 3.0 changepoints per
+    series, and ``'l1'`` and ``'rbf'`` report none.
+
+    .. versionchanged:: 2.5.0
+       For ``'l2'`` and ``'l1'``, ``'bic'`` and ``'aic'`` are scaled by the
+       noise scale of the series and count two parameters per changepoint.
+       Through 2.4.1 they were ``log(n)`` and ``2`` on a cost in the squared
+       units of the series: white noise of standard deviation 100 gave 38
+       changepoints out of a possible 39 in 200 rows, and a shift of three
+       standard deviations at a scale of 0.01 gave none. ``jump`` is new; the
+       search used ``ruptures``' default of 5. A constant series has no
+       changepoint. The option strings are checked: a misspelled ``penalty``
+       or ``cost_model`` raises ``ValueError``.
     """
+    check_option_or("penalty", penalty, ("bic", "aic"), "a number", _NUMBER)
+    check_option("cost_model", cost_model, ("l2", "l1", "rbf"))
+    if jump < 1:
+        raise ValueError(f"jump must be >= 1, got {jump}")
+
     if not HAS_RUPTURES:
         raise ImportError(
             "ruptures package required for PELT algorithm. Install with: pip install ruptures"
@@ -295,31 +378,25 @@ def detect_changepoints_pelt(
     if n < 2 * min_size:
         raise ValueError(f"Series too short for PELT: n={n}, need >= {2 * min_size}")
 
-    # Create cost model
-    if cost_model == "l2":
-        algo = rpt.Pelt(model="l2", min_size=min_size)
-    elif cost_model == "l1":
-        algo = rpt.Pelt(model="l1", min_size=min_size)
-    elif cost_model == "rbf":
-        algo = rpt.Pelt(model="rbf", min_size=min_size)
-    else:
-        raise ValueError(f"Unknown cost_model: {cost_model}")
-
-    # Fit the model
-    algo.fit(arr)
-
-    # Compute penalty value
     if isinstance(penalty, str):
-        if penalty == "bic":
-            # BIC: log(n) * k where k = number of parameters (1 for mean)
-            pen_value = float(np.log(n))
-        elif penalty == "aic":
-            # AIC: 2 * k
-            pen_value = 2.0
+        per_parameter = float(np.log(n)) if penalty == "bic" else 2.0
+        if cost_model == "rbf":
+            # A kernel cost is bounded per row and free of the series' units.
+            pen_value = per_parameter
         else:
-            raise ValueError(f"Unknown penalty: {penalty}")
+            # In the units of the cost, for the two parameters a changepoint adds.
+            sigma = _noise_scale(arr.astype(float))
+            cost_scale = sigma**2 if cost_model == "l2" else sigma
+            pen_value = _PARAMETERS_PER_CHANGEPOINT * per_parameter * cost_scale
     else:
         pen_value = float(penalty)
+
+    # A constant series has no changepoint, and no noise to scale a penalty by.
+    if np.ptp(arr) == 0:
+        return ChangepointResult(changepoints=(), n_segments=1, method="pelt", penalty=pen_value)
+
+    algo = rpt.Pelt(model=cost_model, min_size=min_size, jump=jump)
+    algo.fit(arr)
 
     # Detect changepoints
     # ruptures returns list ending with n (series length)
@@ -355,7 +432,7 @@ def detect_changepoints_pelt(
 def detect_changepoints(
     series: ArrayLike,
     method: Literal["variance", "pelt", "auto"] = "auto",
-    penalty: str | float = "bic",
+    penalty: Literal["bic", "aic"] | float = "bic",
     min_segment_length: int = 4,
     **kwargs: Any,
 ) -> ChangepointResult:
@@ -372,8 +449,9 @@ def detect_changepoints(
         - 'variance': Rolling variance threshold
         - 'pelt': PELT algorithm (requires ruptures)
         - 'auto': Use PELT if available, else variance
-    penalty : str | float
-        Penalty parameter (passed to underlying method).
+    penalty : {'bic', 'aic'} | float
+        Penalty parameter (passed to underlying method). The variance method
+        has no information criterion and reads a keyword as its default, 3.0.
     min_segment_length : int
         Minimum observations between changepoints.
     **kwargs
@@ -394,6 +472,9 @@ def detect_changepoints(
     >>> len(result.changepoints) >= 1
     True
     """
+    check_option("method", method, ("variance", "pelt", "auto"))
+    check_option_or("penalty", penalty, ("bic", "aic"), "a number", _NUMBER)
+
     if method == "auto":
         method = "pelt" if HAS_RUPTURES else "variance"
 
@@ -404,20 +485,14 @@ def detect_changepoints(
             min_size=min_segment_length,
             **kwargs,
         )
-    elif method == "variance":
-        # Convert penalty to float for variance method
-        if isinstance(penalty, str):
-            penalty_val = 3.0  # Default
-        else:
-            penalty_val = float(penalty)
-        return detect_changepoints_variance(
-            series,
-            penalty=penalty_val,
-            min_segment_length=min_segment_length,
-            **kwargs,
-        )
-    else:
-        raise ValueError(f"Unknown method: {method}. Use 'variance', 'pelt', or 'auto'.")
+    # The variance method has no information criterion: a keyword means its default.
+    penalty_val = 3.0 if isinstance(penalty, str) else float(penalty)
+    return detect_changepoints_variance(
+        series,
+        penalty=penalty_val,
+        min_segment_length=min_segment_length,
+        **kwargs,
+    )
 
 
 def classify_regimes_from_changepoints(
@@ -441,7 +516,14 @@ def classify_regimes_from_changepoints(
         - 'trend': Classify by segment trend direction
     thresholds : tuple[float, float] | None
         Custom thresholds for LOW/MEDIUM/HIGH classification.
-        If None, uses data-driven thresholds (33rd/67th percentiles).
+        If None, uses data-driven thresholds: the 33rd and 67th percentiles of
+        the segment values, or, with fewer than three segments, their mean
+        minus and plus half its absolute value.
+
+        .. versionchanged:: 2.5.0
+           With fewer than three segments the thresholds were ``0.5 * mean``
+           and ``1.5 * mean``, which change places for a negative mean: one
+           segment at -10 was LOW where one at +10 was MEDIUM.
 
     Returns
     -------
@@ -459,6 +541,7 @@ def classify_regimes_from_changepoints(
     >>> regimes[0]  # First segment is the low-level regime
     'LOW'
     """
+    check_option("method", method, ("volatility", "level", "trend"))
     arr = np.asarray(series).ravel()
     n = len(arr)
 
@@ -479,13 +562,10 @@ def classify_regimes_from_changepoints(
             val = float(np.std(np.diff(segment))) if len(segment) > 1 else 0.0
         elif method == "level":
             val = float(np.mean(segment))
-        elif method == "trend":
-            if len(segment) > 1:
-                val = float(np.polyfit(np.arange(len(segment)), segment, 1)[0])
-            else:
-                val = 0.0
+        elif len(segment) > 1:  # trend
+            val = float(np.polyfit(np.arange(len(segment)), segment, 1)[0])
         else:
-            raise ValueError(f"Unknown method: {method}")
+            val = 0.0
         segment_values.append(val)
 
     # Determine thresholds
@@ -497,10 +577,13 @@ def classify_regimes_from_changepoints(
             low_thresh = float(np.percentile(segment_values, 33))
             high_thresh = float(np.percentile(segment_values, 67))
         else:
-            # Not enough segments - use overall statistics
+            # Not enough segments for percentiles: a band of half the mean's
+            # size around the mean. The absolute value keeps low below high
+            # for a negative mean.
             overall_val = float(np.mean(segment_values))
-            low_thresh = overall_val * 0.5
-            high_thresh = overall_val * 1.5
+            half_width = 0.5 * abs(overall_val)
+            low_thresh = overall_val - half_width
+            high_thresh = overall_val + half_width
 
     # Assign regime labels
     regimes: np.ndarray = np.empty(n, dtype=object)
@@ -539,8 +622,10 @@ def create_regime_indicators(
     -------
     dict[str, np.ndarray]
         Dictionary with indicator arrays:
-        - 'is_regime_change': 1 if within recent_window of a changepoint
-        - 'periods_since_change': Periods since last changepoint
+        - 'is_regime_change': 1 for the ``recent_window`` rows that follow a
+          changepoint; 0 everywhere in a series without one
+        - 'periods_since_change': Periods since the last changepoint; before
+          the first one, periods since the start of the series
         - 'regime_labels': Regime labels ('LOW', 'MEDIUM', 'HIGH')
         - 'regime_LOW', 'regime_MEDIUM', 'regime_HIGH': One-hot encoded
 
@@ -554,6 +639,14 @@ def create_regime_indicators(
     True
     >>> 'regime_labels' in indicators
     True
+
+    Notes
+    -----
+    .. versionchanged:: 2.5.0
+       Rows before the first changepoint are not flagged. Through 2.4.1 the
+       distance from the start of the series stood in for the distance from a
+       changepoint, so rows 1 to ``recent_window`` of every series were
+       flagged, also in a series with no changepoint.
     """
     arr = np.asarray(series).ravel()
     n = len(arr)
@@ -568,17 +661,20 @@ def create_regime_indicators(
 
     # Periods since last changepoint
     periods_since: np.ndarray = np.zeros(n, dtype=int)
+    after_a_change: np.ndarray = np.zeros(n, dtype=bool)
+    cp_set = set(cp_indices)
     last_cp = -1  # Before series start
     for i in range(n):
-        if i in cp_indices:
+        if i in cp_set:
             last_cp = i
         if last_cp >= 0:
             periods_since[i] = i - last_cp
+            after_a_change[i] = True
         else:
             periods_since[i] = i  # Distance from start
 
-    # Is recent regime change
-    is_recent = (periods_since <= recent_window) & (periods_since > 0)
+    # Recent regime change: only where a changepoint precedes the row
+    is_recent = after_a_change & (periods_since <= recent_window) & (periods_since > 0)
 
     # Regime labels
     regime_labels = classify_regimes_from_changepoints(arr, cp_list)

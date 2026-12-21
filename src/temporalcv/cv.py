@@ -63,7 +63,7 @@ from sklearn.model_selection import BaseCrossValidator
 
 from temporalcv._serialization import _jsonify, date_to_json
 from temporalcv._typing import ArrayLike
-from temporalcv._validation import check_option
+from temporalcv._validation import check_option, fresh_copy
 from temporalcv.tags import TemporalTags
 
 if TYPE_CHECKING:
@@ -2029,12 +2029,8 @@ def walk_forward_evaluate(
                 test_idx[-1],
             )
 
-        # Clone model for this split
-        try:
-            model_clone = clone(model)
-        except TypeError:
-            # clone() failed (non-sklearn model), reuse original
-            model_clone = model
+        # A fresh copy for this split: the caller's object is never fitted.
+        model_clone = fresh_copy(model)
 
         # Fit and predict
         model_clone.fit(X_arr[train_idx], y_arr[train_idx])
@@ -2419,10 +2415,7 @@ class NestedWalkForwardCV:
 
             for train_idx, test_idx in inner_cv.split(X):
                 # Clone and configure model
-                try:
-                    model = clone(self.estimator)
-                except TypeError:
-                    model = self.estimator
+                model = fresh_copy(self.estimator)
                 model.set_params(**params)
 
                 # Fit and score
@@ -2527,10 +2520,7 @@ class NestedWalkForwardCV:
             inner_cv_results.append(fold_cv_details)
 
             # Evaluate on outer test with best params
-            try:
-                final_model = clone(self.estimator)
-            except TypeError:
-                final_model = self.estimator
+            final_model = fresh_copy(self.estimator)
             final_model.set_params(**fold_best_params)
             final_model.fit(X_train_outer, y_train_outer)
             preds = final_model.predict(X_test_outer)
@@ -2568,10 +2558,7 @@ class NestedWalkForwardCV:
 
         # Refit on all data
         if self.refit:
-            try:
-                final_estimator = clone(self.estimator)
-            except TypeError:
-                final_estimator = self.estimator
+            final_estimator = fresh_copy(self.estimator)
             final_estimator.set_params(**best_params)
             final_estimator.fit(X_arr, y_arr)
             self._best_estimator = final_estimator
