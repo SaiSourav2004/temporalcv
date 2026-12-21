@@ -16,29 +16,99 @@ Predictability decays with horizon. A model that beats persistence at h=1 may be
 
 ---
 
-## The `compare_horizons()` Function
+## Evaluating Across Horizons
 
-temporalcv provides `compare_horizons()` for systematic horizon analysis:
+Each horizon is its own forecasting problem: its own target, its own errors, and its own
+separation between training and test. Evaluate each horizon with a splitter built for it and
+keep the errors:
 
 ```python
-from temporalcv import compare_horizons, WalkForwardCV
+import numpy as np
 from sklearn.linear_model import Ridge
+from temporalcv import WalkForwardCV
+
+# A series whose changes are partly predictable: skill over persistence fades with the horizon
+rng = np.random.default_rng(42)
+n = 1000
+changes = np.zeros(n)
+for t in range(1, n):
+    changes[t] = 0.6 * changes[t - 1] + rng.normal()
+y = np.cumsum(changes)
+
+
+def make_horizon_data(y, h):
+    """Row t is a forecast made at time t: features known at t, target y[t+h] - y[t]."""
+    origins = np.arange(2, len(y) - h)
+    X = np.column_stack([y[origins] - y[origins - 1], y[origins - 1] - y[origins - 2]])
+    target = y[origins + h] - y[origins]
+    return X, target
+
+
+def evaluate_horizons(y, horizons, n_splits=5, test_size=40):
+    """Model and persistence errors at each horizon, from walk-forward CV."""
+    results = {}
+    for h in horizons:
+        X, target = make_horizon_data(y, h)
+        cv = WalkForwardCV(n_splits=n_splits, horizon=h, test_size=test_size)
+
+        model_errors, baseline_errors = [], []
+        for train_idx, test_idx in cv.split(X):
+            model = Ridge().fit(X[train_idx], target[train_idx])
+            model_errors.extend(target[test_idx] - model.predict(X[test_idx]))
+            baseline_errors.extend(target[test_idx])  # persistence predicts no change
+
+        model_errors, baseline_errors = np.array(model_errors), np.array(baseline_errors)
+        results[h] = {
+            "model_mae": np.mean(np.abs(model_errors)),
+            "baseline_mae": np.mean(np.abs(baseline_errors)),
+            "model_errors": model_errors,
+            "baseline_errors": baseline_errors,
+        }
+    return results
+
 
 # Compare horizons 1 through 20
-results = compare_horizons(
-    model=Ridge(),
-    X=X,
-    y=y,
-    horizons=range(1, 21),
-    cv=WalkForwardCV(n_splits=5),
-    metric='mae'
-)
+results = evaluate_horizons(y, horizons=range(1, 21))
 
 # Analyze results
 for h, metrics in results.items():
     skill = 1 - metrics['model_mae'] / metrics['baseline_mae']
     print(f"Horizon {h:2d}: MAE={metrics['model_mae']:.4f}, Skill={skill:+.2%}")
 ```
+
+On this series the skill falls from +29.78% at horizon 1 to +2.32% at horizon 20.
+
+### What `compare_horizons()` does
+
+temporalcv's `compare_horizons(errors_1, errors_2, horizons)` does not fit or evaluate a model.
+It runs `dm_test` on the two error arrays it is given, once for each `h` in `horizons`. Between
+one `h` and the next only the HAC bandwidth (`h - 1`) and the Harvey adjustment change; the
+errors are the same. It returns a `MultiHorizonResult`, with the tests in `dm_results` (a
+dictionary by `h`) and the summaries `significant_horizons`, `first_insignificant_horizon`,
+`best_horizon` and `degradation_pattern`.
+
+```python
+from temporalcv import compare_horizons
+
+# The errors of one horizon, tested with three bandwidths
+at_h4 = results[4]
+result = compare_horizons(
+    at_h4["model_errors"],
+    at_h4["baseline_errors"],
+    horizons=(4, 6, 8),
+    alternative="less",  # is the model the more accurate?
+)
+
+for h, dm in result.dm_results.items():
+    print(f"h={h}: p={dm.pvalue:.4f}")
+```
+
+The errors of an h-step forecast are a different series for each h, as in `results` above.
+A "degrading" pattern or a "predictability horizon" read from one pair of error arrays says
+how the test responds to its bandwidth, not how the model does at longer horizons (the
+[2026-12-08 audit](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/04_methodology_statistical_core.md),
+STAT-08). To compare across horizons, call `dm_test` with each horizon's own errors, as in
+[Statistical Significance Across Horizons](#statistical-significance-across-horizons) below.
 
 ---
 
@@ -113,17 +183,18 @@ Train a separate model for each horizon:
 ```python
 from temporalcv import WalkForwardCV
 from sklearn.linear_model import Ridge
+from sklearn.model_selection import cross_val_score
 
 direct_models = {}
 for h in range(1, pred_horizon + 1):
     # Create features and targets for horizon h
-    X_h, y_h = create_features_for_horizon(data, horizon=h)
+    X_h, y_h = make_horizon_data(y, h)
 
     # Train with proper gap
-    cv = WalkForwardCV(n_splits=5, horizon=h)
+    cv = WalkForwardCV(n_splits=5, horizon=h, test_size=40)
     model = Ridge()
 
-    scores = cross_val_score(model, X_h, y_h, cv=cv, scoring='neg_mae')
+    scores = cross_val_score(model, X_h, y_h, cv=cv, scoring='neg_mean_absolute_error')
     direct_models[h] = model.fit(X_h, y_h)  # Final fit on all data
 
     print(f"Horizon {h}: MAE = {-scores.mean():.4f}")
@@ -230,9 +301,10 @@ for h in range(1, pred_horizon + 1):
     baseline_errors = results[h]['baseline_errors']
 
     dm_result = dm_test(
-        errors1=baseline_errors,
-        errors2=model_errors,
-        h=h  # Horizon for HAC variance
+        model_errors,
+        baseline_errors,
+        h=h,  # Horizon for HAC variance
+        alternative="less",  # is the model the more accurate?
     )
 
     skill = 1 - results[h]['model_mae'] / results[h]['baseline_mae']
@@ -245,24 +317,21 @@ for h in range(1, pred_horizon + 1):
 
 ## Complete Example
 
-Based on [Example 09: Multi-Horizon](../../examples/09_multi_horizon.py):
+The steps above in one script. [Example 09](../../examples/09_multi_horizon.py) shows
+`compare_horizons()` and `compare_models_horizons()` on a longer case.
 
 ```python
 import numpy as np
-from temporalcv import WalkForwardCV, compare_horizons, dm_test
+from temporalcv import WalkForwardCV, dm_test
 from sklearn.linear_model import Ridge
 
-# Generate synthetic data with decaying predictability
-np.random.seed(42)
-n = 500
-y = np.cumsum(np.random.randn(n) * 0.1)  # Random walk
-X = np.column_stack([
-    np.roll(y, 1),  # Lag 1
-    np.roll(y, 2),  # Lag 2
-    np.roll(y, 7),  # Seasonal lag
-])
-X = X[10:]  # Remove edge effects
-y = y[10:]
+# A series whose changes are partly predictable
+rng = np.random.default_rng(42)
+n = 1000
+changes = np.zeros(n)
+for t in range(1, n):
+    changes[t] = 0.6 * changes[t - 1] + rng.normal()
+y = np.cumsum(changes)
 
 # Compare horizons
 print("=" * 50)
@@ -270,25 +339,30 @@ print("MULTI-HORIZON ANALYSIS")
 print("=" * 50)
 
 for h in [1, 5, 10, 20]:
+    # Row t is a forecast made at time t: features known at t, target y[t+h] - y[t]
+    origins = np.arange(2, n - h)
+    X = np.column_stack([y[origins] - y[origins - 1], y[origins - 1] - y[origins - 2]])
+    target = y[origins + h] - y[origins]
+
     # Proper CV with gap
-    cv = WalkForwardCV(n_splits=5, horizon=h)
+    cv = WalkForwardCV(n_splits=5, horizon=h, test_size=40)
 
     model_errors = []
     baseline_errors = []
 
-    for train_idx, test_idx in cv.split(X, y):
-        model = Ridge().fit(X[train_idx], y[train_idx])
+    for train_idx, test_idx in cv.split(X):
+        model = Ridge().fit(X[train_idx], target[train_idx])
         pred = model.predict(X[test_idx])
 
-        model_errors.extend(np.abs(pred - y[test_idx]))
-        baseline_errors.extend(np.abs(y[train_idx][-1] - y[test_idx]))  # Persistence
+        model_errors.extend(target[test_idx] - pred)
+        baseline_errors.extend(target[test_idx])  # Persistence predicts no change
 
-    model_mae = np.mean(model_errors)
-    baseline_mae = np.mean(baseline_errors)
+    model_mae = np.mean(np.abs(model_errors))
+    baseline_mae = np.mean(np.abs(baseline_errors))
     skill = 1 - model_mae / baseline_mae
 
-    # Statistical test
-    dm = dm_test(np.array(baseline_errors), np.array(model_errors), h=h)
+    # Statistical test: is the model more accurate than persistence?
+    dm = dm_test(np.array(model_errors), np.array(baseline_errors), h=h, alternative="less")
 
     print(f"\nHorizon h={h}:")
     print(f"  Model MAE:    {model_mae:.4f}")

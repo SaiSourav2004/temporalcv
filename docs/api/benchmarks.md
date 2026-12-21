@@ -31,20 +31,28 @@ pip install temporalcv[benchmarks] # All benchmark loaders
 Standard dataset interface for temporalcv:
 
 ```python
+import numpy as np
 from temporalcv.benchmarks import TimeSeriesDataset, DatasetMetadata
 
+values = np.arange(100, dtype=float)
 dataset = TimeSeriesDataset(
-    values=np.array([1.0, 2.0, 3.0, ...]),
+    values=values,
     metadata=DatasetMetadata(
         name="my_series",
         frequency="D",
         horizon=1,
-    )
+        n_series=1,
+        total_observations=len(values),
+        train_end_idx=80,
+    ),
 )
 
-# Get train/test split
+# Get train/test split: the first 80 values and the last 20
 train, test = dataset.get_train_test_split()
 ```
+
+`n_series` and `total_observations` are required. Without `train_end_idx`,
+`get_train_test_split()` raises `ValueError`.
 
 ### `create_synthetic_dataset`
 
@@ -101,7 +109,7 @@ series. `timestamps` was `None`.
 from temporalcv.benchmarks import load_m5
 
 # Load M5 data (user must download from Kaggle first)
-dataset = load_m5(data_dir="/path/to/m5/data")
+dataset = load_m5(path="/path/to/m5/data")
 ```
 
 ### M3/M4 Competitions

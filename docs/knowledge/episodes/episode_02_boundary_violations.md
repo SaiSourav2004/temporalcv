@@ -86,19 +86,25 @@ for train_idx, test_idx in cv.split(X, y):
 
 ## Why gate_temporal_boundary Catches This
 
-The gate explicitly validates split geometry:
+The gate checks the geometry of one split: the last training index, the first test index and
+the horizon. Call it for each split:
 
 ```python
-result = gate_temporal_boundary(
-    cv=cv,
-    X=X,
-    y=y,
-    horizon=2
-)
+from temporalcv import GateStatus, WalkForwardCV, gate_temporal_boundary
 
-if result.status == GateStatus.HALT:
-    print(result.message)
-    # "Gap (0) less than horizon (2) in 15 splits"
+# A splitter built without the horizon: the test row follows the training rows directly
+cv = WalkForwardCV(window_size=100, test_size=1)
+
+for train_idx, test_idx in cv.split(X, y):
+    result = gate_temporal_boundary(
+        train_end_idx=train_idx[-1],
+        test_start_idx=test_idx[0],
+        horizon=2,
+    )
+    if result.status == GateStatus.HALT:
+        print(result.message)
+        # "Gap 0 < required 2 for h=2"
+        break
 ```
 
 ---
@@ -120,13 +126,14 @@ def test_boundary_violation_detection():
     X = np.random.randn(200, 5)
     y = np.random.randn(200)
 
-    # CV with horizon=0 (no gap) but the forecast really needs h=2
-    cv = WalkForwardCV(window_size=100, horizon=0, extra_gap=0, test_size=1)
+    # CV without a horizon (no gap) but the forecast really needs h=2
+    cv = WalkForwardCV(window_size=100, test_size=1)
 
-    # Gate should HALT
-    result = gate_temporal_boundary(cv, X, y, horizon=2)
-    assert result.status == GateStatus.HALT
-    assert "gap" in result.message.lower()
+    # Gate should HALT on every split
+    for train_idx, test_idx in cv.split(X, y):
+        result = gate_temporal_boundary(train_idx[-1], test_idx[0], horizon=2)
+        assert result.status == GateStatus.HALT
+        assert "gap" in result.message.lower()
 ```
 
 ---

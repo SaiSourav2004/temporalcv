@@ -252,11 +252,24 @@ rates = load_fred_rates(api_key='your_key_here')
 
 ### "Examples work without FRED API"
 
-All examples have synthetic data fallback. Real FRED data is optional:
+The examples that read FRED catch the error themselves and switch to synthetic data, so they
+run without a key. `load_fred_rates()` has no fallback of its own. Without a key (the `api_key`
+argument or `FRED_API_KEY`) it raises `DatasetNotFoundError`, a `FileNotFoundError` whose
+message says how to get one; without the `fred` extra it raises `ImportError`. To fall back in
+your own code, catch both:
 
 ```python
-# This will use synthetic data if FRED_API_KEY is not set
-rates = load_fred_rates()  # Falls back gracefully
+from temporalcv.benchmarks import (
+    DatasetNotFoundError,
+    create_synthetic_dataset,
+    load_fred_rates,
+)
+
+try:
+    rates = load_fred_rates(series="DGS10", start="2010-01-01", end="2023-12-31")
+except (DatasetNotFoundError, ImportError) as error:
+    print(f"FRED data unavailable ({type(error).__name__}); using synthetic data")
+    rates = create_synthetic_dataset()
 ```
 
 ---

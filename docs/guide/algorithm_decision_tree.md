@@ -19,41 +19,44 @@ START: Do you have time series data?
 │
 ├─ NO → Use standard sklearn KFold
 │
-└─ YES → Is your training data limited?
+└─ YES → Do the labels overlap in time (e.g. 5-day forward returns)?
          │
-         ├─ YES (small data) → Use WalkForwardCV (expanding window)
-         │   • Training set grows with each fold
-         │   • Maximizes training data usage
-         │   • Best for: < 500 observations
+         ├─ YES (financial) → Use PurgedKFold or PurgedWalkForward
+         │   • Purging removes the training rows whose labels overlap the test block
+         │   • An embargo removes a further share of rows after it
+         │   • Best for: finance, trading
          │
-         └─ NO (large data) → Is the data generating process stable?
+         └─ NO → Does the relationship change over time (regimes, drift)?
               │
-              ├─ YES (stable) → Use SlidingWindowCV (fixed window)
+              ├─ YES → Use WalkForwardCV(window_type="sliding", window_size=...)
               │   • Fixed-size training window
-              │   • Downweights old data
-              │   • Best for: stable relationships
+              │   • Old data are dropped, not downweighted
+              │   • Best for: large data whose recent past matters most
               │
-              └─ NO (regime changes) → Does overlap matter?
-                   │
-                   ├─ YES (financial) → Use PurgedKFold + embargo
-                   │   • Removes label overlap
-                   │   • Gap prevents info leakage
-                   │   • Best for: finance, trading
-                   │
-                   └─ NO → Use BlockingTimeSeriesSplit
-                        • No overlap between folds
-                        • Simpler than purging
+              └─ NO → Use WalkForwardCV (expanding window, the default)
+                   • Training set grows with each fold
+                   • Maximizes training data usage
+                   • Best for: small data, stable relationships
+
+Autocorrelation that spans many periods → BlockedTimeSeriesCV keeps whole blocks together.
+Tuning hyperparameters as well → NestedWalkForwardCV tunes inside each training window.
 ```
 
 ### Quick Selection Table
 
 | Scenario | CV Method | Key Parameters |
 |----------|-----------|----------------|
-| Standard forecasting | `WalkForwardCV` | `min_train_periods`, `gap` |
-| Non-stationary data | `SlidingWindowCV` | `train_size`, `test_size`, `gap` |
-| Financial returns | `PurgedKFold` | `n_splits`, `embargo`, `pct_embargo` |
-| Irregular timestamps | `GapCrossValidator` | `gap_before`, `gap_after` |
-| Multi-horizon | `MultiHorizonCV` | `horizons=[1, 5, 20]` |
+| Standard forecasting | `WalkForwardCV` | `n_splits`, `horizon`, `extra_gap`, `test_size` |
+| Non-stationary data | `WalkForwardCV(window_type="sliding")` | `window_size`, `test_size`, `horizon` |
+| Financial returns | `PurgedKFold`, `PurgedWalkForward` | `n_splits`, `purge_gap`, `embargo_pct` |
+| Long-memory blocks | `BlockedTimeSeriesCV` | `block_size`, `gap_blocks`, `test_blocks` |
+| Tuning and evaluating | `NestedWalkForwardCV` | `n_outer_splits`, `n_inner_splits`, `horizon` |
+| Several horizons | one `WalkForwardCV(horizon=h)` per horizon | `horizon` |
+
+The separation between training and test is counted in rows. In `WalkForwardCV` it comes from
+`horizon` and `extra_gap`; in the purged splitters from `purge_gap` and `embargo_pct` (a share
+of the rows, not a number of days). See the [CV reference](../api/cv.md) and the
+[financial CV reference](../api/cv_financial.md).
 
 ### Code Examples
 
@@ -64,8 +67,8 @@ from temporalcv.cv_financial import PurgedKFold
 # Expanding window (default choice)
 cv = WalkForwardCV(
     n_splits=5,
-    min_train_periods=100,
-    horizon=1,       # 1-step ahead forecast
+    window_size=100,  # the first fold trains on at least 100 rows
+    horizon=1,        # 1-step ahead forecast
     extra_gap=0,
 )
 
@@ -81,8 +84,8 @@ cv = WalkForwardCV(
 # Financial data (label overlap concerns)
 cv = PurgedKFold(
     n_splits=5,
-    embargo_days=5,
-    pct_embargo=0.01
+    purge_gap=5,       # rows removed on each side of a test block
+    embargo_pct=0.01,  # a further 1% of the rows after it
 )
 ```
 
@@ -97,9 +100,10 @@ START: What are you predicting?
 │
 ├─ Point forecast → Is the series highly autocorrelated?
 │   │
-│   ├─ YES (persistence > 0.9) → Use MASE or Skill Score
+│   ├─ YES (persistence > 0.9) → Use MASE or Theil's U
 │   │   • Compares to naive (random walk) baseline
 │   │   • MASE < 1 means better than naive
+│   │   • MC-SS (skill on moves) beside MAE or MASE, never in their place
 │   │
 │   └─ NO → Use RMSE or MAE
 │       • Consider asymmetric loss if errors have different costs
@@ -111,43 +115,60 @@ START: What are you predicting?
 │
 ├─ Quantile/Interval → Use Pinball Loss or Coverage
 │   │
-│   ├─ Point-in-interval: Use coverage (should be ~95% for 95% CI)
+│   ├─ Point-in-interval: Use coverage (should be ~95% for a 95% interval)
 │   └─ Quantile accuracy: Use pinball loss (asymmetric)
 │
-└─ Probability → Use Log Loss or Brier Score
+└─ Probability of a direction → Use the Brier Score
 ```
 
 ### Metric Selection Table
 
-| Prediction Type | Primary Metric | Why |
-|-----------------|----------------|-----|
-| Price level | **MASE** | Naive-adjusted, scale-free |
-| Returns | **Sharpe-weighted MSE** | Penalizes volatility-adjusted errors |
-| Direction (up/down) | **Directional Accuracy** | + PT test for significance |
-| Volatility | **QLIKE** | Penalizes underestimation |
-| Quantiles | **Pinball Loss** | Proper scoring rule |
-| Intervals | **Coverage + Width** | Both calibration and precision |
+| Prediction Type | Primary Metric | Function | Why |
+|-----------------|----------------|----------|-----|
+| Level of a persistent series | **MASE** | `compute_mase` | Naive-adjusted, scale-free |
+| Changes or returns | **MAE**, with MC-SS beside it | `compute_mae`, `mc_skill_score` | MC-SS alone rewards inflated forecasts ([why](../api/persistence.md#mc-ss-is-not-a-proper-score)) |
+| Direction (up/down) | **Directional Accuracy** | `compute_direction_accuracy` | + PT test for significance |
+| Quantiles | **Pinball Loss** | `compute_pinball_loss` | Proper scoring rule |
+| Intervals | **Coverage + Interval Score** | `compute_quantile_coverage`, `compute_interval_score` | Both calibration and precision |
+| Direction probabilities | **Brier Score** | `compute_direction_brier` | Scores the probability, not only the sign |
 
 ### Code Examples
 
 ```python
-from temporalcv.persistence import compute_persistence_metrics
-from temporalcv.metrics import mase, directional_accuracy
+import numpy as np
+from temporalcv.metrics import compute_mase, compute_naive_error, compute_pinball_loss
+from temporalcv.persistence import compute_direction_accuracy
 from temporalcv.statistical_tests import pt_test
 
-# For persistent series (stock prices, etc.)
-metrics = compute_persistence_metrics(y_test, predictions)
-print(f"MASE: {metrics['mase']:.3f}")  # < 1 is better than naive
+# A persistent series whose changes are partly predictable
+rng = np.random.default_rng(0)
+changes = np.zeros(300)
+for t in range(1, 300):
+    changes[t] = 0.5 * changes[t - 1] + rng.normal()
+y = np.cumsum(changes)
 
-# For direction prediction
-da = directional_accuracy(y_test, predictions)
-pt_result = pt_test(y_test, predictions)
+# Fit the one coefficient on the first 200 points, forecast the last 100 one step ahead
+phi = (changes[:199] @ changes[1:200]) / (changes[:199] @ changes[:199])
+y_train, y_test = y[:200], y[200:]
+last_known = y[199:299]                    # y[t-1] for each test point
+predicted_change = phi * changes[199:299]  # uses changes up to t-1 only
+predictions = last_known + predicted_change
+
+# For persistent series (prices, rates): scale by the naive error of the training data
+score = compute_mase(predictions, y_test, compute_naive_error(y_train))
+print(f"MASE: {score:.3f}")  # < 1 is better than naive
+
+# For direction prediction: compare changes, not levels
+actual_change = y_test - last_known
+da = compute_direction_accuracy(predicted_change, actual_change)
+pt_result = pt_test(actual_change, predicted_change)
 print(f"Directional Accuracy: {da:.1%}")
 print(f"PT test p-value: {pt_result.pvalue:.4f}")
 
 # For quantile forecasts
-from temporalcv.metrics import pinball_loss
-loss = pinball_loss(y_test, quantile_preds, tau=0.95)
+quantile_preds = predictions + 1.645  # the 95% quantile under unit-variance normal errors
+loss = compute_pinball_loss(y_test, quantile_preds, tau=0.95)
+print(f"Pinball loss at 0.95: {loss:.3f}")
 ```
 
 ---
@@ -161,8 +182,8 @@ START: Comparing forecast accuracy?
 │
 ├─ Equal complexity models → Use DM test
 │   │
-│   └─ Is h > 1 (multi-step)? → Apply Harvey adjustment
-│       cv = dm_test(e1, e2, h=h, harvey_correction=True)
+│   └─ Is h > 1 (multi-step)? → Pass the horizon; the Harvey adjustment is on by default
+│       result = dm_test(e1, e2, h=h, harvey_correction=True)
 │
 ├─ Nested models (Model B = Model A + features)
 │   │
@@ -170,52 +191,66 @@ START: Comparing forecast accuracy?
 │       • DM test is biased for nested models
 │       • CW adjusts for "noise estimation" under null
 │
-├─ Multiple models (>2) → Use Model Confidence Set (MCS)
+├─ Multiple models (>2)
 │   │
-│   └─ Returns set of "best" models (statistically equivalent)
+│   ├─ All pairs → compare_multiple_models (pairwise DM tests, Holm's correction)
+│   └─ Many models against one benchmark → reality_check_test or spa_test
 │
 └─ Conditional accuracy → Use Giacomini-White test
     │
-    └─ Tests if accuracy varies by conditioning variable
-        • E.g., "Is model A better during recessions?"
+    └─ Tests if the loss difference is predictable from its own past
+        • E.g., "Does model A's advantage come and go?"
 ```
 
 ### Test Selection Table
 
 | Comparison | Test | When to Use |
 |------------|------|-------------|
-| Model A vs B (equal) | **DM test** | Standard pairwise comparison |
-| Model A vs B (nested) | **CW test** | B = A + extra features |
-| Models A, B, C, ... | **MCS** | Multiple comparison |
-| Conditional | **GW test** | Accuracy varies by state |
-| Direction only | **PT test** | Sign prediction |
+| Model A vs B (equal) | **DM test** (`dm_test`) | Standard pairwise comparison |
+| Model A vs B (nested) | **CW test** (`cw_test`) | B = A + extra features |
+| Models A, B, C, ... | **Pairwise DM with Holm** (`compare_multiple_models`) | Every pair |
+| Many models vs a benchmark | **Reality Check, SPA** (`reality_check_test`, `spa_test`) | Data-snooping control |
+| Conditional | **GW test** (`gw_test`) | Accuracy varies over time |
+| Direction only | **PT test** (`pt_test`) | Sign prediction |
 
 ### Code Examples
 
 ```python
+import numpy as np
 from temporalcv.statistical_tests import dm_test, cw_test, pt_test
+
+# Model A is the restricted model; model B adds a feature to it
+rng = np.random.default_rng(0)
+n = 200
+feature = rng.normal(size=n)
+y_true = 0.4 * feature + rng.normal(size=n)
+predictions_model_a = np.zeros(n)        # restricted: no feature
+predictions_model_b = 0.4 * feature      # unrestricted: uses the feature
+errors_model_a = y_true - predictions_model_a
+errors_model_b = y_true - predictions_model_b
 
 # Standard comparison (non-nested models)
 result = dm_test(
     errors_model_a,
     errors_model_b,
-    h=5,  # 5-step ahead
-    harvey_correction=True
+    h=1,  # pass the forecast horizon; h=5 for 5-step ahead forecasts
+    harvey_correction=True,
 )
 print(f"DM statistic: {result.statistic:.3f}")
 print(f"p-value: {result.pvalue:.4f}")
 
-# Nested models (Model B adds features to Model A)
+# Nested models (Model B adds features to Model A): errors and predictions of both
 result = cw_test(
-    y_true,
-    predictions_model_a,
-    predictions_model_b,
-    h=1
+    errors_unrestricted=errors_model_b,
+    errors_restricted=errors_model_a,
+    predictions_unrestricted=predictions_model_b,
+    predictions_restricted=predictions_model_a,
+    h=1,
 )
-print(f"CW statistic: {result.statistic:.3f}")
+print(f"CW statistic: {result.statistic:.3f}")  # negative: the larger model has the lower adjusted loss
 
 # Directional accuracy
-result = pt_test(y_true, predictions)
+result = pt_test(y_true, predictions_model_b)
 print(f"PT statistic: {result.statistic:.3f}")
 ```
 
@@ -292,7 +327,7 @@ elif report.status == "WARN":
 2. CHOOSE CV METHOD
    │
    ├─ Small data? → WalkForwardCV (expanding)
-   ├─ Regime changes? → SlidingWindowCV (fixed)
+   ├─ Regime changes? → WalkForwardCV(window_type="sliding")
    └─ Financial? → PurgedKFold (with embargo)
 
 3. CHOOSE METRIC
@@ -309,7 +344,7 @@ elif report.status == "WARN":
    │
    ├─ Two equal models? → DM test
    ├─ Nested models? → CW test
-   └─ Many models? → MCS
+   └─ Many models? → compare_multiple_models, or spa_test against a benchmark
 
 6. DEPLOY
    │
@@ -327,9 +362,9 @@ elif report.status == "WARN":
 * - CV Method
   - `WalkForwardCV`
   - `PurgedKFold` for finance
-* - Gap Parameter
-  - `gap = forecast_horizon`
-  - `gap = 0` only for h=1
+* - Separation
+  - `horizon = forecast horizon`
+  - Add `extra_gap` when a feature or the target reaches further
 * - Primary Metric
   - MASE
   - Directional Accuracy for sign prediction

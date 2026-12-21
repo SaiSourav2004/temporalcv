@@ -24,27 +24,31 @@ pip install temporalcv[compare]  # For statsforecast adapters
 Result from a single model run:
 
 ```python
-@dataclass
+@dataclass(frozen=True)
 class ModelResult:
     model_name: str
+    package: str                # "temporalcv", "statsforecast", ...
+    metrics: dict[str, float]   # "mae", "rmse", "mape", "direction_accuracy"
     predictions: np.ndarray
-    actuals: np.ndarray
-    mae: float
-    rmse: float
-    mape: Optional[float]
-    direction_accuracy: Optional[float]
+    runtime_seconds: float
+    model_params: Optional[dict[str, Any]] = None
 ```
+
+A metric is read with `result.get_metric("mae")` or `result.metrics["mae"]`; the metrics are
+not attributes. `get_metric` raises `KeyError` naming the metrics that are present.
 
 ### `ComparisonResult`
 
 Result from comparing models on a single dataset:
 
 ```python
-@dataclass
+@dataclass(frozen=True)
 class ComparisonResult:
     dataset_name: str
     models: List[ModelResult]
-    best_model: str  # best by the primary metric (MAE by default)
+    primary_metric: str  # the metric that ranks the models ("mae" by default)
+    best_model: str      # computed: the best model by the primary metric
+    statistical_tests: Optional[dict[str, Any]] = None  # DM tests against the best model
 ```
 
 `best_model`, `get_ranking()` and `compare_to_baseline` read `direction_accuracy` as
@@ -60,12 +64,25 @@ Abstract base class for model adapters:
 
 ```python
 class ForecastAdapter(ABC):
+    @property
     @abstractmethod
-    def fit(self, values: np.ndarray) -> None: ...
+    def model_name(self) -> str: ...
+
+    @property
+    @abstractmethod
+    def package_name(self) -> str: ...
 
     @abstractmethod
-    def predict(self, horizon: int) -> np.ndarray: ...
+    def fit_predict(
+        self,
+        train_values: np.ndarray,
+        test_size: int,
+        horizon: int,
+    ) -> np.ndarray: ...
 ```
+
+An adapter has one method, `fit_predict`: it fits on `train_values` and returns `test_size`
+predictions. There is no separate `fit` or `predict`.
 
 ## Usage
 
@@ -82,7 +99,7 @@ dataset = create_synthetic_dataset(n_obs=200)
 result = run_comparison(dataset, [NaiveAdapter()])
 
 print(f"Best model: {result.best_model}")
-print(f"MAE: {result.models[0].mae:.4f}")
+print(f"MAE: {result.models[0].get_metric('mae'):.4f}")
 ```
 
 ### Multiple Model Comparison
@@ -103,7 +120,7 @@ adapters = [
 result = run_comparison(dataset, adapters)
 
 for model in result.models:
-    print(f"{model.model_name}: MAE={model.mae:.4f}")
+    print(f"{model.model_name}: MAE={model.get_metric('mae'):.4f}")
 ```
 
 ### With Statsforecast (optional)
@@ -113,48 +130,61 @@ from temporalcv.compare import StatsforecastAdapter
 
 # Wrap statsforecast models
 adapters = [
-    StatsforecastAdapter("naive"),
-    StatsforecastAdapter("ses"),
-    StatsforecastAdapter("ets"),
+    StatsforecastAdapter("Naive"),
+    StatsforecastAdapter("AutoETS"),
+    StatsforecastAdapter("AutoTheta"),
 ]
 
 result = run_comparison(dataset, adapters)
 ```
 
+The model is one of `"AutoARIMA"`, `"AutoETS"`, `"Naive"`, `"SeasonalNaive"`,
+`"HistoricAverage"`, `"WindowAverage"`, `"AutoTheta"`, `"CrostonClassic"`, `"ADIDA"` and
+`"IMAPA"`, spelled as statsforecast spells it. Any other name raises `ValueError`.
+
 ### Benchmark Suite
 
 ```python
 from temporalcv.compare import run_benchmark_suite
-from temporalcv.benchmarks import load_m3
 
 # Run across multiple datasets
-datasets = [load_m3(cat) for cat in ["monthly", "quarterly"]]
+datasets = [
+    create_synthetic_dataset(n_obs=200, seed=42),
+    create_synthetic_dataset(n_obs=300, seed=1),
+]
 
 report = run_benchmark_suite(
     datasets=datasets,
     adapters=[NaiveAdapter(), SeasonalNaiveAdapter(season_length=12)],
 )
 
-print(report.summary())
+print(report.summary["wins_by_model"])  # {'Naive': 1, 'SeasonalNaive_12': 1}
+print(report.to_markdown())
 ```
+
+`summary` is a dictionary (`n_datasets`, `wins_by_model`, `mean_metrics_by_model`), not a
+method. Any list of datasets works, for example `[load_m3("monthly"), load_m3("quarterly")]`
+with the `monash` extra installed.
 
 ### Compare to Baseline
 
 ```python
 from temporalcv.compare import compare_to_baseline
-from temporalcv import dm_test
 
-# Quick comparison with DM test
-result = compare_to_baseline(
-    predictions=my_model_preds,
-    actuals=actuals,
-    baseline_preds=naive_preds,
-    horizon=1,
-)
+# One model against a baseline (NaiveAdapter unless baseline_adapter is given)
+result = compare_to_baseline(dataset, SeasonalNaiveAdapter(season_length=12))
 
-print(f"DM statistic: {result.dm_statistic:.3f}")
-print(f"p-value: {result.dm_pvalue:.4f}")
+print(f"{result['model_name']} MAE: {result['model_mae']:.4f}")
+print(f"{result['baseline_name']} MAE: {result['baseline_mae']:.4f}")
+print(f"Improvement: {result['improvement_pct']:.1f}%")
+print(f"Better than the baseline: {result['model_is_better']}")
 ```
+
+`compare_to_baseline` takes a dataset and an adapter, not arrays of predictions, and returns
+a dictionary: `model_name`, `baseline_name`, `model_<metric>`, `baseline_<metric>`,
+`improvement_pct`, `model_is_better` and `statistical_tests` (the DM test against the better
+of the two, or `None`). To test two arrays of forecast errors directly, use
+[`dm_test`](statistical_tests.md).
 
 ## Built-in Adapters
 
@@ -163,11 +193,13 @@ print(f"p-value: {result.dm_pvalue:.4f}")
 Random walk (persistence) baseline: ŷ[t+1] = y[t]
 
 ```python
+import numpy as np
 from temporalcv.compare import NaiveAdapter
 
+train_values = np.arange(40.0)
+
 naive = NaiveAdapter()
-naive.fit(train_values)
-preds = naive.predict(horizon=12)
+preds = naive.fit_predict(train_values, test_size=12, horizon=1)  # twelve times 39.0
 ```
 
 ### SeasonalNaiveAdapter
@@ -178,8 +210,7 @@ Seasonal naive baseline: ŷ[t+s] = y[t]
 from temporalcv.compare import SeasonalNaiveAdapter
 
 snaive = SeasonalNaiveAdapter(season_length=12)
-snaive.fit(train_values)
-preds = snaive.predict(horizon=12)
+preds = snaive.fit_predict(train_values, test_size=12, horizon=1)  # 28.0, 29.0, ..., 39.0
 ```
 
 ## Best Practices

@@ -395,7 +395,7 @@ def test_gate_halt():
         extra_gap=0
     )
     assert gate.status == GateStatus.HALT
-    assert "actual_gap (2) < required_gap (5)" in gate.message
+    assert "Gap 2 < required 5" in gate.message
 ```
 
 ### Testing Statistical Tests
@@ -403,20 +403,22 @@ def test_gate_halt():
 ```python
 def test_dm_test_identical_models():
     """DM test p-value = 1.0 for identical predictions."""
-    errors1 = np.array([0.1, -0.2, 0.3, -0.1])
+    errors1 = np.tile([0.1, -0.2, 0.3, -0.1], 10)  # dm_test needs at least 30 errors
     errors2 = errors1.copy()  # Identical
 
-    result = dm_test(errors1, errors2, horizon=1)
+    # The loss differences are all zero, so their variance is zero: the test warns
+    with pytest.warns(UserWarning, match="variance is non-positive"):
+        result = dm_test(errors1, errors2, h=1)
 
-    assert result.statistic == 0.0
+    assert np.isnan(result.statistic)  # no statistic without a variance
     assert result.pvalue == 1.0
 
 def test_dm_test_significantly_different():
     """DM test detects significant difference."""
     errors1 = np.zeros(100)  # Perfect model
-    errors2 = np.random.randn(100)  # Random errors
+    errors2 = np.random.default_rng(0).standard_normal(100)  # Random errors
 
-    result = dm_test(errors1, errors2, horizon=1)
+    result = dm_test(errors1, errors2, h=1)
 
     assert result.pvalue < 0.01  # Highly significant
 ```
@@ -437,16 +439,20 @@ For new features, follow the **Red-Green-Refactor** cycle:
 # Step 1: RED - Write test first
 def test_gate_residual_autocorrelation_pass():
     """Gate passes when residuals are white noise."""
-    residuals = np.random.randn(100)  # White noise
+    residuals = np.random.default_rng(0).standard_normal(100)  # White noise
     gate = gate_residual_diagnostics(residuals)
     assert gate.status == GateStatus.PASS
 
 # Step 2: GREEN - Implement
 def gate_residual_diagnostics(residuals):
-    from scipy.stats import acorr_ljungbox
-    lb_stat, lb_pvalue = acorr_ljungbox(residuals, lags=10)
-    status = GateStatus.PASS if lb_pvalue[-1] > 0.05 else GateStatus.HALT
-    return GateResult(status=status, message=f"Ljung-Box p={lb_pvalue[-1]:.3f}")
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+    lb_pvalue = float(acorr_ljungbox(residuals, lags=[10])["lb_pvalue"].iloc[0])
+    status = GateStatus.PASS if lb_pvalue > 0.05 else GateStatus.HALT
+    return GateResult(
+        name="residual_diagnostics",
+        status=status,
+        message=f"Ljung-Box p={lb_pvalue:.3f}",
+    )
 
 # Step 3: REFACTOR - Add edge cases, improve implementation
 ```
