@@ -78,7 +78,8 @@ def import_arch(submodule: str, *, needed_by: str) -> ModuleType:
     ------
     ImportError
         If arch is not installed, or if the installed version is below 9.0. The
-        tests are checked against arch 9; an older version is not used.
+        tests are checked against arch 9; an older version is not used. arch 8.0.0
+        returns the same SPA p-values with and without studentization.
 
     Examples
     --------

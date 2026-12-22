@@ -17,7 +17,9 @@ For the three tests delegated to arch, the scripts and their outputs are in
   It brings arch 9.0 or later, below 10. `spa_test`, `reality_check_test` and `pp_test` are
   computed by arch from this release and need it; `compute_local_volatility(method="garch")` uses
   it as before. The `all` extra includes it. The three tests are checked against arch 9: with an
-  older arch installed they raise `ImportError` naming the installed version.
+  older arch installed they raise `ImportError` naming the installed version. arch 8.0.0 returns
+  the same SPA p-values with and without studentization (0.004, 0.004 and 0.448 on one data
+  set, where arch 9.0.0 returns 0.006, 0.006 and 0.008 with it).
 - **`SPATestResult.pvalue_upper`**, Hansen's upper p-value: every model is recentred at zero in
   the bootstrap. The three p-values are ordered, `pvalue_lower <= pvalue_consistent <= pvalue_upper`.
   `SPATestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key. It is the last field of the
