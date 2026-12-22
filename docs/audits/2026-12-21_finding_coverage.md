@@ -102,6 +102,12 @@ kind, are not fixed, and are not on it:
 | 16 X11, X12 | The comparison runner | It pools all series before the DM test, and uses a seasonal period of 12 for every frequency. The page's row for the M4 table names the forecast origins only, and the runner is public | scheduled (#99) |
 | 04 STAT-19 | Tests that use a HAC variance with an automatic bandwidth | Rejection in 8% to 15% of runs at a nominal 5% for persistent series. The audit's numbers; not re-run here | scheduled (#56) |
 
+**Since this check (2026-12-21, commit `24d6c8e` of PR #120).** The release's Known issues page now lists
+all of them: nine new rows (the eight findings without coverage, and 04 STAT-19 under #56), and two more
+defects each in the rows of `spa_test` (04 STAT-09) and of the M4 table (16 X11, X12). Each new row was
+measured again on the 2.5.0 tree; where its numbers differ from this page's (04 STAT-21: 57.0% of 300 runs
+there, 63.5% of 400 here), the runs differ. The rows of `gw_test` and `pt_test` no longer link #80 and #79.
+
 Two more are of a nearby kind and are left to judgment: 03 CODE-17 (`select_lag_aic(max_lag=10**6)` on 60
 rows searches up to lag 29 and says nothing) and 03 CODE-11 (`predict_interval` returns arrays that share
 memory with the caller's input).
