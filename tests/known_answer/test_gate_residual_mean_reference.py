@@ -87,8 +87,8 @@ class TestTheStatistic:
         result = _mean_zero_test(x, max_order=0)
 
         assert result["ar_order"] == 0
-        assert result["statistic"] == pytest.approx(expected.statistic, rel=1e-10)
-        assert result["p_value"] == pytest.approx(expected.pvalue, rel=1e-10)
+        assert result["statistic"] == pytest.approx(expected.statistic, rel=1e-10, abs=0)
+        assert result["p_value"] == pytest.approx(expected.pvalue, rel=1e-10, abs=0)
         assert result["degrees_of_freedom"] == len(x) - 1
 
     @pytest.mark.parametrize("name", list(SERIES))
