@@ -76,6 +76,7 @@ import functools
 import itertools
 import math
 import numbers
+import sys
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -84,6 +85,7 @@ from typing import Any, ClassVar, Literal, NamedTuple, SupportsInt, TypeVar, cas
 
 import numpy as np
 from scipy import stats
+from scipy.linalg import solve_triangular
 
 from temporalcv._optional import arch_scale, import_arch
 from temporalcv._serialization import _jsonify, result_to_dict
@@ -235,23 +237,45 @@ class GWTestResult:
     Attributes
     ----------
     statistic : float
-        GW test statistic (T × R², asymptotically χ²(q) under H0)
+        GW test statistic, asymptotically χ²(q) under H0. At ``horizon = 1`` it is
+        n × R²; at a longer horizon it is the Wald statistic with a covariance
+        that allows for correlation up to lag ``horizon - 1``.
     pvalue : float
         P-value for the test
     r_squared : float
-        R-squared from auxiliary regression (predictability of loss differential)
+        Uncentered R-squared of the regression of one on the products of the
+        instruments and the loss differential. The statistic is ``n * r_squared``
+        only at ``horizon = 1``.
     n : int
-        Effective sample size (after lag adjustment)
+        Effective sample size: the observations that have all their instruments
     n_lags : int
-        Number of lags used in conditioning set (τ)
+        Number of lagged loss differentials among the instruments
     q : int
-        Degrees of freedom (1 + n_lags)
+        Degrees of freedom: the number of products of instruments and loss
+        differential, 1 + n_lags, less those that are combinations of the others
+        in the sample, and 0 where the loss differential is zero in every period
+        tested (since 2.6.0; 1 + n_lags in every case before)
     loss : str
         Loss function used ("squared" or "absolute")
     alternative : str
         Alternative hypothesis ("two-sided", "less", "greater")
     mean_loss_diff : float
-        Mean loss differential (positive = model 1 has higher loss)
+        Mean loss differential over the ``n`` periods tested (positive = model 1
+        has higher loss), of the differentials as the test forms them: each is
+        rounded in the unit of its period, and is zero where it is within the
+        precision of the losses. It is computed relative to the largest
+        differential, in two passes, and is within ``(n + 2) * eps`` times the
+        root mean square of the differentials about their mean, and ``eps`` of
+        itself, of their exact mean; a differential below ``2**-1022`` of the
+        largest may first lose its last digits. Where the exact mean may be below
+        ``2**-1021``, or is within its precision of zero, it is that mean rounded
+        once: below the smallest normal float, ``2**-1022``, a subnormal float or
+        a zero of the mean's sign. The one-sided alternatives take their
+        direction from the mean, where it is beyond its precision. Through 2.5.0
+        it included the first ``n_lags`` periods, which are instruments only.
+    horizon : int
+        Forecast horizon the test was run for. The instruments are the loss
+        differentials known ``horizon`` periods before each observation.
 
     Notes
     -----
@@ -272,7 +296,7 @@ class GWTestResult:
          Ability. Econometrica, 74(6), 1545-1578.
     """
 
-    SCHEMA_VERSION: ClassVar[int] = 1
+    SCHEMA_VERSION: ClassVar[int] = 2
 
     statistic: float
     pvalue: float
@@ -283,6 +307,7 @@ class GWTestResult:
     loss: str
     alternative: str
     mean_loss_diff: float
+    horizon: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable mapping of this result."""
@@ -299,7 +324,11 @@ class GWTestResult:
             if self.pvalue < 0.10
             else ""
         )
-        return f"GW({self.n_lags}): {self.statistic:.3f} (p={self.pvalue:.4f}, R²={self.r_squared:.3f}){sig}"
+        horizon = "" if self.horizon == 1 else f", h={self.horizon}"
+        return (
+            f"GW({self.n_lags}{horizon}): {self.statistic:.3f} "
+            f"(p={self.pvalue:.4f}, R²={self.r_squared:.3f}){sig}"
+        )
 
     @property
     def significant_at_05(self) -> bool:
@@ -1017,12 +1046,15 @@ class _Centring(NamedTuple):
         A bound on the difference between the mean subtracted and the exact mean.
     sum_of_squares : float
         The sum of squares of ``values``.
+    mean_error : float
+        A bound on the difference between ``mean`` and the exact mean.
     """
 
     values: np.ndarray
     mean: float
     shift: float
     sum_of_squares: float
+    mean_error: float
 
 
 @_underflow_ignored
@@ -1056,15 +1088,18 @@ def _centred(d: np.ndarray) -> _Centring:
     # rounds each value by at most eps/2 of |second| more than of the value itself.
     shift = (n + 2) * eps * (math.sqrt(sum_of_squares / n) + abs(second))
     mean = first + second
+    mean_error = shift + eps * abs(mean)  # the mean subtracted, and the sum of its parts
     if sum_of_squares == 0.0:
         mean = float(d[0])  # every value is the mean
+        mean_error = eps * abs(mean)
     elif abs(mean) <= 1e4 * shift:
         # One sum, exactly rounded, in whatever order the values come
         values = itertools.chain.from_iterable(
             d[i : i + 65536].tolist() for i in range(0, n, 65536)
         )
         mean = math.fsum(values) / n
-    return _Centring(centred, mean, shift, sum_of_squares)
+        mean_error = eps * abs(mean)  # the sum rounded once, and the division
+    return _Centring(centred, mean, shift, sum_of_squares, mean_error)
 
 
 def _precision_bounds(
@@ -1115,7 +1150,7 @@ def _precision_bounds(
     Centred values of 1 and -1, each known to 0.01, one lag:
 
     >>> import numpy as np
-    >>> centring = _Centring(np.array([1.0, -1.0]), 0.0, 0.0, 2.0)
+    >>> centring = _Centring(np.array([1.0, -1.0]), 0.0, 0.0, 2.0, 0.0)
     >>> threshold, _ = _precision_bounds(2, 1, centring, 2e-4)
     >>> round(threshold, 6)  # 2 * sqrt(2e-4) * sqrt(2) + 2e-4
     0.0402
@@ -1181,7 +1216,7 @@ def _gradient_threshold(
 
     >>> import numpy as np
     >>> c = np.tile([-1.0, 1.0], 50)
-    >>> centring = _Centring(c, 0.0, 0.0, 100.0)
+    >>> centring = _Centring(c, 0.0, 0.0, 100.0, 0.0)
     >>> u = np.full(100, 0.01)
     >>> round(_gradient_threshold(centring, u, 2, True), 4)  # K c is -0.5 and 0.5 at the ends
     0.02
@@ -2134,18 +2169,1228 @@ def dm_test(
 # =============================================================================
 
 
+def _products_over_largest_power(
+    a: np.ndarray, a_powers: np.ndarray, b: np.ndarray, b_powers: np.ndarray
+) -> np.ndarray:
+    """
+    ``(a * 2**a_powers) * (b * 2**b_powers)`` divided by the power of two above its largest.
+
+    ``a`` and ``b`` are at most 1 in magnitude and, where not zero, at least ``2**-55``, as
+    the values of ``_gw_differential`` and the constant 1 are: ``a * b`` is then a normal
+    float, and the powers carry the scale. No product is lost below the smallest float or
+    beyond the largest, and a product loses digits only where it is below ``2**-1022`` of
+    the largest. Zeros where every product is zero.
+
+    Examples
+    --------
+    Products of ``0.5 * 2**1200`` and ``0.5 * 2**-2000`` with 1, which the floats give as
+    infinity and 0:
+
+    >>> import numpy as np
+    >>> halves, ones = np.full(2, 0.5), np.ones(2)
+    >>> powers, zeros = np.array([1200, -2000], dtype=np.int32), np.zeros(2, dtype=np.int32)
+    >>> _products_over_largest_power(halves, powers, ones, zeros).tolist()
+    [0.5, 0.0]
+    """
+    product = a * b  # at least 2**-110 in magnitude, or zero
+    shift = _shift_below_largest(product, a_powers + b_powers)
+    if shift is None:
+        return np.zeros(product.shape)
+    return np.asarray(np.ldexp(product, shift))
+
+
+def _shift_below_largest(product: np.ndarray, exponent: np.ndarray) -> np.ndarray | None:
+    """
+    The powers of two that take ``product * 2**exponent`` below the power above its largest.
+
+    ``None`` where every product is zero.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _shift_below_largest(np.array([0.75, 0.5]), np.array([3, 1])).tolist()
+    [0, -2]
+    """
+    largest = _largest_power(product, exponent)
+    if largest is None:
+        return None
+    return np.asarray(exponent - largest)
+
+
+def _largest_power(product: np.ndarray, exponent: np.ndarray) -> int | None:
+    """
+    The power of two above the largest of ``product * 2**exponent``; ``None`` where all are 0.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _largest_power(np.array([0.75, 0.5]), np.array([3, 1]))
+    3
+    """
+    nonzero = product != 0.0
+    if not np.any(nonzero):
+        return None
+    return int(np.max(exponent[nonzero] + np.frexp(product[nonzero])[1]))
+
+
+def _significands(values: np.ndarray, powers: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    ``values * 2**powers`` as Python integers ``m`` and powers of two ``e``, ``m * 2**e``,
+    exactly: each nonzero value keeps its 53 bits, and a zero is 0.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> m, e = _significands(np.array([0.75, 0.0]), np.array([2, 5]))
+    >>> [int(x) * 2.0 ** int(p) for x, p in zip(m, e)]
+    [3.0, 0.0]
+    """
+    fractions, exponents = np.frexp(values)
+    integers = np.ldexp(fractions, 53).astype(np.int64).astype(object)
+    return integers, exponents.astype(np.int64) - 53 + powers.astype(np.int64)
+
+
+@_underflow_ignored
+def _gw_differential(
+    errors_1: np.ndarray, errors_2: np.ndarray, loss: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    The loss differential of each period as ``values * 2**powers``, its uncertainty in
+    the same unit, and the periods taken as zero for their precision. A period whose
+    differential is within its uncertainty of zero, an exact tie included, has equal
+    losses, and its uncertainty is returned as zero.
+
+    Each period's two errors are divided by the power of two above the larger of them, an
+    exact step, so that its differential neither overflows nor vanishes whatever the sizes
+    of the other periods; ``values`` are below 1 in magnitude. For squared loss the
+    differential is ``(e1 - e2) * (e1 + e2)``, as in ``_scaled_loss_differential``, whose
+    values are these divided by other powers of two. Each error is taken as known to one
+    unit in its last place, as in ``dm_test``: a period whose differential is not above
+    the uncertainty that this gives it is zero.
+
+    Raises
+    ------
+    ValueError
+        If an error is NaN or infinite, or if the differential of a period is beyond the
+        largest float in the unit of the losses.
+
+    Examples
+    --------
+    Squared errors of 3 and 1, of 2**-600 and 0, and of 1 and 1 + eps: 8, 2**-1200, and
+    a difference within the precision of the losses.
+
+    >>> import numpy as np
+    >>> values, powers, uncertainty, rounded = _gw_differential(
+    ...     np.array([3.0, 2.0**-600, 1.0]), np.array([1.0, 0.0, 1.0 + 2.0**-52]), "squared"
+    ... )
+    >>> values.tolist(), powers.tolist(), rounded.tolist()
+    ([0.5, 0.25, 0.0], [4, -1198, 2], [False, False, True])
+    >>> bool(uncertainty[0] > 0.0), float(uncertainty[2])  # the third is taken as zero
+    (True, 0.0)
+    """
+    _largest_magnitude(errors_1, "errors_1")
+    _largest_magnitude(errors_2, "errors_2")
+    first, second = np.abs(errors_1), np.abs(errors_2)
+    unit = np.frexp(np.maximum(first, second))[1]  # 0 where both errors are zero
+    a, b = np.ldexp(first, -unit), np.ldexp(second, -unit)
+    eps = float(np.finfo(float).eps)
+    if loss == "absolute":
+        values, powers = a - b, unit
+        uncertainty = 2.0 * eps * (a + b)
+    else:
+        # (|e1| - |e2|)(|e1| + |e2|) has the factors of (e1 - e2)(e1 + e2), rounded alike
+        values, powers = (a - b) * (a + b), 2 * unit
+        uncertainty = 6.0 * eps * (a * a + b * b)
+        large = (unit > 512) & (values != 0.0)  # only these can overflow
+        if np.any(large) and np.max(powers[large] + np.frexp(values[large])[1]) > 1024:
+            raise ValueError(_NOT_FINITE)
+    # Below 2**-1022 an error is known to 2**-1074, more than eps times its size (see
+    # _Differential). Where the larger error of a period is at least 2**-961 that excess
+    # is below half a unit in the last place of the uncertainty, which it cannot change.
+    tiny = np.flatnonzero(unit < -960)
+    if tiny.size:
+        _add_subnormal_excess(uncertainty, tiny, first, second, unit, loss)
+    rounded = (values != 0.0) & (np.abs(values) <= uncertainty)
+    equal = np.abs(values) <= uncertainty
+    return np.where(rounded, 0.0, values), powers, np.where(equal, 0.0, uncertainty), rounded
+
+
+def _add_subnormal_excess(
+    uncertainty: np.ndarray,
+    periods: np.ndarray,
+    first: np.ndarray,
+    second: np.ndarray,
+    unit: np.ndarray,
+    loss: str,
+) -> None:
+    """
+    Add, in the given periods, what errors below ``2**-1022`` add to the uncertainty.
+
+    As in ``_each_uncertainty``: an error known to ``eps |e| + x``, with ``x`` at most
+    ``2**-1074``, has an absolute loss known to that, and a square known to
+    ``2 eps e**2 + (eps e)**2 + x (2 |e| + 2 eps |e| + x)``. Each period is in its own unit
+    ``2**unit``.
+
+    Examples
+    --------
+    Errors of ``2**-1074`` and 0, in the unit ``2**-1073``: each is known to ``2**-1074``,
+    half the unit.
+
+    >>> import numpy as np
+    >>> uncertainty = np.zeros(1)
+    >>> sizes, unit = np.array([2.0**-1074]), np.array([-1073])
+    >>> _add_subnormal_excess(uncertainty, np.array([0]), sizes, np.zeros(1), unit, "absolute")
+    >>> uncertainty.round(12).tolist()
+    [1.0]
+    """
+    sizes_1, sizes_2, small = first[periods], second[periods], unit[periods]
+    excess_1, excess_2 = _subnormal_excess(sizes_1, small), _subnormal_excess(sizes_2, small)
+    if loss == "absolute":
+        uncertainty[periods] += excess_1 + excess_2
+        return
+    eps = float(np.finfo(float).eps)
+    a, b = np.ldexp(sizes_1, -small), np.ldexp(sizes_2, -small)
+    last = np.ldexp(1.0, -1074 - small)  # 2**-1074 in the unit of the period
+    uncertainty[periods] += excess_1 * ((2.0 + 2.0 * eps) * a + last)
+    uncertainty[periods] += excess_2 * ((2.0 + 2.0 * eps) * b + last)
+
+
+def _exact_mean_as_float(values: np.ndarray, powers: np.ndarray) -> float:
+    """
+    The mean of ``values * 2**powers``, rounded once to the nearest float.
+
+    Each value is an integer times a power of two: the integers of each power are added
+    exactly, the sums are combined at the lowest power, and the quotient by the number of
+    values is rounded once (a zero takes the sign of the mean).
+
+    Examples
+    --------
+    Thirty differentials of ``2**-1074`` and thirty of ``2**-1130``: the mean is just
+    above half the smallest float, and rounds up to it.
+
+    >>> import numpy as np
+    >>> values = np.full(60, 0.5)
+    >>> powers = np.repeat(np.array([-1073, -1129], dtype=np.int32), 30)
+    >>> _exact_mean_as_float(values, powers) == 2.0**-1074
+    True
+    """
+    nonzero = values != 0.0
+    if not np.any(nonzero):
+        return 0.0
+    fractions, exponents = np.frexp(values[nonzero])
+    mantissas = np.ldexp(fractions, 53).astype(np.int64)
+    exponents = exponents.astype(np.int64) - 53 + powers[nonzero].astype(np.int64)
+    order = np.argsort(exponents, kind="stable")
+    unique, starts = np.unique(exponents[order], return_index=True)
+    lowest = int(unique[0])
+    total = 0
+    for exponent, group in zip(unique.tolist(), np.split(mantissas[order], starts[1:])):
+        total += sum(group.tolist()) << (exponent - lowest)
+    return float(Fraction(total, values.size) * Fraction(2) ** lowest)
+
+
+@_underflow_ignored
+def _mean_over_largest_power(
+    values: np.ndarray, powers: np.ndarray, uncertainty: np.ndarray
+) -> tuple[float, int, float]:
+    """
+    The mean of ``values * 2**powers``, as a float and a power of two, and its precision.
+
+    The values are first taken relative to the power of two above the largest of them, so
+    that the sign and the digits of the mean survive where the mean itself is beyond the
+    floats; a value below ``2**-1074`` of the largest is lost. The precision is the mean
+    of the uncertainties of the values (``uncertainty``, in the unit of each value), the
+    error of the mean that ``_centred`` reports, and what the scaling can lose, in the same
+    unit as the mean: a mean within it of zero has a sign that the data do not decide. It is
+    infinite where an uncertainty is beyond the floats in that unit. ``(0.0, 0, 0.0)``
+    where every value is zero.
+
+    Examples
+    --------
+    Three differentials of ``2**-1076``, which the floats give as 0, and one of 0, each
+    known to ``2**-1080``: a mean of ``0.375 * 2**-1075``, known to about ``2**-5`` in
+    that unit.
+
+    >>> import numpy as np
+    >>> mean, power, precision = _mean_over_largest_power(
+    ...     np.array([0.25, 0.25, 0.25, 0.0]), np.full(4, -1074), np.full(4, 2.0**-6)
+    ... )
+    >>> mean, power, round(precision, 6)
+    (0.375, -1075, 0.03125)
+    """
+    nonzero = values != 0.0
+    if not np.any(nonzero):
+        return 0.0, 0, 0.0
+    largest = int(np.max(powers[nonzero] + np.frexp(values[nonzero])[1]))
+    centring = _centred(np.ldexp(values, powers - largest))
+    n, eps = values.size, float(np.finfo(float).eps)
+    with np.errstate(over="ignore"):  # an uncertainty beyond the floats: no direction
+        known = float(np.sum(np.ldexp(uncertainty, powers - largest))) * (1 + n * eps) / n
+    # The scaled values and uncertainties lose at most 2**-1074 each below the floats.
+    precision = known + centring.mean_error + 2.0**-1073
+    return centring.mean, largest, precision
+
+
+@_underflow_ignored
+def _gw_products(values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: int) -> np.ndarray:
+    """
+    Products of the instruments and the loss differential, for the Giacomini-White test.
+
+    The loss differential is ``d = values * 2**powers`` (see ``_gw_differential``). Row
+    ``s`` is ``d[s] * [1, d[s - horizon], ..., d[s - horizon - n_lags + 1]]``. The
+    instruments are the constant and the loss differentials that were known when the
+    forecast for period ``s`` was made, ``horizon`` periods earlier. The first
+    ``horizon + n_lags - 1`` periods lack an instrument and give no row.
+
+    Each column is then divided by its root mean square. In exact arithmetic that changes
+    neither the R-squared of the regression of one on the columns nor the Wald statistic,
+    and it makes both independent of the unit of ``d``; the division rounds each product
+    by up to half a unit in its last place. A column of zeros stays as it is.
+    Before that, each column is taken relative to the power of two above its largest
+    product, formed from the values of the factors and their powers of two
+    (``_products_over_largest_power``): no product vanishes unless it is below
+    ``2**-1022`` of its column's largest, and no square of the root mean square
+    overflows. ``_gw_exact_products`` gives the products exactly, none of them lost.
+
+    Parameters
+    ----------
+    values, powers : np.ndarray
+        The loss differential, one-dimensional, indexed by the period forecast.
+    n_lags : int
+        The number of lagged loss differentials among the instruments, at least 1.
+    horizon : int
+        The forecast horizon, at least 1.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``(len(values) - horizon - n_lags + 1, 1 + n_lags)``.
+
+    Examples
+    --------
+    Periods 2 and 3 of four, two steps ahead: 3 * [1, 1] and 4 * [1, 2]. The columns
+    have mean squares 12.5 and 36.5.
+
+    >>> import numpy as np
+    >>> values, powers = np.array([1.0, 2.0, 3.0, 4.0]), np.zeros(4, dtype=np.int32)
+    >>> products = _gw_products(values, powers, n_lags=1, horizon=2)
+    >>> np.round(products * np.sqrt([12.5, 36.5]), 12)
+    array([[3., 3.],
+           [4., 8.]])
+    """
+    products = _gw_unscaled_products(values, powers, n_lags, horizon)
+    return np.asarray(products / _root_mean_squares(products))
+
+
+def _gw_unscaled_products(
+    values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: int
+) -> np.ndarray:
+    """
+    The products of ``_gw_products`` before their division by their root mean square: each
+    column relative to the power of two above its largest product.
+
+    Examples
+    --------
+    Responses 3 and 4; the constant and the loss differentials 1 and 2 two periods earlier.
+    The first column, 3 and 4, is in units of 8, and the second, 3 and 8, in units of 16.
+
+    >>> import numpy as np
+    >>> values, powers = np.array([1.0, 2.0, 3.0, 4.0]), np.zeros(4, dtype=np.int32)
+    >>> (_gw_unscaled_products(values, powers, n_lags=1, horizon=2) * 16).tolist()
+    [[6.0, 3.0], [8.0, 8.0]]
+    """
+    current, instruments = _gw_factors(values, powers, n_lags, horizon)
+    return np.column_stack(
+        [_products_over_largest_power(*current, *instrument) for instrument in instruments]
+    )
+
+
+def _root_mean_squares(products: np.ndarray) -> np.ndarray:
+    """
+    The root mean square of each column of ``products``, and 1 for a column of zeros.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _root_mean_squares(np.array([[3.0, 0.0], [-4.0, 0.0]])).round(12).tolist()
+    [3.535533905933, 1.0]
+    """
+    scale = np.sqrt(np.mean(products**2, axis=0))
+    return np.asarray(np.where(scale > 0.0, scale, 1.0))
+
+
+def _gw_exact_products(
+    values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: int
+) -> tuple[np.ndarray, list[int]]:
+    """
+    The products of ``_gw_products`` exactly, as Python integers, and the largest absolute
+    integer of each column (1 for a column of zeros).
+
+    Each column of integers is the column of products times a power of two. The factors of
+    each product are multiplied as integers and their powers of two added (``_significands``),
+    so that no product is lost, however far apart the sizes of the products of a column are.
+    A column divided by its largest absolute integer is the column of products divided by
+    its largest absolute product: the same for the loss differentials in any unit into which
+    they convert exactly, such as ``7 d`` where every ``7 d[t]`` is a float.
+
+    Examples
+    --------
+    Loss differentials of 1, 1, ``2**600`` and ``2**-600``, one step ahead with one lag:
+    the first column holds the last three, of which floating point loses the smallest.
+
+    >>> import numpy as np
+    >>> from fractions import Fraction
+    >>> values, powers = np.full(4, 0.5), np.array([1, 1, 601, -599])
+    >>> integers, largest = _gw_exact_products(values, powers, n_lags=1, horizon=1)
+    >>> [Fraction(int(x), largest[0]) for x in integers[:, 0]] == [
+    ...     Fraction(1, 2**600), 1, Fraction(1, 2**1200)
+    ... ]
+    True
+    >>> float(_gw_products(values, powers, n_lags=1, horizon=1)[2, 0])
+    0.0
+    """
+    current, instruments = _gw_factors(values, powers, n_lags, horizon)
+    a, a_exponents = _significands(*current)
+    columns, largest = [], []
+    for b_values, b_powers in instruments:
+        b, b_exponents = _significands(b_values, b_powers)
+        products, exponents = a * b, a_exponents + b_exponents
+        nonzero = products != 0
+        if not np.any(nonzero):
+            columns.append(np.zeros(products.size, dtype=object))
+            largest.append(1)
+            continue
+        lowest = int(np.min(exponents[nonzero]))
+        column = products << np.where(nonzero, exponents - lowest, 0).astype(object)
+        columns.append(column)
+        largest.append(max(abs(int(x)) for x in column))
+    return np.column_stack(columns), largest
+
+
+def _gw_factors(
+    values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: int
+) -> tuple[tuple[np.ndarray, np.ndarray], list[tuple[np.ndarray, np.ndarray]]]:
+    """
+    The responses and the instruments of ``_gw_products``, each as values and powers of two.
+
+    The responses are the periods from ``horizon + n_lags - 1`` on; the instruments the
+    constant and the loss differentials ``horizon`` to ``horizon + n_lags - 1`` periods
+    earlier.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> current, instruments = _gw_factors(np.arange(4.0), np.zeros(4, dtype=np.int32), 1, 2)
+    >>> current[0].tolist(), [values.tolist() for values, _ in instruments]
+    ([2.0, 3.0], [[1.0, 1.0], [0.0, 1.0]])
+    """
+    first = horizon + n_lags - 1
+    end = values.size
+    current = (values[first:], powers[first:])
+    instruments: list[tuple[np.ndarray, np.ndarray]] = [
+        (np.ones(end - first), np.zeros(end - first, dtype=powers.dtype))
+    ]
+    for k in range(n_lags):
+        lagged = slice(first - horizon - k, end - horizon - k)
+        instruments.append((values[lagged], powers[lagged]))
+    return current, instruments
+
+
+@_underflow_ignored
+def _uncentred_r_squared(products: np.ndarray) -> tuple[float, int]:
+    """
+    Uncentered R-squared of the regression of a column of ones on ``products``, and the rank.
+
+    ``1 - SSR / n``: the share of the ``n`` ones that the columns reproduce. At
+    horizon 1 the Giacomini-White statistic is ``n`` times this number (Giacomini and
+    White, working paper of April 2003, Corollary 2), with as many degrees of freedom
+    as the columns have independent directions: the rank that the least-squares
+    routine found.
+
+    Parameters
+    ----------
+    products : np.ndarray
+        Shape ``(n, q)``.
+
+    Returns
+    -------
+    r_squared : float
+        Between 0 and 1.
+    rank : int
+        The rank of ``products``, at most ``q``.
+
+    Examples
+    --------
+    One column equal to 2 reproduces the ones exactly; a column that sums to zero
+    reproduces nothing.
+
+    >>> import numpy as np
+    >>> _uncentred_r_squared(np.full((4, 1), 2.0))
+    (1.0, 1)
+    >>> _uncentred_r_squared(np.array([[1.0], [-1.0], [1.0], [-1.0]]))
+    (0.0, 1)
+    """
+    ones = np.ones(products.shape[0])
+    beta, _, rank, _ = np.linalg.lstsq(products, ones, rcond=None)
+    residual = ones - products @ beta
+    r_squared = 1.0 - float(np.sum(residual**2)) / products.shape[0]
+    return float(np.clip(r_squared, 0.0, 1.0)), int(rank)
+
+
+@_underflow_ignored
+def _gw_wald(
+    products: np.ndarray,
+    horizon: int,
+    exact: Callable[[], tuple[np.ndarray, list[int]]] | None = None,
+) -> tuple[float, bool, int, float]:
+    """
+    Wald statistic of Giacomini and White for forecasts ``horizon`` steps ahead.
+
+    The statistic is ``n * zbar' Omega^-1 zbar``. ``zbar`` is the mean of the rows
+    ``z_s`` of ``products``, and
+    ``Omega = Gamma_0 + sum_{j=1}^{horizon-1} (Gamma_j + Gamma_j')`` with
+    ``Gamma_j = (1/n) * sum_s z_s z_{s-j}'``. The rows are not centred and every lag
+    has weight one: equation (8) of the working paper of April 2003, which asks for
+    weights that tend to one. At ``horizon = 1`` this is ``n`` times the uncentered
+    R-squared of the regression of one on the columns.
+
+    Directions in which the products do not vary, combinations of the columns that are
+    zero in every row (instruments that are collinear in the sample), are left out
+    first: the right singular vectors of ``products`` whose singular values are not
+    above ``eps * max(n, q)`` times the largest, the rank that ``np.linalg.lstsq`` finds
+    at horizon 1. The statistic is that of the products along the directions kept, with
+    one degree of freedom for each.
+
+    With unit weights ``Omega`` need not be positive definite. Where it is not, the
+    Bartlett weights ``1 - j / horizon`` are used, which give a positive definite matrix
+    on the directions kept, and the second returned value is ``True``.
+
+    The decision and the statistic are those of exact arithmetic on the products as formed
+    (``exact``), along the directions kept. Where every direction is kept, the coordinates
+    do not matter. Where some are left out, which are depends on the coordinates, and the
+    directions are chosen again in coordinates shared by the loss differentials in every
+    unit into which they convert exactly: each column of exact products divided by its
+    largest, rounded once, then by its root mean square as computed. Such a change of unit
+    then changes neither the directions, nor the decision, nor the statistic. Both are first
+    computed in floating point (``_gw_weighed``), in coordinates of mean square one along
+    the directions kept, with a bound on each rounding: of the products, of the change of
+    coordinates and of the sums. Where that bound does not settle the weights, or does not
+    put the statistic within ``2**-30`` of its own size of exact, or the statistic is near
+    the largest float, both are computed in exact arithmetic (``_gw_exact_wald``): on the
+    products as integers, along the basis taken exactly into their coordinates
+    (``_integer_basis``), and rounded once.
+
+    Parameters
+    ----------
+    products : np.ndarray
+        Shape ``(n, q)``, columns of root mean square one or zero (see ``_gw_products``).
+    horizon : int
+        The forecast horizon, at least 1.
+    exact : callable, optional
+        Returns the products exactly, as integers, and the largest absolute integer of each
+        column (see ``_gw_exact_products``). Without it the products are taken as exact.
+
+    Returns
+    -------
+    statistic : float
+        Chi-squared with ``rank`` degrees of freedom under the hypothesis, for large ``n``.
+    used_bartlett_weights : bool
+        Whether the unit weights gave a matrix that is not positive definite.
+    rank : int
+        The number of directions in the statistic, at most ``q``.
+    r_squared : float
+        The uncentered R-squared of the regression of one on the columns,
+        ``zbar' Gamma_0^-1 zbar`` on the directions kept.
+
+    Examples
+    --------
+    Rows (1, 1), (1, -1), (1, 1), (1, -1): the mean is (1, 0) and ``Gamma_0`` is the
+    identity, so at horizon 1 the statistic is 4 * 1, with two degrees of freedom.
+
+    >>> import numpy as np
+    >>> rows = np.array([[1.0, 1.0], [1.0, -1.0], [1.0, 1.0], [1.0, -1.0]])
+    >>> statistic, used_bartlett, rank, r_squared = _gw_wald(rows, 1)
+    >>> round(statistic, 12), used_bartlett, rank, round(r_squared, 12)
+    (4.0, False, 2, 1.0)
+
+    At horizon 2, ``Gamma_1`` adds 3/4 twice to the first diagonal entry and takes
+    3/4 twice from the second, which becomes negative: Bartlett weights (one half
+    at lag 1) give a diagonal of 1.75 and 0.25, and the statistic 4 / 1.75.
+
+    >>> statistic, used_bartlett, rank, _ = _gw_wald(rows, 2)
+    >>> round(statistic * 1.75, 12), used_bartlett, rank
+    (4.0, True, 2)
+
+    A second column of zeros is no direction: one degree of freedom.
+
+    >>> statistic, _, rank, _ = _gw_wald(np.column_stack([np.ones(4), np.zeros(4)]), 1)
+    >>> round(statistic, 12), rank
+    (4.0, 1)
+    """
+    n, q = products.shape
+    eps = float(np.finfo(float).eps)
+    _, singular, rows = np.linalg.svd(products, full_matrices=False)
+    cutoff = max(n, q) * eps * singular[0]
+    varying = singular > cutoff
+    if not np.any(varying):
+        return 0.0, False, 0, 0.0  # a loss differential of zero: nothing to weigh
+    integers: np.ndarray | None = None
+    units: list[Fraction] | None = None
+    if exact is not None and not np.all(singular > _GW_RECHOOSE * cutoff):
+        # A direction is left out, or nearly: choose the directions again in coordinates that
+        # every unit into which the data convert exactly shares. Each quotient is rounded once.
+        integers, largest = exact()
+        products = (integers / np.array(largest, dtype=object)).astype(float)
+        scale = _root_mean_squares(products)
+        products = products / scale
+        units = [Fraction(1, m) / Fraction(float(s)) for m, s in zip(largest, scale)]
+        _, singular, rows = np.linalg.svd(products, full_matrices=False)
+        varying = singular > max(n, q) * eps * singular[0]
+    kept = singular[varying]
+    rank = int(kept.size)
+    # Along the directions kept, each of mean square one: there Gamma_0 is the identity.
+    basis = rows[varying].T * (np.sqrt(n) / kept)
+    # The coordinates are those of the exact products, each column divided exactly by its
+    # root mean square as computed (and first by its largest, where the directions were
+    # chosen again), along the basis: the coordinates of the exact arithmetic below. The
+    # error of each, entry by entry: eps of each product where they were rounded twice
+    # (when formed or divided by the largest, and when divided by the root mean square),
+    # gamma_q of the sum of the magnitudes of the terms of the matrix product, and for a
+    # product below the normal floats 2**-1074 times 2 sqrt(n) (it lost 2**-1075 in each
+    # rounding, and its column was divided by a root mean square of at least
+    # 1 / (2 sqrt(n))), with 2q * 2**-1074 for the underflow of the terms. The division by
+    # 1 - 2 gamma_q covers the rounding of the bound itself.
+    unit = eps / 2
+    gamma_q = q * unit / (1 - q * unit)
+    relative = gamma_q if exact is None else eps * (1 + eps) + gamma_q
+    size = np.abs(basis)
+    error = (np.abs(products) @ size) * (relative / (1 - 2 * gamma_q)) + 2.0**-1074 * (
+        2 * np.sqrt(n) * size.sum(axis=0) + 2 * q
+    )
+    weighing = _gw_weighed(products @ basis, error, horizon)
+    if weighing is not None and weighing.statistic <= _GW_LARGEST:
+        return weighing.statistic, weighing.used_bartlett, rank, weighing.r_squared
+    if integers is None:
+        integers = _as_integers(products) if exact is None else exact()[0]
+    # Where every direction is kept, a basis changes neither the statistic nor the decision.
+    weights = None if rank == q else _integer_basis(basis, units)
+    statistic, used_bartlett, r_squared = _gw_exact_wald(integers, weights, horizon)
+    return statistic, used_bartlett, rank, r_squared
+
+
+def _integer_basis(basis: np.ndarray, units: list[Fraction] | None) -> np.ndarray:
+    """
+    ``diag(units) @ basis`` in exact arithmetic, each column times the positive integer that
+    clears its denominators: the basis in the coordinates of integers whose column ``c``
+    times ``units[c]`` is column ``c`` of the coordinates of ``basis``.
+
+    The products along it are ``integers @ diag(units) @ basis``, each column times a
+    positive factor; such factors change neither the directions, nor the statistic, nor the
+    decision of ``_gw_exact_wald``. Without ``units`` the basis is taken as it is.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from fractions import Fraction
+    >>> basis = np.array([[0.5, 1.0], [0.25, 0.5]])
+    >>> _integer_basis(basis, [Fraction(1, 3), Fraction(2)]).tolist()
+    [[1, 1], [3, 3]]
+    """
+    q, r = basis.shape
+    integer = np.zeros((q, r), dtype=object)
+    for j in range(r):
+        entries = [
+            Fraction(float(basis[c, j])) * (1 if units is None else units[c]) for c in range(q)
+        ]
+        denominator = math.lcm(*(entry.denominator for entry in entries))
+        integer[:, j] = [int(entry * denominator) for entry in entries]
+    return integer
+
+
+class _GWWeighing(NamedTuple):
+    """
+    The Wald statistic of ``_gw_wald`` in floating point, where its bounds settle it.
+
+    Attributes
+    ----------
+    statistic : float
+        ``n * zbar' Omega^-1 zbar``, within ``2**-30`` of its own size of exact.
+    used_bartlett : bool
+        Whether Bartlett weights replaced the unit weights.
+    r_squared : float
+        The uncentered R-squared of the regression of one on the columns.
+    """
+
+    statistic: float
+    used_bartlett: bool
+    r_squared: float
+
+
+# How close to exact the statistic of ``_gw_weighed`` must be shown to be, relative to its
+# size; where it cannot be shown, ``_gw_wald`` computes it in exact arithmetic.
+_GW_ACCURACY = 2.0**-30
+
+# A form, or a bound on the smallest eigenvalue, below this goes to exact arithmetic: nearer
+# the smallest floats an underflow in the arithmetic of the bound could exceed it.
+_GW_SMALLEST = 2.0**-500
+
+# A statistic of floating point above this goes to exact arithmetic: within 2**-30 of its
+# own size of exact, it does not show whether the exact one is beyond the largest float.
+_GW_LARGEST = sys.float_info.max * (1 - 2.0**-28)
+
+# Where a singular value of the products is within this factor of the cutoff below which
+# its direction is left out, ``_gw_wald`` chooses the directions again in coordinates that
+# every exact change of unit shares. The products of two units differ from those
+# coordinates by a few units in the last place of each entry and of each column's scale,
+# far less than the margin: no unit keeps all directions where those coordinates leave
+# one out.
+_GW_RECHOOSE = 16
+
+
+def _gw_weighed(white: np.ndarray, error: np.ndarray, horizon: int) -> _GWWeighing | None:
+    """
+    The Wald statistic of ``_gw_wald`` in floating point, or ``None`` where not settled.
+
+    ``white`` (``W``) holds the products along the directions kept, and ``error`` bounds
+    the error of each of its entries; ``b`` is the sum of its rows. With unit weights
+    ``n * Omega`` is ``M = W'W + W'P + P'W``, where row ``s`` of ``P`` is the sum of the
+    ``horizon - 1`` rows before row ``s``, and the statistic is ``b' M^-1 b``. With
+    Bartlett weights ``n * Omega`` is ``S'S / horizon``, where row ``t`` of ``S`` is the
+    sum of the ``horizon`` rows up to row ``t``, the rows outside ``W`` taken as zero, and
+    the statistic is ``horizon * b' (S'S)^-1 b``.
+
+    The error of each entry of these matrices is bounded by ``gamma`` of the sum of the
+    magnitudes of its terms, for the rounding of the sums of rows (``_window_sums``) and of
+    the sums over rows (``_blockwise_gram``), with the errors of the coordinates carried
+    through each sum. No eigenvalue moves by more than the norm of the errors (Weyl's
+    inequality), at most the largest row sum of their bounds. ``_certified_form`` shows
+    that a matrix is positive definite, and the statistic within ``2**-30`` of its own size
+    of exact, from Cholesky factorizations; ``_not_positive_definite`` shows that a matrix
+    is not, from a direction of negative curvature. ``None`` where neither shows the
+    choice of weights, or where the statistic of the weights chosen is not shown so close.
+
+    Parameters
+    ----------
+    white : np.ndarray
+        Shape ``(n, k)``, columns of root mean square near one.
+    error : np.ndarray
+        Shape ``(n, k)``, a bound on the error of each entry of ``white``.
+    horizon : int
+        The forecast horizon, at least 1.
+
+    Returns
+    -------
+    _GWWeighing or None
+        The statistic and its decisions, or ``None`` where the bounds do not settle them.
+
+    Examples
+    --------
+    The rows of ``_gw_wald``'s example at horizon 2, already of mean square one: unit
+    weights give a negative eigenvalue, and Bartlett weights a diagonal of 1.75 and 0.25.
+
+    >>> import numpy as np
+    >>> rows = np.array([[1.0, 1.0], [1.0, -1.0], [1.0, 1.0], [1.0, -1.0]])
+    >>> weighing = _gw_weighed(rows, np.zeros((4, 2)), 2)
+    >>> round(weighing.statistic * 1.75, 12), weighing.used_bartlett
+    (4.0, True)
+
+    Rows that cancel to within the rounding of their sums leave the weights open:
+
+    >>> rows = np.array([[1.0], [-1.0 + 2.0**-40], [0.0], [0.0]])
+    >>> _gw_weighed(rows, np.zeros((4, 1)), 2) is None
+    True
+    """
+    n, k = white.shape
+    unit = float(np.finfo(float).eps) / 2
+    w, a, e = slice(0, k), slice(k, 2 * k), slice(2 * k, 3 * k)
+    # The coordinates, their magnitudes and their errors side by side, so that one sum over
+    # rows gives the sums of z z, |z| |z|, |z| |dz| and |dz| |dz|; a column of ones gives
+    # the sums of the rows.
+    columns = np.hstack([white, np.abs(white), error])
+    own, own_depth = _blockwise_gram(np.hstack([columns, np.ones((n, 1))]))
+    total = own[w, 3 * k]
+    gamma = own_depth * unit / (1 - own_depth * unit)
+    deviation = (own[e, 3 * k] + gamma * own[a, 3 * k]) / (1 - 2 * gamma)
+
+    def bounded(
+        matrix: np.ndarray, magnitudes: np.ndarray, errors: np.ndarray, depth: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The matrix made symmetric from its lower triangle, and a bound on its error."""
+        g = depth * unit / (1 - depth * unit)
+        bound = (g * magnitudes + (1 + g) * errors) / (1 - 2 * g)
+        return _lower_mirrored(matrix), np.maximum(bound, bound.T)
+
+    if horizon > 1:
+        before = np.vstack([np.zeros((1, 3 * k)), _window_sums(columns, horizon - 1)[: n - 1]])
+        cross, cross_depth = _blockwise_gram(columns, before)
+        window_depth = 2 * (horizon - 1).bit_length()
+    else:
+        cross, cross_depth, window_depth = np.zeros((3 * k, 3 * k)), 0, 0
+    flow = cross[w, w]
+    matrix, bound = bounded(
+        own[w, w] + flow + flow.T,
+        own[a, a] + cross[a, a] + cross[a, a].T,
+        own[a, e]
+        + own[e, a]
+        + own[e, e]
+        + (cross[a, e] + cross[e, a] + cross[e, e])
+        + (cross[a, e] + cross[e, a] + cross[e, e]).T,
+        max(own_depth, cross_depth) + 2 * window_depth + 16,
+    )
+    form = _certified_form(matrix, bound, total, deviation)
+    used_bartlett = False
+    if form is None:
+        if horizon == 1 or not _not_positive_definite(matrix, bound):
+            return None
+        windows = _window_sums(columns, horizon)
+        grams, depth = _blockwise_gram(windows)
+        matrix, bound = bounded(
+            grams[w, w],
+            grams[a, a],
+            grams[a, e] + grams[e, a] + grams[e, e],
+            depth + 4 * horizon.bit_length() + 16,
+        )
+        form = _certified_form(matrix, bound, total, deviation)
+        if form is None:
+            return None
+        form, used_bartlett = horizon * form, True
+    # The R-squared, b' (W'W)^-1 b / n: informative, and not part of the decision
+    try:
+        lower = np.linalg.cholesky(_lower_mirrored(own[w, w]))
+    except np.linalg.LinAlgError:
+        return None
+    solved = solve_triangular(lower, total, lower=True)
+    r_squared = float(np.clip(solved @ solved / n, 0.0, 1.0))
+    return _GWWeighing(float(form), used_bartlett, r_squared)
+
+
+def _lower_mirrored(matrix: np.ndarray) -> np.ndarray:
+    """
+    The symmetric matrix whose lower triangle is that of ``matrix``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _lower_mirrored(np.array([[1.0, 9.0], [2.0, 3.0]])).tolist()
+    [[1.0, 2.0], [2.0, 3.0]]
+    """
+    lower = np.tril(matrix)
+    return np.asarray(lower + np.tril(matrix, -1).T)
+
+
+# Rows in each block of the sums over rows in ``_blockwise_gram``.
+_GRAM_BLOCK = 64
+
+
+def _blockwise_gram(left: np.ndarray, right: np.ndarray | None = None) -> tuple[np.ndarray, int]:
+    """
+    ``left' right`` with the sums over rows in blocks of 64, then added in pairs.
+
+    Each entry is within ``gamma_d`` of the sum of the magnitudes of its terms of exact,
+    where ``d``, the second returned value, is 64 plus the number of rounds of pairs: a
+    sum of 64 products rounds each term at most 64 times in any order, and each round of
+    pairs once more (Higham, Accuracy and Stability of Numerical Algorithms, 2002,
+    section 3.1). The pairs keep ``d`` near ``64 + log2(n / 64)`` where a sum over all
+    ``n`` rows at once would have ``n``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> sums, depth = _blockwise_gram(np.arange(200.0).reshape(100, 2))
+    >>> sums.tolist(), depth
+    ([[1313400.0, 1323300.0], [1323300.0, 1333300.0]], 65)
+    """
+    other = left if right is None else right
+    n = left.shape[0]
+    blocks = -(-n // _GRAM_BLOCK)
+    padding = blocks * _GRAM_BLOCK - n
+    if padding:
+        left = np.vstack([left, np.zeros((padding, left.shape[1]))])
+        other = np.vstack([other, np.zeros((padding, other.shape[1]))])
+    sums = np.matmul(
+        left.reshape(blocks, _GRAM_BLOCK, -1).transpose(0, 2, 1),
+        other.reshape(blocks, _GRAM_BLOCK, -1),
+    )
+    depth = _GRAM_BLOCK
+    while sums.shape[0] > 1:
+        if sums.shape[0] % 2:
+            sums = np.concatenate([sums, np.zeros((1, *sums.shape[1:]))])
+        sums = sums[0::2] + sums[1::2]
+        depth += 1
+    return np.asarray(sums[0]), depth
+
+
+def _window_sums(rows: np.ndarray, length: int) -> np.ndarray:
+    """
+    The sums of ``length`` consecutive rows, the rows before the first and after the last
+    taken as zero: row ``t``, from 0 to ``n + length - 2``, sums rows ``t - length + 1`` to
+    ``t``.
+
+    Sums of two, four, eight rows are formed by doubling and the needed ones added, so that
+    each term is rounded at most ``2 * length.bit_length()`` times: each sum is within
+    ``gamma`` of that number times the sum of the magnitudes of its terms of exact.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _window_sums(np.arange(1.0, 5.0)[:, None], 3).ravel().tolist()
+    [1.0, 3.0, 6.0, 9.0, 7.0, 4.0]
+    """
+    n, width = rows.shape
+    size = n + length - 1
+    doubled = np.zeros((size, width))
+    doubled[:n] = rows
+    total = np.zeros((size, width))
+    span, offset, remaining = 1, 0, length
+    while remaining:
+        if remaining & 1:
+            total[offset:] += doubled[: size - offset]
+            offset += span
+        remaining >>= 1
+        if remaining:
+            wider = doubled.copy()
+            wider[span:] += doubled[: size - span]
+            doubled, span = wider, 2 * span
+    return total
+
+
+def _certified_form(
+    matrix: np.ndarray, bound: np.ndarray, vector: np.ndarray, deviation: np.ndarray
+) -> float | None:
+    """
+    ``vector' matrix^-1 vector``, where it is shown within ``2**-30`` of its own size of the
+    form of every symmetric matrix within ``bound`` of ``matrix`` and every vector within
+    ``deviation`` of ``vector``, entry by entry; ``None`` where it is not.
+
+    The exact matrix differs from ``matrix`` by at most ``beta``, the largest row sum of
+    ``bound``, in norm. If the Cholesky factorization of ``matrix - c I`` succeeds in
+    floating point, ``matrix`` exceeds ``c`` less ``gamma_{k+1} / (1 - gamma_{k+1})`` of its
+    trace and the rounding of the shift (Higham 2002, Theorem 10.3; Rump 2006), so that the
+    smallest eigenvalue of the exact matrix is shown to be at least ``mu``. ``mu`` is first
+    chosen so that ``beta`` and the error of the solution are below ``2**-32`` of it, and
+    where that factorization fails, three quarters of an estimate of the smallest
+    eigenvalue, if that still leaves room for the bound below. The factorization and the
+    triangular solve are exact for a matrix within ``gamma_{3k+1} / (1 - gamma_{k+1})`` of
+    the trace of ``matrix`` (Theorems 8.5 and 10.3). A change ``phi`` of the matrix in norm
+    changes the form by at most ``phi / sqrt(mu (mu - phi))`` times the geometric mean of
+    the two forms; a change of the vector by ``delta`` changes the root of the form by at
+    most ``|delta| / sqrt(mu)``. Underflow in the solve and in the sum of squares is allowed
+    for by ``_underflow_allowances``. The errors compound: the root of the exact form is
+    within ``(1 + a)(1 + b)... - 1`` of the root computed, for the errors ``a, b, ...`` of
+    each step. A form or a ``mu`` below ``2**-500`` is not shown, nor a bound that is not
+    a number.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> form = _certified_form(np.diag([2.0, 4.0]), np.zeros((2, 2)), np.ones(2), np.zeros(2))
+    >>> round(form, 12)
+    0.75
+    >>> _certified_form(np.diag([1.0, -1.0]), np.zeros((2, 2)), np.ones(2), np.zeros(2))
+    """
+    k = vector.size
+    unit = float(np.finfo(float).eps) / 2
+
+    def gamma(count: int) -> float:
+        return count * unit / (1 - count * unit)
+
+    diagonal = np.diag(matrix)
+    if not np.all(diagonal > 0.0):
+        return None
+    grow = 1 / (1 - gamma(4 * k + 16))  # the rounding of the bounds that follow
+    largest = float(np.max(diagonal))
+    trace = float(np.sum(diagonal)) * grow
+    norm = float(np.max(np.sum(bound, axis=1))) * grow
+    tiny = 8 * (k + 2) ** 2 * 2.0**-1074  # what an underflow in the factorization can lose
+    solving = (gamma(3 * k + 1) * trace / (1 - gamma(k + 1)) + tiny) * grow
+    phi = norm + solving
+    factoring = (gamma(k + 1) * trace / (1 - gamma(k + 1)) + tiny) * grow
+    lowest = phi / _GW_ACCURACY  # with mu below this no form is shown close enough
+
+    def shown_above(mu: float) -> bool:
+        """Whether a factorization shows every eigenvalue of the exact matrix above mu."""
+        shift = (mu + norm + factoring + unit * largest) * grow / (1 - unit)
+        try:
+            np.linalg.cholesky(matrix - shift * np.eye(k))
+        except np.linalg.LinAlgError:
+            return False
+        return True
+
+    mu = 4 * lowest
+    if not mu >= _GW_SMALLEST:
+        return None
+    if not shown_above(mu):
+        # The estimate only chooses the shift; the factorization shows the bound.
+        try:
+            estimate = float(np.linalg.eigvalsh(matrix)[0])
+        except np.linalg.LinAlgError:
+            return None
+        mu = 0.75 * (estimate - norm - factoring - unit * largest)
+        if not mu >= _GW_SMALLEST or not mu > 1.0625 * lowest or not shown_above(mu):
+            return None  # not positive definite, or not shown far enough from singular
+    try:
+        lower = np.linalg.cholesky(matrix)
+    except np.linalg.LinAlgError:
+        return None
+    solved = solve_triangular(lower, vector, lower=True)
+    form = float(solved @ solved)
+    if not _GW_SMALLEST <= form < math.inf:
+        return None  # near the smallest floats an underflow could exceed the bound
+    gamma_k = gamma(k)
+    ratio = phi / mu  # below 2**-30: mu is at least 2**30 phi
+    rho = ratio / math.sqrt(1 - ratio)  # phi / sqrt(mu (mu - phi)), which can overflow
+    above = (rho + rho * rho / (math.sqrt(rho * rho + 4) + 2)) / 2  # t - 1, t t' = 1
+    lost, squares = _underflow_allowances(k, largest, form)
+    low = math.sqrt(form * (1 - squares) / (1 + gamma_k))  # at most the root of the form solved
+    # The length of the deviation, in a unit in which its squares neither overflow nor vanish
+    length = math.hypot(*(float(x) for x in deviation)) * (1 + 4 * unit)
+    eta = (length + lost) * (1 + above) / (math.sqrt(mu) * low)
+    if not eta < 0.5:
+        return None
+    error = above
+    for step in (eta / (1 - eta), (gamma_k + squares) / (1 - gamma_k - squares), unit):
+        error = error + step + error * step  # (1 + error)(1 + step) - 1, without cancellation
+    shortfall = error / (1 - gamma(4 * k + 64))  # the rounding of the steps of the bound
+    if not (2 + shortfall) * shortfall <= _GW_ACCURACY:
+        return None
+    return form
+
+
+def _underflow_allowances(k: int, largest: float, form: float) -> tuple[float, float]:
+    """
+    What underflow can cost the form of ``_certified_form``: the vector it solves for, and
+    the sum of the squares of its ``k`` entries, relative to ``form``.
+
+    A product or a sum that underflows is rounded by at most ``2**-1075``. The forward and
+    back substitution of a solve then moves each entry of the solution by at most
+    ``(k + 2 sqrt(d)) 2**-1075``, ``d`` the largest diagonal entry of the matrix, which is
+    ``sqrt(k) (k + 2 sqrt(d)) 2**-1075`` in length; each square and each addition of the
+    sum of squares moves it by at most ``2**-1075``, ``2 k 2**-1075`` in all. Both are
+    returned twice as large, as multiples of ``2**-1074`` (the smallest float, which is
+    ``2**-1075`` doubled), so that rounding cannot take one of at least that float below
+    its bound. One that is smaller is far below the rounding of the other steps of the
+    bound, which ``_certified_form`` allows for in its last step.
+
+    Examples
+    --------
+    For ``k = 4``, ``d = 1`` and a form of ``2**-500``: ``2 (4 + 2)`` and ``2 * 4 / 2**-500``
+    smallest floats.
+
+    >>> lost, squares = _underflow_allowances(4, 1.0, 2.0**-500)
+    >>> lost == 12 * 2.0**-1074, squares == 8 * 2.0**-574
+    (True, True)
+    """
+    lost = math.ldexp(math.sqrt(k) * (k + 2 * math.sqrt(largest)), -1074)
+    squares = math.ldexp(2 * k / form, -1074)
+    return lost, squares
+
+
+def _not_positive_definite(matrix: np.ndarray, bound: np.ndarray) -> bool:
+    """
+    Whether no symmetric matrix within ``bound`` of ``matrix``, entry by entry, is positive
+    definite: ``x' M x`` is shown to be at most zero for the eigenvector ``x`` of its
+    smallest eigenvalue, allowing ``gamma_{2k+2}`` of ``|x|' |M| |x|`` for the rounding of
+    the form, ``|x|' bound |x|`` for the error of the matrix, and ``(k + 1)**2 2**-1073``
+    for the underflow of products in the form and in the allowance itself.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _not_positive_definite(np.diag([1.0, -1.0]), np.full((2, 2), 0.5))
+    True
+    >>> _not_positive_definite(np.diag([1.0, -1.0]), np.full((2, 2), 1.0))
+    False
+    """
+    k = matrix.shape[0]
+    unit = float(np.finfo(float).eps) / 2
+    count = 2 * k + 2
+    _, vectors = np.linalg.eigh(matrix)
+    x = vectors[:, 0]
+    size = np.abs(x)
+    value = float(x @ (matrix @ x))
+    allowance = (
+        count * unit / (1 - count * unit) * float(size @ (np.abs(matrix) @ size))
+        + float(size @ (bound @ size))
+        + (k + 1) ** 2 * 2.0**-1073
+    ) / (1 - (count + 8) * unit)
+    return bool(math.isfinite(allowance) and value <= -allowance)
+
+
+def _gw_exact_wald(
+    products: np.ndarray, basis: np.ndarray | None, horizon: int
+) -> tuple[float, bool, float]:
+    """
+    The statistic, the choice of weights and the R-squared of ``_gw_wald``, exactly.
+
+    ``products`` and ``basis``, where given, are Python integers: a positive factor for each
+    column of ``products`` or of ``basis`` changes neither the statistic nor the decision.
+    With ``W`` the products along ``basis``, ``b`` the sum of their rows, and
+    ``P`` and ``S`` as in ``_gw_weighed`` (from cumulative sums, exact here), the matrix with
+    unit weights is ``M = W'W + W'P + P'W``. Where it is positive definite, which
+    elimination decides from the signs of its pivots, the statistic is ``b' M^-1 b``; where
+    not, ``horizon * b' (S'S)^-1 b``. ``S'S`` is positive definite whenever ``W`` has
+    independent columns: ``x' S'S x`` is the sum of the squares of the window sums of
+    ``W x``, of which the first is ``(W x)_0``, the second ``(W x)_0 + (W x)_1`` and so on.
+    Each result is rounded once.
+
+    Raises
+    ------
+    TypeError
+        If ``products`` or ``basis`` is not an array of Python integers (dtype object).
+    numpy.linalg.LinAlgError
+        If the columns of ``W`` are dependent in exact arithmetic, so that ``S'S`` is
+        singular: ``_gw_wald`` keeps no direction whose singular value is near zero.
+
+    Examples
+    --------
+    The rows of ``_gw_wald``'s example: at horizon 2 the unit weights give
+    ``M = diag(10, -2)``, and ``S'S = diag(14, 2)`` gives ``2 * 16 / 14``.
+
+    >>> import numpy as np
+    >>> rows = np.array([[1, 1], [1, -1], [1, 1], [1, -1]], dtype=object)
+    >>> statistic, used_bartlett, r_squared = _gw_exact_wald(rows, None, 2)
+    >>> statistic == 32 / 14, used_bartlett, r_squared
+    (True, True, 1.0)
+    """
+    if products.dtype != object or (basis is not None and basis.dtype != object):
+        raise TypeError("_gw_exact_wald takes Python integers, in arrays of dtype object")
+    n, q = products.shape
+
+    def along(matrix: np.ndarray) -> np.ndarray:
+        """``B' X B``: a matrix of the columns of ``products`` along ``basis``."""
+        return matrix if basis is None else np.asarray(basis.T @ matrix @ basis)
+
+    # The sums are formed on the columns of products, and only the q x q matrices taken
+    # along the basis, whose integers are long: W'W = B' (Z'Z) B, and so on.
+    total = products.sum(axis=0)
+    if basis is not None:
+        total = basis.T @ total
+    # cumulative[t] is the sum of the rows before row t, and the sum of all rows after n.
+    cumulative = np.zeros((n + horizon, q), dtype=object)
+    cumulative[1 : n + 1] = np.cumsum(products, axis=0)
+    cumulative[n + 1 :] = cumulative[n]
+    rows = np.arange(n)
+    before = cumulative[rows] - cumulative[np.maximum(rows - horizon + 1, 0)]
+    gram = products.T @ products
+    flow = products.T @ before
+    unit_form = _exact_form(along(gram + flow + flow.T), total)
+    if unit_form is not None:
+        statistic, used_bartlett = unit_form, False
+    else:
+        ends = np.arange(1, n + horizon)
+        windows = cumulative[ends] - cumulative[np.maximum(ends - horizon, 0)]
+        bartlett_form = _exact_form(along(windows.T @ windows), total)
+        if bartlett_form is None:
+            raise np.linalg.LinAlgError(
+                "the products of instruments and loss differential along the directions "
+                "kept are dependent in exact arithmetic"
+            )
+        statistic, used_bartlett = horizon * bartlett_form, True
+    explained = _exact_form(along(gram), total)
+    if explained is None:
+        raise np.linalg.LinAlgError(
+            "the products of instruments and loss differential along the directions kept "
+            "are dependent in exact arithmetic"
+        )
+    return _rounded(statistic), used_bartlett, _rounded(explained / n)
+
+
+def _as_integers(values: np.ndarray) -> np.ndarray:
+    """
+    ``values`` as Python integers times one power of two, the same for all, exactly.
+
+    Each nonzero value keeps its 53 bits; the power is that of the last bit of the
+    smallest.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> integers = _as_integers(np.array([0.75, -2.0, 0.0])).tolist()
+    >>> integers[0] == 3 * 2**51, [value / 2**53 for value in integers]
+    (True, [0.75, -2.0, 0.0])
+    """
+    fractions, exponents = np.frexp(values)
+    mantissas = np.ldexp(fractions, 53).astype(np.int64)
+    exponents = exponents.astype(np.int64) - 53
+    nonzero = mantissas != 0
+    lowest = int(np.min(exponents[nonzero])) if np.any(nonzero) else 0
+    shifts = np.where(nonzero, exponents - lowest, 0)
+    return np.asarray(mantissas.astype(object) << shifts.astype(object))
+
+
+def _exact_form(matrix: np.ndarray, vector: np.ndarray) -> Fraction | None:
+    """
+    ``vector' matrix^-1 vector`` in exact arithmetic, or ``None`` where ``matrix``, symmetric,
+    is not positive definite.
+
+    Elimination without exchanges: a symmetric matrix is positive definite exactly where
+    every pivot is positive (Sylvester's criterion), and the form is then the sum of the
+    squares of the eliminated vector over the pivots.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _exact_form(np.array([[2, 1], [1, 2]], dtype=object), np.array([1, 1], dtype=object))
+    Fraction(2, 3)
+    >>> _exact_form(np.array([[1, 2], [2, 1]], dtype=object), np.array([1, 0], dtype=object))
+    """
+    k = len(vector)
+    rows = [[Fraction(int(entry)) for entry in row] for row in matrix]
+    right = [Fraction(int(entry)) for entry in vector]
+    form = Fraction(0)
+    for i in range(k):
+        pivot = rows[i][i]
+        if pivot <= 0:
+            return None
+        for r in range(i + 1, k):
+            factor = rows[r][i] / pivot
+            if factor:
+                for c in range(i + 1, k):
+                    rows[r][c] -= factor * rows[i][c]
+                right[r] -= factor * right[i]
+        form += right[i] * right[i] / pivot
+    return form
+
+
+def _rounded(value: Fraction) -> float:
+    """
+    ``value``, at least zero, rounded once to the nearest float; infinity above the largest
+    float, including within half a unit of its last place above it, which would round to it.
+
+    Examples
+    --------
+    >>> import sys
+    >>> from fractions import Fraction
+    >>> _rounded(Fraction(1, 3)) == 1 / 3, _rounded(Fraction(2**1100))
+    (True, inf)
+    >>> _rounded(Fraction(sys.float_info.max) + 1)
+    inf
+    """
+    if value > _LARGEST_FLOAT:
+        return math.inf
+    return float(value)
+
+
+_LARGEST_FLOAT = Fraction(sys.float_info.max)
+
+
 def gw_test(
     errors_1: ArrayLike,
     errors_2: ArrayLike,
     n_lags: int = 1,
     loss: Literal["squared", "absolute"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
+    *,
+    horizon: int = 1,
 ) -> GWTestResult:
     """
     Giacomini-White test for conditional predictive ability.
 
-    Tests H0: E[d_t | X_{t-1}] = 0 where d_t = L(e1_t) - L(e2_t) is the loss
-    differential and X_{t-1} = [1, d_{t-1}, ..., d_{t-τ}] is the conditioning set.
+    Tests H0: E[d_t | F_{t-h}] = 0, where d_t = L(e1_t) - L(e2_t) is the loss
+    differential of the forecasts for period t, made h = ``horizon`` periods
+    earlier with the information F_{t-h}. The test checks that the instruments
+    X = [1, d_{t-h}, ..., d_{t-h-n_lags+1}], which were known when the forecasts
+    were made, do not predict d_t.
 
     Unlike the Diebold-Mariano test which tests *unconditional* equal predictive
     accuracy (average performance), the GW test examines whether past loss
@@ -2158,13 +3403,13 @@ def gw_test(
     Parameters
     ----------
     errors_1 : array-like
-        Forecast errors from model 1 (actual - prediction)
+        Forecast errors from model 1 (actual - prediction), one for each period
+        forecast, in order
     errors_2 : array-like
         Forecast errors from model 2 (baseline)
     n_lags : int, default=1
-        Number of lags to include in conditioning set (1 <= n_lags <= 10).
-        The instrument matrix is [1, d_{t-1}, ..., d_{t-n_lags}].
-        Default τ=1 is the canonical choice from Giacomini & White (2006).
+        Number of lagged loss differentials among the instruments
+        (1 <= n_lags <= 10). The paper's applications use one.
     loss : {"squared", "absolute"}, default="squared"
         Loss function for comparing forecasts
     alternative : {"two-sided", "less", "greater"}, default="two-sided"
@@ -2173,36 +3418,138 @@ def gw_test(
         - "two-sided": Conditional predictive ability differs
         - "less": Model 1 conditionally better (lower loss given past)
         - "greater": Model 2 conditionally better
+    horizon : int, default=1
+        Forecast horizon ``h`` of the errors: a whole number, at least 1. For
+        errors of forecasts made ``h`` periods ahead, pass ``horizon=h``. The
+        default treats them as one-step errors; on ``h``-step errors that
+        rejects a true hypothesis in most samples (see Notes). Keyword-only.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
     GWTestResult
-        Test results including statistic, p-value, R², and diagnostics
+        Test results including statistic, p-value, R², and diagnostics.
+
+        .. versionchanged:: 2.6.0
+           ``q`` counts the products that vary in the sample, and
+           ``mean_loss_diff`` and the direction of the one-sided alternatives
+           are those of the periods tested. Through 2.5.0 ``q`` was always
+           ``1 + n_lags``, and the mean included the first ``n_lags`` periods.
 
     Raises
     ------
     ValueError
         If inputs are invalid (not one-dimensional, different lengths, NaN,
-        too few observations, invalid n_lags)
+        a loss that is not finite, invalid ``n_lags`` or ``horizon``), if
+        fewer than 50 observations have all their instruments, if
+        ``n - (horizon - 1)`` is below ``10 * (n_lags + 1)``, or if ``horizon``
+        is not below the number of observations that have all their instruments
+    TypeError
+        If ``n_lags`` or ``horizon`` is not a number
+    numpy.linalg.LinAlgError
+        If a decomposition of the products fails, which singular or collinear
+        products do not cause (through 2.5.0, a warning and a p-value of 1.0)
+
+    Warns
+    -----
+    UserWarning
+        At ``horizon > 1``, if the covariance with unit weights is not positive
+        definite and Bartlett weights are used instead. If some products of
+        instruments and loss differential are combinations of the others in the
+        sample, and the statistic has fewer degrees of freedom than ``1 + n_lags``.
+        If the losses differ only in their last digits in every period tested.
 
     Notes
     -----
-    **Algorithm** (Giacomini & White 2006, Theorem 1):
+    **Algorithm** (Giacomini & White, working paper of April 2003; section and
+    equation numbers are the working paper's):
 
     1. Compute loss differential: d_t = L(e1_t) - L(e2_t)
-    2. Construct instrument matrix: X = [1, d_{t-1}, ..., d_{t-τ}]
+    2. Instruments known at the forecast origin: X_t = [1, d_{t-h}, ..., d_{t-h-τ+1}]
     3. Form Z_t = X_t × d_t (the loss differential is not demeaned)
-    4. Regress 1 on Z via OLS
-    5. Compute GW = T × R², with the uncentered R²
-    6. P-value from χ²(q) where q = 1 + τ
+    4. h = 1 (Theorem 1, Corollary 2): GW = n × R², with the uncentered R² of
+       the regression of 1 on Z
+    5. h > 1 (section 3.3, equation (8), Theorem 5): GW = n × Z̄' Ω⁻¹ Z̄ with
+       Ω = Γ_0 + Σ_{j=1}^{h-1} (Γ_j + Γ_j'), Γ_j = (1/n) Σ_t Z_t Z_{t-j}'.
+       Under H0 the products Z_t are correlated up to lag h - 1 and no further.
+       Every lag has weight one: the paper asks for weights that tend to one.
+    6. P-value from χ²(q) where q = 1 + τ, less the products that are
+       combinations of the others in the sample
+
+    At h = 1 the two forms are the same number.
+
+    Products that are combinations of the others in the sample (instruments
+    that are collinear, or a lagged differential that is zero in every period
+    where the differential is not) are left out: the directions of a singular
+    value of the products not above max(n, q) × machine epsilon times the
+    largest, the rank that the least-squares routine finds at h = 1. The
+    statistic has one degree of freedom for each direction kept, and the
+    function warns when that is fewer than q = 1 + τ. On the directions kept,
+    Ω with unit weights need not be positive definite. The function then warns
+    and uses the Bartlett weights 1 - j/h for that call, which give a positive
+    definite matrix there. That choice, and the statistic to within 2**-30 of
+    its size, are those of exact arithmetic on the loss differentials as
+    formed, along the directions kept, which floating point chooses. Where
+    a singular value is near the cutoff, it chooses them in coordinates that
+    every exact change of the unit of the errors shares (each column of exact
+    products divided by its largest, then by its root mean square), so that
+    such a change moves neither the directions nor the statistic. A
+    statistic below the smallest normal float, 2**-1022, is the float nearest
+    to it; one beyond the largest float is infinity, with a warning, and a
+    two-sided p-value of 0 (a one-sided one is 0 or 1, with the sign of the
+    mean). Both are first computed in floating point, in coordinates of the
+    directions kept scaled so that Γ_0 is near the identity, with a bound on
+    every rounding: of the products, of the change of coordinates and of the
+    sums, entry by entry, so that two rows of which one is zero add nothing.
+    No eigenvalue moves by more than the norm of the errors (Weyl's
+    inequality), at most the largest row sum of their bounds. A Cholesky
+    factorization of the matrix less a multiple of the identity, with the
+    error bounds of Higham (2002, Theorems 8.5 and 10.3), shows the matrix
+    positive definite and the statistic that close to exact; a vector x with
+    x'Ωx below zero by more than its rounding shows it not positive definite.
+    Where neither is shown, both are computed in exact arithmetic, on
+    integers formed from the significands and powers of two of the loss
+    differentials, and the statistic is rounded once. On ordinary errors that
+    is rare. It takes from under a millisecond to a few hundred, the most with
+    many observations, steps and lags.
+
+    Each error is taken as known to one unit in its last place, as in
+    ``dm_test``. A period whose loss differential is within that precision of
+    zero counts as zero, as a response, as an instrument and in the mean. Where
+    every period tested is such a period, the result is that of identical
+    errors: a statistic of 0 and a p-value of 1.0, with a warning.
+
+    **Measured rejection rates** at the 5% level when the hypothesis holds, with
+    ``n_lags=1`` and squared loss. The errors are moving averages of order
+    h - 1; 10,000 samples per cell, standard error 0.002
+    (``docs/audits/evidence_2.6.0/gw_multistep``):
+
+    | h  | n = 100 | n = 250 | n = 500 | n = 2,000 |
+    |----|---------|---------|---------|-----------|
+    | 1  | 0.040   | 0.045   | 0.051   | not run   |
+    | 2  | 0.033   | 0.039   | 0.044   | 0.047     |
+    | 4  | 0.020   | 0.032   | 0.043   | 0.049     |
+    | 8  | 0.012   | 0.026   | 0.035   | 0.042     |
+    | 12 | 0.015   | 0.015   | 0.025   | 0.042     |
+
+    The same errors passed without ``horizon`` are rejected in 30 to 100% of
+    the samples at h = 2 and in 88 to 100% at h = 4. With few observations for
+    each step of the horizon the test rejects less often than its level, and it
+    has less power than at h = 1: in one design in which the loss differential
+    is predictable it rejected in 23% of samples of 500 observations at h = 4,
+    and in 55% at h = 1.
 
     The statistic is a Wald test, so it has no direction. The ``"less"`` and
     ``"greater"`` alternatives are a heuristic: they halve the p-value when the
-    mean loss differential has the stated sign and return 1.0 otherwise.
+    mean loss differential of the periods tested has the stated sign and return
+    1.0 otherwise. A mean within its precision of zero (the mean of the
+    uncertainties of the differentials, and the rounding of the mean) has no
+    sign that the data decide, and both return 1.0.
 
-    The test is valid for one-step forecasts only. For h-step forecasts the
-    products Z_t are autocorrelated up to lag h - 1, which this version does not
-    account for, and it over-rejects.
+    The test needs ten periods for each of the ``1 + n_lags`` coefficients
+    among the ``n - (horizon - 1)`` periods that the horizon leaves, and a
+    horizon below the number of periods tested.
 
     **Interpretation**:
 
@@ -2213,7 +3560,7 @@ def gw_test(
     **Relationship to DM Test**:
 
     The DM test is a special case testing unconditional mean: E[d_t] = 0.
-    GW extends this to test: E[d_t | X_{t-1}] = 0. The constant is one of the
+    GW extends this to test: E[d_t | F_{t-h}] = 0. The constant is one of the
     instruments, so a difference in average loss alone also rejects.
 
     | DM Result | GW Result | Interpretation |
@@ -2225,14 +3572,25 @@ def gw_test(
 
     **Minimum Sample Size**:
 
-    Requires n >= 50 effective observations (after lag adjustment).
-    The test involves regression with q = 1 + n_lags instruments.
+    Requires 50 observations that have all their instruments: the first
+    ``horizon + n_lags - 1`` periods have none.
+
+    The statistic does not depend on the unit of the errors.
 
     References
     ----------
+    [T1] Giacomini, R. & White, H. (2003). Tests of Conditional Predictive
+         Ability. Working paper, University of California, San Diego, April 2003.
+         Sections 3.2 to 3.4 and Table 1 were read for this implementation.
     [T1] Giacomini, R. & White, H. (2006). Tests of Conditional Predictive
          Ability. Econometrica, 74(6), 1545-1578.
-         DOI: 10.1111/j.1468-0262.2006.00718.x
+         DOI: 10.1111/j.1468-0262.2006.00718.x. The published version.
+    [T1] Higham, N.J. (2002). Accuracy and Stability of Numerical Algorithms,
+         2nd ed. SIAM. Theorems 8.5 and 10.3 bound the rounding of a triangular
+         solve and of a Cholesky factorization.
+    [T1] Rump, S.M. (2006). Verification of positive definiteness. BIT
+         Numerical Mathematics, 46(2), 433-452. A matrix is positive definite
+         where the factorization of it less a multiple of the identity succeeds.
 
     Example
     -------
@@ -2247,6 +3605,11 @@ def gw_test(
     True
     >>> 0.0 <= result.r_squared <= 1.0
     True
+
+    >>> # Errors of four-step forecasts: name the horizon
+    >>> result = gw_test(model_errors, baseline_errors, horizon=4)
+    >>> result.horizon, result.n
+    (4, 96)
 
     >>> # Compare DM (unconditional) vs GW (conditional)
     >>> dm_result = dm_test(model_errors, baseline_errors)
@@ -2263,9 +3626,10 @@ def gw_test(
     _check_option("alternative", alternative, _ALTERNATIVES)
     _check_option("loss", loss, _LOSSES)
 
-    # Convert to numpy arrays
-    errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
-    errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
+    # Convert to numpy arrays. A wider type whose values fall below 2**-1022 underflows.
+    with np.errstate(under="ignore"):
+        errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
+        errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
 
     # Validate no NaN values
     if np.any(np.isnan(errors_1)):
@@ -2287,7 +3651,12 @@ def gw_test(
 
     n_original = len(errors_1)
 
+    horizon = _whole_number(horizon, "horizon")
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+
     # Validate n_lags
+    n_lags = _whole_number(n_lags, "n_lags")
     if n_lags < 1:
         raise ValueError(f"n_lags must be >= 1, got {n_lags}")
     if n_lags > 10:
@@ -2295,120 +3664,148 @@ def gw_test(
             f"n_lags must be <= 10 to avoid overfitting, got {n_lags}. "
             "For more lags, use custom regression."
         )
-    if n_lags >= n_original // 10:
-        raise ValueError(
-            f"n_lags={n_lags} too large for n={n_original}. "
-            f"Need n >= 10 * n_lags to avoid overfitting."
-        )
-
-    # Effective sample size after lag adjustment
-    n_effective = n_original - n_lags
+    # The first horizon + n_lags - 1 periods have no full set of instruments.
+    first = horizon + n_lags - 1
+    n_effective = n_original - first
 
     # Minimum sample size requirement
     if n_effective < 50:
         raise ValueError(
             f"Insufficient samples for reliable GW test after lag adjustment. "
             f"Need >= 50 effective observations, got {n_effective}. "
-            f"Original n={n_original}, n_lags={n_lags}. "
+            f"Original n={n_original}, n_lags={n_lags}, horizon={horizon}. "
             f"Consider: (1) increasing sample size, (2) reducing n_lags."
         )
-
-    # Compute loss differential
-    if loss == "squared":
-        loss_1: np.ndarray = errors_1**2
-        loss_2: np.ndarray = errors_2**2
-    else:  # absolute
-        loss_1 = np.abs(errors_1)
-        loss_2 = np.abs(errors_2)
-
-    d = loss_1 - loss_2  # Positive = model 1 has higher loss (worse)
-    d_bar = float(np.mean(d))
-
-    # Degrees of freedom
-    q = 1 + n_lags
-
-    # Construct instrument matrix: [1, d_{t-1}, ..., d_{t-n_lags}]
-    # Shape: (n_effective, q)
-    X = np.ones((n_effective, q))
-    for lag in range(1, n_lags + 1):
-        X[:, lag] = d[n_lags - lag : n_original - lag]
-
-    # Current period loss differential (aligned with instruments)
-    d_current = d[n_lags:]
-
-    # Z_t = h_t * d_t, the regressors of the auxiliary regression. The loss
-    # differential is not demeaned (Giacomini and White, Corollary 2): the
-    # constant in h_t carries the unconditional moment E[d_t] = 0, and demeaning
-    # would set that column's sum to zero.
-    Z = d_current[:, np.newaxis] * X  # Shape: (n_effective, q)
-
-    # Auxiliary regression: regress 1 on Z
-    # Per Giacomini & White (2006), test statistic is T × R² from this regression
-    ones = np.ones(n_effective)
-
-    # OLS using least squares (numerically stable)
-    # We want to regress ones on Z, computing R²
-    try:
-        beta, residuals, rank, singular_values = np.linalg.lstsq(Z, ones, rcond=None)
-    except np.linalg.LinAlgError:
-        # Singular matrix - instruments are collinear
-        warnings.warn(
-            "GW test failed due to singular instrument matrix. "
-            "Loss differentials may be constant or collinear. "
-            "Returning pvalue=1.0.",
-            UserWarning,
-            stacklevel=2,
+    # Ten periods for each coefficient of the regression, among the periods that the
+    # horizon leaves: the first horizon - 1 have no instrument at any lag.
+    if n_original - (horizon - 1) < 10 * (n_lags + 1):
+        raise ValueError(
+            f"n_lags={n_lags} too large for n={n_original} at horizon={horizon}. "
+            f"Need n - (horizon - 1) >= 10 * (n_lags + 1) = {10 * (n_lags + 1)} "
+            "to avoid overfitting."
         )
+    if horizon >= n_effective:
+        raise ValueError(
+            f"horizon={horizon} must be below the number of periods that have all their "
+            f"instruments, {n_effective}: the covariance sums the products of periods up "
+            "to horizon - 1 apart."
+        )
+
+    # The loss differential of each period, positive where model 1 has the higher loss
+    # (is worse), as values * 2**powers: each period's errors are first divided by the
+    # power of two above the larger of them, which is exact, so that no differential
+    # overflows or vanishes beside the others. The statistic does not depend on the unit.
+    # Losses equal up to their precision are equal losses: a period whose differential
+    # is not above its uncertainty is zero, as a response, as an instrument and in the
+    # mean. Computed, it would be rounding.
+    values, powers, uncertainty, rounded = _gw_differential(errors_1, errors_2, loss)
+    # The mean over the periods tested, the moment of the constant instrument, as a float
+    # and a power of two: its sign is the direction of the one-sided alternatives even
+    # where the mean is below the smallest float, unless the mean is within its precision
+    # of zero, where the data do not decide it.
+    mean, mean_power, precision = _mean_over_largest_power(
+        values[first:], powers[first:], uncertainty[first:]
+    )
+    direction = 0 if abs(mean) <= precision else (1 if mean > 0 else -1)
+    with np.errstate(under="ignore"):
+        d_bar = float(np.ldexp(mean, mean_power))
+    # The exact mean is at least |mean| - precision in its unit. Where that does not keep it
+    # above 2**-1021, it may be below the normal floats, where its last digit is 2**-1074
+    # itself, which the two passes need not fix: the exact mean, rounded once.
+    least = abs(mean) - precision
+    if not least > 0.0 or math.frexp(least)[1] - 1 + mean_power < -1021:
+        d_bar = _exact_mean_as_float(values[first:], powers[first:])
+
+    q = 1 + n_lags
+    if not np.any(values[first:]):
+        # Every response is zero: the statistic is that of identical errors, 0.
+        if np.any(rounded[first:]):
+            warnings.warn(
+                "GW test: the losses differ only in their last digits, within the precision "
+                "of the losses, in every period tested, so the loss differential is taken as "
+                "zero. Returning statistic=0.0 and pvalue=1.0, as for identical errors.",
+                UserWarning,
+                stacklevel=2,
+            )
         return GWTestResult(
-            statistic=float("nan"),
+            statistic=0.0,
             pvalue=1.0,
             r_squared=0.0,
             n=n_effective,
             n_lags=n_lags,
-            q=q,
+            q=0,  # no product varies
             loss=loss,
             alternative=alternative,
             mean_loss_diff=d_bar,
+            horizon=horizon,
         )
 
-    # Compute fitted values and residuals
-    fitted = Z @ beta
-    resid = ones - fitted
+    # Z_t = h_t * d_t. The loss differential is not demeaned (Giacomini and White,
+    # Corollary 2): the constant in h_t carries the unconditional moment E[d_t] = 0, and
+    # demeaning would set that column's sum to zero.
+    products = _gw_products(values, powers, n_lags, horizon)
 
-    # R-squared: 1 - SS_res / SS_tot
-    # For regression on 1s, SS_tot = n (since mean(1) = 1, var(1) = 0 is degenerate)
-    # Use proper centered formula: SS_tot = sum((y - y_bar)²)
-    # Here y = ones, y_bar = 1, so SS_tot would be 0
-    # Instead, use: R² = 1 - SS_res / n (uncentered R²)
-    ss_res: float = np.sum(resid**2)
-    r_squared = 1.0 - ss_res / n_effective
+    try:
+        if horizon == 1:
+            # Corollary 2: n times the uncentered R-squared, on the directions the
+            # least-squares routine resolved
+            r_squared, rank = _uncentred_r_squared(products)
+            gw_stat, used_bartlett_weights = n_effective * r_squared, False
+        else:
+            gw_stat, used_bartlett_weights, rank, r_squared = _gw_wald(
+                products, horizon, lambda: _gw_exact_products(values, powers, n_lags, horizon)
+            )
+    except np.linalg.LinAlgError as error:
+        # The decompositions do not fail on singular or collinear products, which are left
+        # out above, and the matrix solved for the R-squared is near the identity: a
+        # failure is one of the arithmetic, and no p-value would be true.
+        raise np.linalg.LinAlgError(
+            "GW test: a decomposition of the products of instruments and loss differential "
+            f"failed ({error}). Through 2.5.0 this returned pvalue=1.0 with a warning of a "
+            "singular instrument matrix."
+        ) from error
 
-    # Ensure R² is in valid range [0, 1]
-    r_squared = float(np.clip(r_squared, 0.0, 1.0))
-
-    # GW test statistic: T × R²
-    gw_stat = n_effective * r_squared
+    if used_bartlett_weights:
+        warnings.warn(
+            f"GW test: with unit weights to lag {horizon - 1} the covariance of the "
+            "products of instruments and loss differential is not positive definite. "
+            "Bartlett weights are used instead; with them the test tends to reject more "
+            "often than its nominal level.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if math.isinf(gw_stat):
+        warnings.warn(
+            "GW test: the statistic is beyond the largest float, and is returned as "
+            "infinity: the mean of the products of instruments and loss differential is "
+            "that far from zero for their long-run covariance.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if rank < q:
+        freedom = "1 degree" if rank == 1 else f"{rank} degrees"
+        warnings.warn(
+            f"GW test: {q - rank} of the {q} products of instruments and loss differential "
+            "add nothing to the statistic in this sample: they are combinations of the others "
+            "(instruments that are collinear, or zero in every period where the loss "
+            "differential is not), or have no variance in the covariance used. The statistic "
+            f"has {freedom} of freedom, not {q}.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # Compute p-value from chi-squared distribution
+    base_pvalue = float(stats.chi2.sf(gw_stat, df=rank)) if rank else 1.0
     if alternative == "two-sided":
-        # Two-sided test: use chi-squared directly
-        pvalue = stats.chi2.sf(gw_stat, df=q)
-    else:
-        # One-sided tests: adjust based on direction
-        base_pvalue = stats.chi2.sf(gw_stat, df=q)
-
-        if alternative == "less":
-            # H1: Model 1 conditionally better (lower loss given past)
-            # Need mean_loss_diff < 0 for this direction to make sense
-            if d_bar >= 0:
-                # Wrong direction for alternative
-                pvalue = 1.0
-            else:
-                pvalue = base_pvalue / 2
-        else:  # greater
-            # H1: Model 2 conditionally better
-            # Need mean_loss_diff > 0
-            pvalue = 1.0 if d_bar <= 0 else base_pvalue / 2
+        pvalue = base_pvalue
+    elif alternative == "less":
+        # H1: Model 1 conditionally better (lower loss given past): a heuristic that
+        # needs a mean loss differential over the periods tested below zero by more than
+        # its precision
+        pvalue = base_pvalue / 2 if direction < 0 else 1.0
+    else:  # greater
+        # H1: Model 2 conditionally better: needs a mean above zero by its precision
+        pvalue = base_pvalue / 2 if direction > 0 else 1.0
 
     pvalue = float(np.clip(pvalue, 0.0, 1.0))
 
@@ -2418,10 +3815,11 @@ def gw_test(
         r_squared=r_squared,
         n=n_effective,
         n_lags=n_lags,
-        q=q,
+        q=rank,
         loss=loss,
         alternative=alternative,
         mean_loss_diff=d_bar,
+        horizon=horizon,
     )
 
 

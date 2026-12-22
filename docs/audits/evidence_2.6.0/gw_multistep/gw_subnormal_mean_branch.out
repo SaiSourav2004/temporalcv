@@ -1,0 +1,6 @@
+sha256 of the statistical_tests.py that was imported: e23586541426975a
+cancelling: exact mean below 2**-1022 in 7570 calls (3579 negative); mean_loss_diff not the nearest float to it, with its sign: 0
+one-sided rounding: exact mean below 2**-1022 in 4716 calls (2358 negative); mean_loss_diff not the nearest float to it, with its sign: 0
+warnings, by their first 60 characters:
+    4666  GW test: 1 of the 2 products of instruments and loss differe
+       2  GW test: the losses differ only in their last digits, within
