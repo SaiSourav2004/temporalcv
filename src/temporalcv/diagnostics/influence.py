@@ -123,7 +123,7 @@ def _block_sums(values: np.ndarray, block_size: int) -> tuple[np.ndarray, np.nda
     padded = np.zeros(len(starts) * block_size)
     padded[:n] = values
     rows = padded.reshape(len(starts), block_size)
-    total = np.zeros(len(starts))
+    total: np.ndarray = np.zeros(len(starts))
     error = np.zeros(len(starts))
     for column in rows.T:
         new = total + column
