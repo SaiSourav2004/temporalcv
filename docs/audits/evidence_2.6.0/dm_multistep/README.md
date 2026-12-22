@@ -44,13 +44,15 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
   - The mean is removed in two passes for both variance methods: the self-normalizer of
     values that agree in most digits was decided by the rounding of a mean of one pass.
   - `compute_dm_influence` uses the same differential, the same centring and the same
-    variance. Where one mean is within the precision of every block's sum (the uncertainty
-    of its losses and the rounding of the sum), every score is zero: the blocks' losses are
-    equal up to their precision. Otherwise the block sums are compensated, and where a sum
-    is within the error of the mean of two passes the values are centred again on a mean to
-    twice the precision of a float. A flag whose score is within the precision of the
-    threshold is not decided by the data, and can differ with the order of the values in a
-    block.
+    variance. The block sums are compensated. Where one mean is within the precision of
+    every block's sum (the uncertainty of its losses and the rounding of the sum), every
+    score is zero: the blocks' losses are equal up to their precision. Otherwise, where a
+    block's centred sum is within the error of the mean of two passes, the values are
+    centred again on a mean to twice the precision of a float, the rounding of each
+    subtraction kept. The scores are taken relative to the largest centred sum before any
+    division. A flag whose score is within the precision of the threshold is not decided by
+    the data, and can differ with the order of the values in a block; so is every flag where
+    the scores of some blocks are within their precision of any value near zero.
 
 ## 1. Rejection rates when the hypothesis holds
 
