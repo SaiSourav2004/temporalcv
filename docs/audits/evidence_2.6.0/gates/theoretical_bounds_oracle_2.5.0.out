@@ -1,58 +1,89 @@
-temporalcv 2.5.0; 20000 series per cell
-the keyword n_test exists: False
-case                                                    HALT, 2.5.0 call   HALT, n_test   WARN, n_test   not PASS, tolerance=1
-oracle  AR(1) 0.0  normal  train  100 test  100         0.1404             -              -              -
-oracle  AR(1) 0.5  normal  train  100 test  100         0.1406             -              -              -
-oracle  AR(1) 0.7  normal  train  100 test  100         0.1419             -              -              -
-oracle  AR(1) 0.9  normal  train  100 test  100         0.1326             -              -              -
-oracle  AR(1) 0.95 normal  train  100 test  100         0.1363             -              -              -
-oracle  AR(1) 0.0  normal  train  500 test  500         0.0099             -              -              -
-oracle  AR(1) 0.5  normal  train  500 test  500         0.0115             -              -              -
-oracle  AR(1) 0.7  normal  train  500 test  500         0.0096             -              -              -
-oracle  AR(1) 0.9  normal  train  500 test  500         0.0108             -              -              -
-oracle  AR(1) 0.95 normal  train  500 test  500         0.0101             -              -              -
-oracle  AR(1) 0.0  normal  train 2000 test 2000         0.0000             -              -              -
-oracle  AR(1) 0.5  normal  train 2000 test 2000         0.0000             -              -              -
-oracle  AR(1) 0.7  normal  train 2000 test 2000         0.0000             -              -              -
-oracle  AR(1) 0.9  normal  train 2000 test 2000         0.0000             -              -              -
-oracle  AR(1) 0.95 normal  train 2000 test 2000         0.0000             -              -              -
-oracle  AR(1) 0.0  laplace train  100 test  100         0.5027             -              -              -
-oracle  AR(1) 0.5  laplace train  100 test  100         0.5045             -              -              -
-oracle  AR(1) 0.7  laplace train  100 test  100         0.5048             -              -              -
-oracle  AR(1) 0.9  laplace train  100 test  100         0.5073             -              -              -
-oracle  AR(1) 0.95 laplace train  100 test  100         0.5043             -              -              -
-oracle  AR(1) 0.0  laplace train  500 test  500         0.5807             -              -              -
-oracle  AR(1) 0.5  laplace train  500 test  500         0.5762             -              -              -
-oracle  AR(1) 0.7  laplace train  500 test  500         0.5681             -              -              -
-oracle  AR(1) 0.9  laplace train  500 test  500         0.5753             -              -              -
-oracle  AR(1) 0.95 laplace train  500 test  500         0.5773             -              -              -
-oracle  AR(1) 0.0  laplace train 2000 test 2000         0.6682             -              -              -
-oracle  AR(1) 0.5  laplace train 2000 test 2000         0.6722             -              -              -
-oracle  AR(1) 0.7  laplace train 2000 test 2000         0.6644             -              -              -
-oracle  AR(1) 0.9  laplace train 2000 test 2000         0.6705             -              -              -
-oracle  AR(1) 0.95 laplace train 2000 test 2000         0.6691             -              -              -
-oracle  AR(1) 0.0  t3      train  100 test  100         0.5717             -              -              -
-oracle  AR(1) 0.5  t3      train  100 test  100         0.5612             -              -              -
-oracle  AR(1) 0.7  t3      train  100 test  100         0.5571             -              -              -
-oracle  AR(1) 0.9  t3      train  100 test  100         0.5676             -              -              -
-oracle  AR(1) 0.95 t3      train  100 test  100         0.5672             -              -              -
-oracle  AR(1) 0.0  t3      train  500 test  500         0.7454             -              -              -
-oracle  AR(1) 0.5  t3      train  500 test  500         0.7514             -              -              -
-oracle  AR(1) 0.7  t3      train  500 test  500         0.7480             -              -              -
-oracle  AR(1) 0.9  t3      train  500 test  500         0.7468             -              -              -
-oracle  AR(1) 0.95 t3      train  500 test  500         0.7478             -              -              -
-oracle  AR(1) 0.0  t3      train 2000 test 2000         0.9348             -              -              -
-oracle  AR(1) 0.5  t3      train 2000 test 2000         0.9358             -              -              -
-oracle  AR(1) 0.7  t3      train 2000 test 2000         0.9357             -              -              -
-oracle  AR(1) 0.9  t3      train 2000 test 2000         0.9366             -              -              -
-oracle  AR(1) 0.95 t3      train 2000 test 2000         0.9365             -              -              -
-oracle  AR(2) 0.5, 0.3  normal  train  500 test  500    0.1052             -              -              -
-oracle  AR(2) 1.2, -0.5 normal  train  500 test  500    0.7618             -              -              -
-oracle  AR(2) 1.2, -0.5 normal  train  100 test  100    0.6149             -              -              -
-oracle  y = 0.8 x + 0.6 e       train  500 test  500    1.0000             -              -              -
-oracle  AR(1) 0.7  normal  train 1000 test   50         0.1706             -              -              -
-leak    AR(1) 0.7  normal  train  100 test  100         1.0000             -              -              -
-leak    AR(1) 0.7  normal  train 1000 test   50         1.0000             -              -              -
-leak    AR(2) 1.2, -0.5 normal  train  100 test  100    1.0000             -              -              -
-leak    AR(2) 1.2, -0.5 normal  train  500 test  500    1.0000             -              -              -
+temporalcv 2.5.0; code of gates.py 032368c7f75c (Python 3.11); 20000 series per cell
+the installed source has: n_test no, max_lag no
+                                          rows          old call with n_test                tolerance=1   units
+forecast and series                       train  test   HALT     HALT     WARN     SKIP     not PASS      differs
+oracle  AR(1) 0.0  normal                 100    100    0.14040  -        -        -        -             -      
+oracle  AR(1) 0.5  normal                 100    100    0.14060  -        -        -        -             -      
+oracle  AR(1) 0.7  normal                 100    100    0.14190  -        -        -        -             -      
+oracle  AR(1) 0.9  normal                 100    100    0.13265  -        -        -        -             -      
+oracle  AR(1) 0.95 normal                 100    100    0.13635  -        -        -        -             -      
+oracle  AR(1) 0.0  normal                 500    500    0.00990  -        -        -        -             -      
+oracle  AR(1) 0.5  normal                 500    500    0.01155  -        -        -        -             -      
+oracle  AR(1) 0.7  normal                 500    500    0.00960  -        -        -        -             -      
+oracle  AR(1) 0.9  normal                 500    500    0.01080  -        -        -        -             -      
+oracle  AR(1) 0.95 normal                 500    500    0.01010  -        -        -        -             -      
+oracle  AR(1) 0.0  normal                 2000   2000   0.00000  -        -        -        -             -      
+oracle  AR(1) 0.5  normal                 2000   2000   0.00000  -        -        -        -             -      
+oracle  AR(1) 0.7  normal                 2000   2000   0.00000  -        -        -        -             -      
+oracle  AR(1) 0.9  normal                 2000   2000   0.00000  -        -        -        -             -      
+oracle  AR(1) 0.95 normal                 2000   2000   0.00000  -        -        -        -             -      
+oracle  AR(1) 0.0  laplace                100    100    0.50265  -        -        -        -             -      
+oracle  AR(1) 0.5  laplace                100    100    0.50450  -        -        -        -             -      
+oracle  AR(1) 0.7  laplace                100    100    0.50480  -        -        -        -             -      
+oracle  AR(1) 0.9  laplace                100    100    0.50735  -        -        -        -             -      
+oracle  AR(1) 0.95 laplace                100    100    0.50435  -        -        -        -             -      
+oracle  AR(1) 0.0  laplace                500    500    0.58070  -        -        -        -             -      
+oracle  AR(1) 0.5  laplace                500    500    0.57620  -        -        -        -             -      
+oracle  AR(1) 0.7  laplace                500    500    0.56805  -        -        -        -             -      
+oracle  AR(1) 0.9  laplace                500    500    0.57525  -        -        -        -             -      
+oracle  AR(1) 0.95 laplace                500    500    0.57730  -        -        -        -             -      
+oracle  AR(1) 0.0  laplace                2000   2000   0.66820  -        -        -        -             -      
+oracle  AR(1) 0.5  laplace                2000   2000   0.67215  -        -        -        -             -      
+oracle  AR(1) 0.7  laplace                2000   2000   0.66445  -        -        -        -             -      
+oracle  AR(1) 0.9  laplace                2000   2000   0.67055  -        -        -        -             -      
+oracle  AR(1) 0.95 laplace                2000   2000   0.66910  -        -        -        -             -      
+oracle  AR(1) 0.0  t3                     100    100    0.57170  -        -        -        -             -      
+oracle  AR(1) 0.5  t3                     100    100    0.56115  -        -        -        -             -      
+oracle  AR(1) 0.7  t3                     100    100    0.55705  -        -        -        -             -      
+oracle  AR(1) 0.9  t3                     100    100    0.56765  -        -        -        -             -      
+oracle  AR(1) 0.95 t3                     100    100    0.56720  -        -        -        -             -      
+oracle  AR(1) 0.0  t3                     500    500    0.74545  -        -        -        -             -      
+oracle  AR(1) 0.5  t3                     500    500    0.75140  -        -        -        -             -      
+oracle  AR(1) 0.7  t3                     500    500    0.74805  -        -        -        -             -      
+oracle  AR(1) 0.9  t3                     500    500    0.74680  -        -        -        -             -      
+oracle  AR(1) 0.95 t3                     500    500    0.74780  -        -        -        -             -      
+oracle  AR(1) 0.0  t3                     2000   2000   0.93480  -        -        -        -             -      
+oracle  AR(1) 0.5  t3                     2000   2000   0.93585  -        -        -        -             -      
+oracle  AR(1) 0.7  t3                     2000   2000   0.93570  -        -        -        -             -      
+oracle  AR(1) 0.9  t3                     2000   2000   0.93665  -        -        -        -             -      
+oracle  AR(1) 0.95 t3                     2000   2000   0.93655  -        -        -        -             -      
+oracle  AR(2) 0.5, 0.3                    500    500    0.10525  -        -        -        -             -      
+oracle  AR(2) 1.2, -0.5                   500    500    0.76180  -        -        -        -             -      
+oracle  AR(2) 1.2, -0.5                   100    100    0.61495  -        -        -        -             -      
+oracle  y = 0.8 x + 0.6 e, model with x   500    500    1.00000  -        -        -        -             -      
+oracle  AR(1) 0.7                         1000   50     0.17065  -        -        -        -             -      
+leak    AR(1) 0.7                         100    100    1.00000  -        -        -        -             -      
+leak    AR(1) 0.7                         1000   50     1.00000  -        -        -        -             -      
+leak    AR(2) 1.2, -0.5                   100    100    1.00000  -        -        -        -             -      
+leak    AR(2) 1.2, -0.5                   500    500    1.00000  -        -        -        -             -      
+oracle  season 12, 0.8                    150    100    0.99735  -        -        -        -             -      
+leak    season 12, 0.8                    150    100    1.00000  -        -        -        -             -      
+oracle  season 12, 0.8, max_lag=12        150    100    0.99700  -        -        -        -             -      
+leak    season 12, 0.8, max_lag=12        150    100    1.00000  -        -        -        -             -      
+oracle  season 12, 0.8                    480    480    1.00000  -        -        -        -             -      
+leak    season 12, 0.8                    480    480    1.00000  -        -        -        -             -      
+oracle  season 12, 0.8, max_lag=12        480    480    1.00000  -        -        -        -             -      
+leak    season 12, 0.8, max_lag=12        480    480    1.00000  -        -        -        -             -      
+oracle  season 7, 0.8                     60     60     0.95100  -        -        -        -             -      
+leak    season 7, 0.8                     60     60     1.00000  -        -        -        -             -      
+oracle  season 7, 0.8                     100    100    0.98655  -        -        -        -             -      
+leak    season 7, 0.8                     100    100    1.00000  -        -        -        -             -      
+oracle  random walk                       150    100    0.12700  -        -        -        -             -      
+leak    random walk                       150    100    1.00000  -        -        -        -             -      
+oracle  AR(3) 0.5, -0.3, 0.4              150    100    0.41490  -        -        -        -             -      
+leak    AR(3) 0.5, -0.3, 0.4              150    100    1.00000  -        -        -        -             -      
+oracle  AR(1) 0.6 exponential             500    500    0.65170  -        -        -        -             -      
+leak    AR(1) 0.6 exponential             500    500    1.00000  -        -        -        -             -      
+oracle  switching variance                500    500    0.49545  -        -        -        -             -      
+leak    switching variance                500    500    0.99865  -        -        -        -             -      
+oracle  AR(1) 0.5 GARCH(1,1)              500    500    0.33090  -        -        -        -             -      
+leak    AR(1) 0.5 GARCH(1,1)              500    500    0.99940  -        -        -        -             -      
+oracle  AR(1) 0.5, level +3 at row 250    500    500    0.46720  -        -        -        -             -      
+leak    AR(1) 0.5, level +3 at row 250    500    500    1.00000  -        -        -        -             -      
+oracle  zeros and ones, 0.375             500    500    0.10245  -        -        -        -             -      
+oracle  zeros and ones, 0.375             2000   2000   0.00545  -        -        -        -             -      
+oracle  white noise, one test row         1000   1      0.52490  -        -        -        -             -      
+oracle  AR(1) 0.7, times 1e8              100    100    0.13850  -        -        -        -             0.00000
+oracle  AR(1) 0.7, times 1e-12            100    100    0.13980  -        -        -        -             0.00000
+oracle  AR(1) 0.7, plus 1e8               100    100    0.13780  -        -        -        -             0.00000
 standard error of a rate of 0.05: 0.0015
