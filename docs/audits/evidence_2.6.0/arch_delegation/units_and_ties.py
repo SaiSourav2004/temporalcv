@@ -89,7 +89,8 @@ def ties() -> None:
 
 
 if __name__ == "__main__":
-    warnings.simplefilter("ignore")
+    # Only the warning about ties that the third measurement is about; any other is shown.
+    warnings.filterwarnings("ignore", message="Bootstrap draws can equal", category=UserWarning)
     spa_and_units()
     phillips_perron_and_units()
     ties()

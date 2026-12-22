@@ -326,7 +326,7 @@ def pp_test(
     Raises
     ------
     ImportError
-        If arch is not installed.
+        If arch is not installed, or is older than 9.0.
     ValueError
         If the series has fewer than 20 values or a value that is not finite, if
         ``bandwidth`` is negative, not an integer or not below the number of values,
@@ -366,11 +366,13 @@ def pp_test(
 
     unitroot = import_arch("unitroot", needed_by="pp_test")
     # The statistic does not depend on the units of the series, but arch's arithmetic
-    # does for values of the order of 1e-16, so the series is divided by a power of two
-    # near its mean absolute change. The division is exact; with a constant or a trend
-    # in the regression the statistic still differs from arch's on the raw series in
-    # its last digits.
-    scaled = arr / arch_scale(float(np.abs(np.diff(arr)).mean()))
+    # does for values of the order of 1e-16, so the series is divided by a power of two:
+    # first one near its largest absolute value, so that the differences cannot overflow,
+    # then one near its mean absolute change. The divisions are exact; with a constant or
+    # a trend in the regression the statistic still differs from arch's on the raw series
+    # in its last digits.
+    scaled = arr / arch_scale(float(np.abs(arr).max()))
+    scaled = scaled / arch_scale(float(np.abs(np.diff(scaled)).mean()))
     test = unitroot.PhillipsPerron(
         scaled,
         lags=None if bandwidth is None else int(bandwidth),

@@ -3311,13 +3311,58 @@ class SPATestResult:
 
 @dataclass(frozen=True, slots=True)
 class _SnoopingInputs:
-    """The checked inputs of the two data-snooping tests: losses, names and resampling."""
+    """
+    The checked inputs of the two data-snooping tests: losses, names and resampling.
+
+    The losses are those of the errors after division by a power of two near the
+    largest absolute error, so the largest loss is between 1 and 4 whatever the units
+    of the errors. ``loss_unit`` is the power of two that restores the units.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> benchmark = np.array([4.0, 1.0, 4.0, 1.0])
+    >>> inputs = _SnoopingInputs.from_losses(
+    ...     ("a", "b"), benchmark, np.array([[1.0, 4.0], [1.0, 4.0], [1.0, 9.0], [1.0, 1.0]])
+    ... )
+    >>> inputs.best_model, inputs.mean_losses
+    ('a', {'benchmark': 2.5, 'a': 1.0, 'b': 4.5})
+    """
 
     names: tuple[str, ...]
     benchmark_loss: np.ndarray
     model_losses: np.ndarray  # shape (n, k), one column for each name
+    loss_differentials: (
+        np.ndarray
+    )  # benchmark minus model, (n, k): positive when the model is better
+    loss: str
+    loss_unit: float
     block_size: int
     n_bootstrap: int
+
+    @classmethod
+    def from_losses(
+        cls,
+        names: tuple[str, ...],
+        benchmark_loss: np.ndarray,
+        model_losses: np.ndarray,
+        *,
+        loss: str = "squared",
+        loss_unit: float = 1.0,
+        block_size: int = 1,
+        n_bootstrap: int = 1,
+    ) -> _SnoopingInputs:
+        """Build the inputs from losses, computing the loss differentials once."""
+        return cls(
+            names=names,
+            benchmark_loss=benchmark_loss,
+            model_losses=model_losses,
+            loss_differentials=benchmark_loss[:, None] - model_losses,
+            loss=loss,
+            loss_unit=loss_unit,
+            block_size=block_size,
+            n_bootstrap=n_bootstrap,
+        )
 
     @property
     def n(self) -> int:
@@ -3325,9 +3370,10 @@ class _SnoopingInputs:
         return int(self.benchmark_loss.shape[0])
 
     @property
-    def loss_differentials(self) -> np.ndarray:
-        """Benchmark loss minus model loss, shape (n, k). Positive when the model is better."""
-        return cast(np.ndarray, self.benchmark_loss[:, None] - self.model_losses)
+    def spreads(self) -> np.ndarray:
+        """Mean absolute deviation of each model's loss differential."""
+        d = self.loss_differentials
+        return cast(np.ndarray, np.abs(d - d.mean(axis=0)).mean(axis=0))
 
     @property
     def scale(self) -> float:
@@ -3336,19 +3382,19 @@ class _SnoopingInputs:
 
         arch bounds every standard error from below by machine epsilon, an absolute
         number. For losses of the order of 1e-16 that bound replaces the standard
-        error, and the p-values are wrong. Dividing every loss by this scale puts
-        the smallest mean absolute deviation of a loss differential between 1 and 2,
-        where the bound cannot act. A division by a power of two is exact, so the
-        p-values of losses on an ordinary scale are the same with and without it.
+        error, and the p-values are wrong. Dividing every loss differential by this
+        scale puts the smallest mean absolute deviation between 1 and 2, where the
+        bound cannot act. A division by a power of two is exact, so the p-values of
+        losses on an ordinary scale are the same with and without it.
         """
-        d = self.loss_differentials
-        return arch_scale(float(np.abs(d - d.mean(axis=0)).mean(axis=0).min()))
+        return arch_scale(float(self.spreads.min()))
 
     @property
     def mean_losses(self) -> dict[str, float]:
-        """Mean loss of the benchmark and of each model."""
-        out = {"benchmark": float(np.mean(self.benchmark_loss))}
-        out.update({name: float(m) for name, m in zip(self.names, self.model_losses.mean(axis=0))})
+        """Mean loss of the benchmark and of each model, in the units of the errors."""
+        out = {"benchmark": self.loss_unit * float(np.mean(self.benchmark_loss))}
+        means = self.loss_unit * self.model_losses.mean(axis=0)
+        out.update({name: float(m) for name, m in zip(self.names, means)})
         return out
 
     @property
@@ -3356,11 +3402,13 @@ class _SnoopingInputs:
         """
         The model with the lowest mean loss.
 
-        It is found as the largest mean loss differential. The differential is taken
-        row by row, so a large loss that every model shares cancels before the sum;
-        the mean losses themselves can round to one number in that case.
+        The models are ranked by the sum of their losses above the smallest model
+        loss of each period. A loss that every model shares in one period cancels
+        there, where the mean losses themselves can round to one number; and the
+        benchmark's losses, however large, do not enter.
         """
-        return self.names[int(np.argmax(self.loss_differentials.mean(axis=0)))]
+        above_the_best = self.model_losses - self.model_losses.min(axis=1, keepdims=True)
+        return self.names[int(np.argmin(above_the_best.sum(axis=0)))]
 
 
 def _is_integer(value: object) -> bool:
@@ -3404,9 +3452,11 @@ def _snooping_inputs(
     Check the inputs of ``reality_check_test`` and ``spa_test``, and compute the losses.
 
     Raises ``ValueError`` for fewer than 30 observations, no model, a model named
-    "benchmark", errors that are not finite or differ in length, a model whose loss
-    differential is constant, or a ``block_size``, ``h`` or ``n_bootstrap`` out of range;
-    ``TypeError`` if ``model_errors_dict`` is not a mapping.
+    "benchmark", errors that are not finite, differ in length or are too large or small
+    to report, a model whose loss differential is constant or is dwarfed by the largest
+    loss, or a ``block_size``, ``h`` or ``n_bootstrap`` out of range; ``TypeError`` if
+    ``model_errors_dict`` is not a mapping. Warns when bootstrap draws can tie with the
+    statistic.
     """
     _check_option("loss", loss, _LOSSES)
     benchmark = as_vector(benchmark_errors, "benchmark_errors", allow_empty=True)
@@ -3439,29 +3489,35 @@ def _snooping_inputs(
     model_errors = np.column_stack(columns)
     _require_usable_errors(benchmark, model_errors, loss)
 
+    # The errors are divided by a power of two near the largest of them before the loss
+    # is taken, so that no square overflows and none loses its digits to underflow.
+    unit = arch_scale(max(float(np.abs(benchmark).max()), float(np.abs(model_errors).max())))
     transform = np.square if loss == "squared" else np.abs
-    inputs = _SnoopingInputs(
-        names=tuple(names),
-        benchmark_loss=transform(benchmark),
-        model_losses=transform(model_errors),
+    inputs = _SnoopingInputs.from_losses(
+        tuple(names),
+        transform(benchmark / unit),
+        transform(model_errors / unit),
+        loss=loss,
+        loss_unit=unit * unit if loss == "squared" else unit,
         block_size=_snooping_block_size(block_size, h, n),
         n_bootstrap=int(n_bootstrap),
     )
     _require_varying_differentials(inputs)
-    _require_comparable_spreads(inputs)
-    _warn_about_few_distinct_values(inputs)
+    _require_resolvable_spreads(inputs)
+    _warn_about_ties(inputs)
     return inputs
 
 
-# The largest absolute error the two tests compute with, and the smallest one (when it
-# is not zero) whose square still has full precision.
+# The largest absolute error the two tests accept, and for each loss the smallest one
+# (when it is not zero). Outside these bounds a mean loss cannot be returned with all
+# its digits. The computation itself does not depend on the size of the errors.
 _LARGEST_ERROR = 1e150
-_SMALLEST_SQUARED_ERROR = 1e-140
+_SMALLEST_ERROR = {"squared": 1e-140, "absolute": 1e-280}
 
 
 def _require_usable_errors(benchmark: np.ndarray, model_errors: np.ndarray, loss: str) -> None:
     """
-    Raise ``ValueError`` for errors that are infinite, or outside the range of the arithmetic.
+    Raise ``ValueError`` for errors that are infinite, or too large or small to report.
 
     The tests do not depend on a common scale of the errors, so the message says to
     divide or multiply all of them by one constant.
@@ -3482,13 +3538,14 @@ def _require_usable_errors(benchmark: np.ndarray, model_errors: np.ndarray, loss
     largest = max(float(np.abs(benchmark).max()), float(np.abs(model_errors).max()))
     if largest > _LARGEST_ERROR:
         raise ValueError(
-            f"The largest absolute error is {largest:g}, above {_LARGEST_ERROR:g}. "
+            f"The largest absolute error is {largest!r}, above {_LARGEST_ERROR:g}. "
             "Divide all errors by one constant."
         )
-    if loss == "squared" and 0.0 < largest < _SMALLEST_SQUARED_ERROR:
+    if 0.0 < largest < _SMALLEST_ERROR[loss]:
         raise ValueError(
-            f"The largest absolute error is {largest:g}, below {_SMALLEST_SQUARED_ERROR:g}: "
-            "its square has too few digits left. Multiply all errors by one constant."
+            f"The largest absolute error is {largest!r}, below {_SMALLEST_ERROR[loss]:g}: "
+            "the mean losses would have too few digits left. Multiply all errors by one "
+            "constant."
         )
 
 
@@ -3500,17 +3557,22 @@ def _require_varying_differentials(inputs: _SnoopingInputs) -> None:
     Its variance is zero, a studentized statistic does not exist, and the p-values
     of the other models are not reliable while it is included.
 
-    "Does not vary" means: within the rounding error of the losses. Each
-    differential is a difference of two losses and is known to a few units in their
-    last place only. A differential that stays within 64 such units of its median in
-    every period is noise around a constant; its statistic would be the ratio of two
-    rounding errors.
+    "Does not vary" means one of two things.
+
+    - Within the rounding error of the losses. A squared loss is known to half a
+      unit in its last place, so a differential is known to
+      ``eps / 2 * (benchmark loss + model loss)`` in each period. Four times that is
+      allowed. If one number lies within that distance of the differential in every
+      period, the differential is that number plus rounding. An absolute loss is
+      exact, so for it this means: equal in every period.
+    - Too little for the variance to be computed: a range below 64 units in the
+      last place of the largest differential.
 
     Examples
     --------
     >>> import numpy as np
     >>> loss = np.arange(1.0, 41.0)
-    >>> _require_varying_differentials(_SnoopingInputs(("m",), loss, loss[:, None], 6, 100))
+    >>> _require_varying_differentials(_SnoopingInputs.from_losses(("m",), loss, loss[:, None]))
     Traceback (most recent call last):
         ...
     ValueError: The loss differential of ['m'] is constant up to the rounding error of the \
@@ -3518,8 +3580,13 @@ losses, for example because the model is identical to the benchmark. Its varianc
 its test statistic does not exist. Remove these models before testing.
     """
     d = inputs.loss_differentials
-    resolution = 64 * np.finfo(float).eps * (inputs.benchmark_loss[:, None] + inputs.model_losses)
-    constant = (np.abs(d - np.median(d, axis=0)) <= resolution).all(axis=0)
+    eps = np.finfo(float).eps
+    slack = np.zeros_like(d)
+    if inputs.loss == "squared":
+        slack = 2 * eps * (inputs.benchmark_loss[:, None] + inputs.model_losses)
+    within_rounding = (d - slack).max(axis=0) <= (d + slack).min(axis=0)
+    unresolved = np.ptp(d, axis=0) <= 64 * eps * np.abs(d).max(axis=0)
+    constant = within_rounding | unresolved
     if constant.any():
         names = [name for name, flag in zip(inputs.names, constant) if flag]
         raise ValueError(
@@ -3530,75 +3597,98 @@ its test statistic does not exist. Remove these models before testing.
         )
 
 
-def _require_comparable_spreads(inputs: _SnoopingInputs) -> None:
-    """
-    Raise ``ValueError`` naming each model whose losses dwarf the smallest spread.
+# A loss differential has to vary by at least this share of the largest loss.
+_SMALLEST_RELATIVE_SPREAD = 1e-100
 
-    The variance of a loss differential needs its square. On the scale of
-    ``inputs.scale``, where the smallest spread is between 1 and 2, a differential
-    above 1e150 has no finite square: the model's losses are that many times
-    larger than the differences among the other models.
+
+def _require_resolvable_spreads(inputs: _SnoopingInputs) -> None:
+    """
+    Raise ``ValueError`` when a loss differential is dwarfed by the largest loss.
+
+    Each loss differential is divided by the smallest spread among the models before
+    its variance is taken, and the variance needs squares. A model whose spread (the
+    mean absolute deviation of its loss differential) is below 1e-100 of the largest
+    loss in the data leaves no room for both: either another model's losses are that
+    many times larger, or one observation is. The limit is far inside the range of
+    the arithmetic, so that long series and sums of squares stay finite.
 
     Examples
     --------
     >>> import numpy as np
     >>> rng = np.random.default_rng(0)
     >>> benchmark, model = rng.standard_normal(40) ** 2, rng.standard_normal(40) ** 2
-    >>> ordinary = _SnoopingInputs(("m",), benchmark, model[:, None], 6, 100)
-    >>> _require_comparable_spreads(ordinary)
+    >>> _require_resolvable_spreads(_SnoopingInputs.from_losses(("m",), benchmark, model[:, None]))
+    >>> both = np.column_stack([model, 1e120 * model])
+    >>> _require_resolvable_spreads(_SnoopingInputs.from_losses(("m", "huge"), benchmark, both))
+    Traceback (most recent call last):
+        ...
+    ValueError: The loss differentials of ['m'] vary by less than 1e-100 of the largest loss \
+in the data, which is a loss of 'huge'. The arithmetic cannot hold both. Test the models with \
+the small and with the large losses apart, or remove the observation that dwarfs the others.
     """
-    with np.errstate(over="ignore"):
-        largest = np.abs(inputs.loss_differentials / inputs.scale).max(axis=0)
-    too_large = ~(largest <= _LARGEST_ERROR)
-    if too_large.any():
-        names = [name for name, flag in zip(inputs.names, too_large) if flag]
+    largest_by_column = np.r_[inputs.benchmark_loss.max(), inputs.model_losses.max(axis=0)]
+    largest = float(largest_by_column.max())
+    too_small = ~(inputs.spreads >= _SMALLEST_RELATIVE_SPREAD * largest)
+    if too_small.any():
+        names = [name for name, flag in zip(inputs.names, too_small) if flag]
+        holder = ("the benchmark", *(repr(name) for name in inputs.names))[
+            int(np.argmax(largest_by_column))
+        ]
         raise ValueError(
-            f"The loss differentials of {names} are more than {_LARGEST_ERROR:g} times the "
-            "smallest spread among the models, so their squares cannot be computed. "
-            "Remove these models, or test them apart from the others."
+            f"The loss differentials of {names} vary by less than "
+            f"{_SMALLEST_RELATIVE_SPREAD:g} of the largest loss in the data, which is a loss "
+            f"of {holder}. The arithmetic cannot hold both. Test the models with the small "
+            "and with the large losses apart, or remove the observation that dwarfs the "
+            "others."
         )
 
 
-# Below this number of distinct values a loss differential counts as discrete.
+# A loss differential with fewer distinct values than this, or with one value in at least
+# this share of the periods, can produce bootstrap draws that tie with the statistic.
 _MIN_DISTINCT_DIFFERENTIALS = 20
+_LARGEST_SHARE_OF_ONE_VALUE = 0.9
 
 
-def _warn_about_few_distinct_values(inputs: _SnoopingInputs) -> None:
+def _warn_about_ties(inputs: _SnoopingInputs) -> None:
     """
-    Warn when a loss differential takes few distinct values, as with 0/1 losses.
+    Warn when bootstrap draws can equal the observed statistic exactly.
 
-    The bootstrap means of such a differential lie on a grid, and a draw can equal
-    the observed statistic exactly. arch counts a tie as "not larger", so the
-    p-value leaves the ties out, and rounding in the data (other units, say) can
-    move draws across the tie. With a differential of -1, 0 or 1 whose mean is 0,
-    multiplying the errors by 0.1 moved the p-value by 0.14 when 10 of 500
-    observations were not zero, and by 0.03 when 250 were
-    (``docs/audits/evidence_2.6.0/arch_delegation/units_and_ties.py``).
+    That happens when a loss differential takes few distinct values, as with 0/1
+    losses, or is one value (usually 0) in most periods: the bootstrap means then
+    lie on a grid. arch counts a tie as "not larger", so the p-value leaves the ties
+    out, and rounding in the data (other units, say) can move draws across the tie.
+    With a differential of -1, 0 or 1 whose mean is 0, multiplying the errors by 0.1
+    moved the p-value by 0.14 when 10 of 500 observations were not zero, and by 0.03
+    when 250 were (``docs/audits/evidence_2.6.0/arch_delegation/units_and_ties.py``).
+
+    The two conditions are a heuristic. They do not find every data set with ties.
 
     Examples
     --------
     >>> import numpy as np
     >>> import warnings
     >>> hits = (np.arange(40) % 2).astype(float)
-    >>> inputs = _SnoopingInputs(("m",), hits, hits[::-1].copy()[:, None], 6, 100)
+    >>> inputs = _SnoopingInputs.from_losses(("m",), hits, hits[::-1].copy()[:, None])
     >>> with warnings.catch_warnings(record=True) as caught:
     ...     warnings.simplefilter("always")
-    ...     _warn_about_few_distinct_values(inputs)
-    >>> len(caught)
-    1
+    ...     _warn_about_ties(inputs)
+    >>> str(caught[0].message)[:74]
+    "Bootstrap draws can equal the observed statistic exactly for 'm' (2 distin"
     """
-    d = inputs.loss_differentials
-    few = {
-        name: int(np.unique(d[:, k]).size)
-        for k, name in enumerate(inputs.names)
-        if np.unique(d[:, k]).size < _MIN_DISTINCT_DIFFERENTIALS
-    }
-    if few:
+    found = []
+    for k, name in enumerate(inputs.names):
+        counts = np.unique(inputs.loss_differentials[:, k], return_counts=True)[1]
+        share = float(counts.max()) / inputs.n
+        if counts.size < _MIN_DISTINCT_DIFFERENTIALS or share >= _LARGEST_SHARE_OF_ONE_VALUE:
+            found.append(
+                f"{name!r} ({counts.size} distinct values of the loss differential, the most "
+                f"frequent in {share:.0%} of the periods)"
+            )
+    if found:
         warnings.warn(
-            f"The loss differentials of {sorted(few)} take few distinct values "
-            f"({sorted(few.values())}). Bootstrap draws can then equal the observed statistic "
-            "exactly; such ties are counted as not exceeding it, so the p-value leaves them "
-            "out and can change with the rounding of the data.",
+            f"Bootstrap draws can equal the observed statistic exactly for {', '.join(found)}. "
+            "Such ties are counted as not exceeding it, so the p-value leaves them out and "
+            "can change with the rounding of the data.",
             UserWarning,
             stacklevel=4,
         )
@@ -3646,16 +3736,17 @@ def _arch_spa_pvalues(
     needed_by: str,
 ) -> dict[str, float]:
     """
-    Run ``arch.bootstrap.SPA`` on the losses and return its three p-values.
+    Run ``arch.bootstrap.SPA`` on the loss differentials and return its three p-values.
 
-    The losses are divided by ``inputs.scale`` first (see there), which makes the
-    p-values independent of the units of the errors.
+    arch uses the benchmark's and the models' losses only through their difference.
+    It is given a benchmark of zeros and the negated loss differentials, divided by
+    ``inputs.scale`` (see there). A loss that the benchmark and a model share in one
+    period has then cancelled before the division, which could overflow on it.
     """
     bootstrap = import_arch("bootstrap", needed_by=needed_by)
-    scale = inputs.scale
     test = bootstrap.SPA(
-        inputs.benchmark_loss / scale,
-        inputs.model_losses / scale,
+        np.zeros(inputs.n),
+        -(inputs.loss_differentials / inputs.scale),
         block_size=inputs.block_size,
         reps=inputs.n_bootstrap,
         bootstrap="stationary",
@@ -3717,13 +3808,24 @@ def reality_check_test(
     Raises
     ------
     ImportError
-        If arch is not installed.
+        If arch is not installed, or is older than 9.0.
     ValueError
         For fewer than 30 observations, no model, a model named "benchmark",
         errors that are missing, infinite or of another length, a model whose
-        loss differential is constant, or an option out of range.
+        loss differential is constant, or an option out of range. Also for
+        sizes the arithmetic cannot hold: a largest absolute error above 1e150,
+        or below 1e-140 with squared loss (1e-280 with absolute loss), and a
+        model whose loss differential varies by less than 1e-100 of the
+        largest loss in the data.
     TypeError
         If ``model_errors_dict`` is not a mapping.
+
+    Warns
+    -----
+    UserWarning
+        If a loss differential takes fewer than 20 distinct values, or is one
+        value in at least 90% of the periods: bootstrap draws can then tie with
+        the statistic, and the p-value can change with the rounding of the data.
 
     Notes
     -----
@@ -3779,7 +3881,9 @@ def reality_check_test(
     pvalues = _arch_spa_pvalues(
         inputs, studentize=False, random_state=random_state, needed_by="reality_check_test"
     )
-    scaled_means = np.sqrt(inputs.n) * inputs.loss_differentials.mean(axis=0)
+    # In the units of the loss: the differentials were computed on rescaled errors.
+    mean_differentials = inputs.loss_unit * inputs.loss_differentials.mean(axis=0)
+    scaled_means = np.sqrt(inputs.n) * mean_differentials
     individual_stats = {name: float(v) for name, v in zip(inputs.names, scaled_means)}
 
     return RealityCheckResult(
@@ -3842,13 +3946,24 @@ def spa_test(
     Raises
     ------
     ImportError
-        If arch is not installed.
+        If arch is not installed, or is older than 9.0.
     ValueError
         For fewer than 30 observations, no model, a model named "benchmark",
         errors that are missing, infinite or of another length, a model whose
-        loss differential is constant, or an option out of range.
+        loss differential is constant, or an option out of range. Also for
+        sizes the arithmetic cannot hold: a largest absolute error above 1e150,
+        or below 1e-140 with squared loss (1e-280 with absolute loss), and a
+        model whose loss differential varies by less than 1e-100 of the
+        largest loss in the data.
     TypeError
         If ``model_errors_dict`` is not a mapping.
+
+    Warns
+    -----
+    UserWarning
+        If a loss differential takes fewer than 20 distinct values, or is one
+        value in at least 90% of the periods: bootstrap draws can then tie with
+        the statistic, and the p-value can change with the rounding of the data.
 
     Notes
     -----
@@ -3887,9 +4002,10 @@ def spa_test(
     error by a power of two changes nothing, and by another constant only what
     its rounding changes. arch alone does depend on the units for losses of the
     order of 1e-16 or less, where its lower bound on the standard error (machine
-    epsilon) acts, so the losses are divided by a power of two before they reach
-    arch. One exception is warned about: losses with few distinct values, such
-    as 0/1 losses, for which bootstrap draws can tie with the observed statistic.
+    epsilon) acts, so the errors and the loss differentials are divided by powers
+    of two before they reach arch. One exception is warned about: a loss
+    differential with few distinct values, as with 0/1 losses, or with one value
+    in most periods, for which bootstrap draws can tie with the observed statistic.
 
     Examples
     --------

@@ -18,6 +18,7 @@ Each class says what 2.5.0 returned.
 from __future__ import annotations
 
 import dataclasses
+import importlib.metadata
 import importlib.util
 import sys
 import types
@@ -29,11 +30,21 @@ import pytest
 
 from temporalcv import pp_test, reality_check_test, spa_test
 from temporalcv._optional import import_arch
-from temporalcv.statistical_tests import SPATestResult, _stationary_bootstrap_variance
+from temporalcv.statistical_tests import (
+    SPATestResult,
+    _require_usable_errors,
+    _stationary_bootstrap_variance,
+)
 
 HAS_ARCH = importlib.util.find_spec("arch") is not None
 requires_arch = pytest.mark.skipif(
     not HAS_ARCH, reason="arch is not installed (pip install 'temporalcv[arch]')"
+)
+# What arch alone returns on data in very small units was measured on arch 9.0.0. A later
+# arch 9 may compute it differently, and the wrappers do not depend on it.
+ARCH_VERSION = importlib.metadata.version("arch") if HAS_ARCH else ""
+measured_on_arch_9_0_0 = pytest.mark.skipif(
+    ARCH_VERSION != "9.0.0", reason="a measurement of arch 9.0.0 alone"
 )
 
 PHI, RHO = 0.4, 0.7
@@ -335,11 +346,13 @@ class TestTheUnitsOfTheErrors:
         )
 
         assert other.pvalue == unit.pvalue
-        assert other.statistic == pytest.approx(factor**2 * unit.statistic, rel=1e-9)
+        # abs=0: the default absolute tolerance of 1e-12 would pass any value near 1e-18.
+        assert other.statistic == pytest.approx(factor**2 * unit.statistic, rel=1e-9, abs=0.0)
         assert other.mean_losses["m0"] == pytest.approx(
-            factor**2 * unit.mean_losses["m0"], rel=1e-9
+            factor**2 * unit.mean_losses["m0"], rel=1e-9, abs=0.0
         )
 
+    @measured_on_arch_9_0_0
     def test_the_wrapper_differs_from_arch_where_arch_depends_on_the_units(self) -> None:
         """The case that motivates the rescaling: arch alone, on losses of the order of 1e-18."""
         from arch.bootstrap import SPA
@@ -380,37 +393,40 @@ class TestTheUnitsOfTheErrors:
         for name, statistic in alone.items():
             assert together[name] == pytest.approx(statistic, rel=1e-9)
 
-    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
-    @pytest.mark.parametrize(
-        ("factor", "loss", "message"),
-        [
-            (1e200, "squared", "above 1e\\+150"),
-            (1e200, "absolute", "above 1e\\+150"),
-            (1e-160, "squared", "below 1e-140"),
-        ],
-    )
-    def test_errors_outside_the_range_of_the_arithmetic_raise(
-        self, test: Any, factor: float, loss: str, message: str
-    ) -> None:
-        benchmark, models = e5_errors("D2", n=60)
-
-        with pytest.raises(ValueError, match=message):
-            test(factor * benchmark, {k: factor * v for k, v in models.items()}, loss=loss)
-
-    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
-    def test_a_model_whose_losses_dwarf_the_others_is_refused(self, test: Any) -> None:
+    def test_a_loss_shared_by_the_benchmark_and_the_model_in_one_period(self) -> None:
         """
-        Errors 1e80 times those of the other models: squared losses 1e160 times as large.
+        One period with an error of 2**80 in both series, and errors near 1 in the others.
 
-        Before the check ``spa_test`` reported a long-run variance of 0 for that model,
-        and ``reality_check_test`` returned a p-value with numpy's overflow warning.
+        The shared loss cancels in the differential. Squaring the raw errors after a change
+        of units by 2**-537 left the other losses without digits (p-value 0.032 against
+        0.208); the errors are now divided by a power of two before the loss is taken.
         """
-        benchmark, models = e5_errors("D2", n=60)
-        rng = np.random.default_rng(9)
-        with_outlier = dict(models, enormous=1e80 * rng.standard_normal(benchmark.size))
+        benchmark = np.r_[2.0**80, np.full(17, 2.0), np.zeros(12)]
+        model = np.r_[2.0**80, np.full(29, 1.25)]
+        options = {"block_size": 1, "n_bootstrap": 1000, "random_state": 0}
 
-        with pytest.raises(ValueError, match="'enormous'.*times the smallest spread"):
-            test(benchmark, with_outlier)
+        with pytest.warns(UserWarning, match="Bootstrap draws can equal"):
+            unit = spa_test(benchmark, {"m": model}, **options)
+            small = spa_test(2.0**-537 * benchmark, {"m": 2.0**-537 * model}, **options)
+            large = spa_test(2.0**400 * benchmark, {"m": 2.0**400 * model}, **options)
+
+        assert small.pvalue == large.pvalue == unit.pvalue
+        assert small.statistic == large.statistic == unit.statistic
+
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_a_long_series_with_models_of_very_different_size(self, test: Any) -> None:
+        """Spreads 4.5e98 apart over 32,768 observations: no sum of squares overflows."""
+        pattern = np.tile([0.0, 1.0], 16384)
+        models = {"small": 2 * pattern, "large": 9e98 * pattern[::-1]}
+        options = {"loss": "absolute", "block_size": 1, "n_bootstrap": 20, "random_state": 0}
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            warnings.simplefilter("ignore", UserWarning)
+            result = test(np.zeros(pattern.size), models, **options)
+
+        assert np.isfinite(list(result.individual_statistics.values())).all()
+        assert result.pvalue == 1.0
 
     def test_tiny_errors_are_fine_under_absolute_loss(self) -> None:
         benchmark, models = e5_errors("D2")
@@ -454,6 +470,73 @@ class TestInputsThatAreRefused:
 
         with pytest.raises(ValueError, match="constant up to the rounding error"):
             test(np.ones(40), {"m": model}, loss="absolute")
+
+    def test_a_differential_that_is_constant_where_the_losses_differ_in_size(
+        self, test: Any
+    ) -> None:
+        """
+        b against sqrt(b**2 - 1) again, with b = 1 once and b = 1000 otherwise.
+
+        The differential is 1 exactly where b = 1 and 1 + 1.2e-10 where b = 1000, each
+        within the rounding error of its own losses. A check against the median, which
+        carries the rounding error of the large losses, let it pass: statistic 3.9e11.
+        """
+        benchmark = np.r_[1.0, np.full(39, 1000.0)]
+
+        with pytest.raises(ValueError, match="constant up to the rounding error"):
+            test(benchmark, {"shifted": np.sqrt(benchmark**2 - 1)})
+
+    @pytest.mark.parametrize(
+        ("factor", "loss", "message"),
+        [
+            (1e200, "squared", "above 1e\\+150"),
+            (1e200, "absolute", "above 1e\\+150"),
+            (1e-160, "squared", "below 1e-140"),
+            (1e-300, "absolute", "below 1e-280"),
+        ],
+    )
+    def test_errors_too_large_or_small_to_report(
+        self, test: Any, factor: float, loss: str, message: str
+    ) -> None:
+        benchmark, models = e5_errors("D2", n=60)
+
+        with pytest.raises(ValueError, match=message):
+            test(factor * benchmark, {k: factor * v for k, v in models.items()}, loss=loss)
+
+    def test_a_model_whose_losses_dwarf_the_others(self, test: Any) -> None:
+        """
+        Errors 1e80 times those of the other models: squared losses 1e160 times as large.
+
+        2.5.0 and the first version of the wrappers computed on: ``spa_test`` reported a
+        long-run variance of 0 for that model, ``reality_check_test`` returned a p-value
+        with numpy's overflow warning.
+        """
+        benchmark, models = e5_errors("D2", n=60)
+        rng = np.random.default_rng(9)
+        with_outlier = dict(models, enormous=1e80 * rng.standard_normal(benchmark.size))
+
+        with pytest.raises(ValueError, match="less than 1e-100 of the largest loss.*'enormous'"):
+            test(benchmark, with_outlier)
+
+    @pytest.mark.parametrize("factor", [1.0, 1.5])
+    def test_the_limit_on_the_spreads_does_not_depend_on_the_units(
+        self, test: Any, factor: float
+    ) -> None:
+        """Spreads 8e149 apart are refused in every unit; a factor of 1.5 once decided it."""
+        pattern = np.tile([0.0, 1.0], 20)
+        models = {"small": factor * pattern, "large": factor * 4e149 * pattern[::-1]}
+
+        with pytest.raises(ValueError, match=r"\['small'\] vary by less than 1e-100.*'large'"):
+            test(np.zeros(40), models, loss="absolute")
+
+    def test_one_observation_that_dwarfs_the_others(self, test: Any) -> None:
+        """A shared error of 1e80 next to errors of 1e-80: the squares differ by 1e320."""
+        pattern = np.tile([0.0, 1.0], 20)
+        benchmark = np.r_[1e80, 1e-80 * pattern]
+        model = np.r_[1e80, 1e-80 * (1 - pattern)]
+
+        with pytest.raises(ValueError, match="largest loss in the data.*of the benchmark"):
+            test(benchmark, {"m": model})
 
     def test_a_model_named_benchmark(self, test: Any) -> None:
         """2.5.0 overwrote the benchmark's entry of ``mean_losses`` with the model's."""
@@ -509,6 +592,33 @@ class TestInputsThatAreRefused:
 # ---------------------------------------------------------------------------------------
 
 
+class TestTheLimitsOnTheSizeOfTheErrors:
+    """The bounds are inclusive, and a value one float outside is named with all its digits."""
+
+    OTHER = np.array([[1.0], [0.5]])
+
+    @pytest.mark.parametrize(
+        ("largest", "loss"), [(1e150, "squared"), (1e-140, "squared"), (1e-280, "absolute")]
+    )
+    def test_the_limit_itself_is_accepted(self, largest: float, loss: str) -> None:
+        _require_usable_errors(np.array([largest, 0.0]), self.OTHER * largest, loss)
+
+    def test_one_float_above_the_upper_limit(self) -> None:
+        above = float(np.nextafter(1e150, np.inf))
+
+        with pytest.raises(ValueError, match=r"is 1\.0000000000000002e\+150, above 1e\+150"):
+            _require_usable_errors(np.array([above, 0.0]), self.OTHER, "squared")
+
+    def test_one_float_below_the_lower_limit(self) -> None:
+        below = float(np.nextafter(1e-140, 0.0))
+
+        with pytest.raises(ValueError, match=rf"is {below!r}, below 1e-140"):
+            _require_usable_errors(np.array([below, 0.0]), self.OTHER * below, "squared")
+
+    def test_errors_that_are_all_zero_pass_this_check(self) -> None:
+        _require_usable_errors(np.zeros(2), np.zeros((2, 1)), "squared")
+
+
 @requires_arch
 class TestNamesStayWithTheirErrors:
     """What a result says about a model comes from that model's errors."""
@@ -555,6 +665,44 @@ class TestNamesStayWithTheirErrors:
         assert result.individual_statistics["better"] > 0 > result.individual_statistics["worse"]
 
 
+@requires_arch
+class TestLargeLossesThatCarryNoInformation:
+    """Large losses must not decide anything by their rounding error."""
+
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_a_benchmark_with_enormous_losses_does_not_change_the_best_model(
+        self, test: Any
+    ) -> None:
+        """
+        Benchmark losses of 1e18 and more; model losses of 4 and of 1.
+
+        Each loss differential rounds to the benchmark's loss, so ranking the models by
+        their mean loss differential named the first one. They are ranked by their own
+        losses.
+        """
+        models = {"worse": np.full(40, 2.0), "better": np.ones(40)}
+
+        result = test(1e9 * np.arange(1.0, 41.0), models, n_bootstrap=100, random_state=0)
+
+        assert (result.mean_losses["worse"], result.mean_losses["better"]) == (4.0, 1.0)
+        assert result.best_model == "better"
+
+    def test_exact_differentials_between_large_absolute_errors_are_not_constant(self) -> None:
+        """
+        Absolute errors of 1e15 and of 1e15 - t: the differentials are 0, 1, ..., 39 exactly.
+
+        A tolerance in units of the losses (28 here) called them constant.
+        """
+        benchmark = np.full(40, 1e15)
+        options = {"loss": "absolute", "n_bootstrap": 100, "random_state": 0}
+
+        result = spa_test(benchmark, {"m": benchmark - np.arange(40.0)}, **options)
+
+        # A trend from 0 to 39: its mean is 19.5 and far from 0 in standard errors.
+        assert result.individual_statistics["m"] == pytest.approx(5.075, abs=1e-3)
+        assert result.best_model == "m"
+
+
 class TestLossesWithFewDistinctValues:
     """Bootstrap draws can tie with the observed statistic; the functions say so."""
 
@@ -565,7 +713,7 @@ class TestLossesWithFewDistinctValues:
         benchmark_miss = (rng.random(500) < 0.45).astype(float)
         model_miss = (rng.random(500) < 0.40).astype(float)
 
-        with pytest.warns(UserWarning, match=r"\['m'\] take few distinct values \(\[3\]\)"):
+        with pytest.warns(UserWarning, match=r"exactly for 'm' \(3 distinct values"):
             result = test(benchmark_miss, {"m": model_miss}, n_bootstrap=200, random_state=0)
 
         assert 0.0 <= result.pvalue <= 1.0
@@ -580,6 +728,36 @@ class TestLossesWithFewDistinctValues:
             test(benchmark, models, n_bootstrap=50, random_state=0)
 
     @requires_arch
+    def test_each_model_is_named_with_its_own_count(self) -> None:
+        """In the order of the mapping; the names and the counts were once sorted apart."""
+        rng = np.random.default_rng(0)
+        benchmark = rng.integers(0, 2, 60).astype(float)
+        models = {"z": 1 - benchmark, "a": rng.integers(0, 3, 60).astype(float)}
+
+        with pytest.warns(UserWarning, match=r"'z' \(2 distinct values.*'a' \(4 distinct values"):
+            spa_test(benchmark, models, loss="absolute", n_bootstrap=50, random_state=0)
+
+    @requires_arch
+    def test_a_differential_that_is_zero_in_most_periods_warns(self) -> None:
+        """
+        Ten pairs of observations that differ, in 500, and 21 distinct values.
+
+        The mean of the differential is exactly 0. Multiplying the errors by 0.1 moves the
+        p-value from 0.259 to 0.664 at the default block length.
+        """
+        benchmark, model = np.zeros(500), np.zeros(500)
+        for j in range(10):
+            benchmark[2 * j : 2 * j + 2] = np.array([0.0, 4.0]) * 2.0**j
+            model[2 * j : 2 * j + 2] = np.array([1.0, 3.0]) * 2.0**j
+        options = {"loss": "absolute", "n_bootstrap": 2000, "random_state": 0}
+
+        with pytest.warns(UserWarning, match=r"21 distinct values.*most frequent in 96%"):
+            unit = spa_test(benchmark, {"m": model}, **options)
+            tenth = spa_test(0.1 * benchmark, {"m": 0.1 * model}, **options)
+
+        assert abs(tenth.pvalue - unit.pvalue) > 0.3
+
+    @requires_arch
     def test_the_tie_that_the_warning_is_about(self) -> None:
         """
         A differential of -1 and +1 in two of 500 observations: its mean is exactly 0.
@@ -592,7 +770,7 @@ class TestLossesWithFewDistinctValues:
         benchmark[:2], model[:2] = [0.0, 4.0], [1.0, 3.0]
         options = {"loss": "absolute", "n_bootstrap": 2000, "random_state": 0}
 
-        with pytest.warns(UserWarning, match="few distinct values"):
+        with pytest.warns(UserWarning, match="3 distinct values"):
             unit = spa_test(benchmark, {"m": model}, **options)
             halved = spa_test(0.5 * benchmark, {"m": 0.5 * model}, **options)
             tenth = spa_test(0.1 * benchmark, {"m": 0.1 * model}, **options)
@@ -611,6 +789,29 @@ class TestAnArchThatIsTooOld:
         monkeypatch.setitem(sys.modules, "arch", fake)
         for submodule in ("bootstrap", "unitroot"):
             monkeypatch.setitem(sys.modules, f"arch.{submodule}", types.ModuleType(submodule))
+
+    @pytest.mark.parametrize("version", ["9", "9.0", "9.0.0", "9.0+local", "9.0.0rc1", "10.1.dev3"])
+    def test_arch_9_and_later_are_accepted(
+        self, version: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake, submodule = types.ModuleType("arch"), types.ModuleType("bootstrap")
+        fake.__version__ = version  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "arch", fake)
+        monkeypatch.setitem(sys.modules, "arch.bootstrap", submodule)
+
+        assert import_arch("bootstrap", needed_by="spa_test") is submodule
+
+    @pytest.mark.parametrize("version", ["8.9.9", "7.2", "", "unknown"])
+    def test_older_and_unreadable_versions_are_refused(
+        self, version: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = types.ModuleType("arch")
+        fake.__version__ = version  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "arch", fake)
+        monkeypatch.setitem(sys.modules, "arch.bootstrap", types.ModuleType("bootstrap"))
+
+        with pytest.raises(ImportError, match="needs arch 9.0 or later, and version"):
+            import_arch("bootstrap", needed_by="spa_test")
 
     def test_import_arch_names_the_installed_version(self, arch_8: None) -> None:
         with pytest.raises(ImportError, match="needs arch 9.0 or later, and version '8.0.0'"):
@@ -768,7 +969,7 @@ class TestPhillipsPerronIsThatOfArch:
             pp_test(series, **options)
 
     @pytest.mark.parametrize("regression", ["n", "c", "ct"])
-    @pytest.mark.parametrize("factor", [2.0**-200, 2.0**-52, 2.0**200])
+    @pytest.mark.parametrize("factor", [2.0**-1000, 2.0**-200, 2.0**-52, 2.0**200, 2.0**1020])
     def test_the_units_of_the_series_do_not_matter(self, regression: str, factor: float) -> None:
         series = np.cumsum(np.random.default_rng(0).standard_normal(30))
 
@@ -786,6 +987,7 @@ class TestPhillipsPerronIsThatOfArch:
             pp_test(series).statistic, rel=1e-9
         )
 
+    @measured_on_arch_9_0_0
     def test_arch_alone_depends_on_the_units(self) -> None:
         """The case that motivates the rescaling: a random walk of the order of 1e-16."""
         from arch.unitroot import PhillipsPerron

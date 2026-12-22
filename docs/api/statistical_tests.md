@@ -624,19 +624,21 @@ print(result.pvalue_lower <= result.pvalue <= result.pvalue_upper)  # True
 
 **Refused with `ValueError`:** fewer than 30 observations; a model whose loss differential is
 constant up to the rounding error of the losses (for example a copy of the benchmark); a model
-named `"benchmark"`; errors that are missing or infinite.
+named `"benchmark"`; errors that are missing or infinite; a model whose loss differential varies
+by less than 1e-100 of the largest loss in the data.
 
 **Two conventions are arch's and differ from Hansen's paper.** arch estimates the standard error
 again in each bootstrap draw, and it does not floor the statistic at zero.
 
 **Units.** Multiplying every error by a power of two changes no p-value and not the studentized
 statistic; another constant changes them only by its rounding. The largest absolute error must be
-at most 1e150, and at least 1e-140 with squared loss; outside that range the functions raise
-`ValueError` and ask for another unit.
+at most 1e150, and at least 1e-140 with squared loss or 1e-280 with absolute loss; outside that
+range the functions raise `ValueError` and ask for another unit.
 
-**Losses with few distinct values.** With 0/1 losses, or any loss differential of fewer than 20
-distinct values, a bootstrap draw can equal the observed statistic exactly. arch counts such a tie
-as not exceeding it, so the p-value leaves the ties out, and the functions warn. The effect is
+**Losses with few distinct values.** With 0/1 losses, or any loss differential that takes fewer
+than 20 distinct values or is one value in at least 90% of the periods, a bootstrap draw can equal
+the observed statistic exactly. arch counts such a tie as not exceeding it, so the p-value leaves
+the ties out, and the functions warn. The two conditions are a heuristic. The effect is
 largest when few observations differ: with a differential of −1, 0 or 1 whose mean is 0,
 multiplying the errors by 0.1 (which breaks the ties by rounding) moves the p-value by 0.14 when
 10 of 500 observations are not zero, and by 0.03 when 250 are.

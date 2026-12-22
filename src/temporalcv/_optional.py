@@ -4,26 +4,25 @@ from __future__ import annotations
 
 import importlib
 import math
+import re
 from types import ModuleType
 
 ARCH_MINIMUM = "9.0"
 
 
-def _leading_integers(version: str) -> tuple[int, ...]:
+def _major_version(version: str) -> int | None:
     """
-    Return the leading integers of a version string, for comparison.
+    Return the major version, the integer a version string starts with, or ``None``.
+
+    Only the major version is compared: "9", "9.0+local" and "9.0.0rc1" are all arch 9.
 
     Examples
     --------
-    >>> _leading_integers("9.0.0"), _leading_integers("10.1.dev3"), _leading_integers("")
-    ((9, 0, 0), (10, 1), ())
+    >>> [_major_version(v) for v in ("9.0.0", "9", "10.1.dev3", "9.0+local", "", "unknown")]
+    [9, 9, 10, 9, None, None]
     """
-    numbers: list[int] = []
-    for piece in version.split("."):
-        if not piece.isdigit():
-            break
-        numbers.append(int(piece))
-    return tuple(numbers)
+    match = re.match(r"\d+", version.strip())
+    return int(match.group()) if match else None
 
 
 def arch_scale(spread: float) -> float:
@@ -99,7 +98,8 @@ def import_arch(submodule: str, *, needed_by: str) -> ModuleType:
             f"{needed_by} needs the arch package (version {ARCH_MINIMUM} or later), which is "
             "not installed. Install it with: pip install 'temporalcv[arch]'"
         ) from error
-    if _leading_integers(version) < _leading_integers(ARCH_MINIMUM):
+    major, minimum = _major_version(version), _major_version(ARCH_MINIMUM)
+    if major is None or minimum is None or major < minimum:
         raise ImportError(
             f"{needed_by} needs arch {ARCH_MINIMUM} or later, and version {version!r} is "
             "installed. Upgrade it with: pip install 'temporalcv[arch]'"

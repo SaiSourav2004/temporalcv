@@ -77,7 +77,8 @@ Multiplying the errors by 0.1 breaks the ties by rounding:
 | 50 | 0.467 | 0.516 |
 | 250 | 0.491 | 0.520 |
 
-The two functions warn when a loss differential takes fewer than 20 distinct values.
+The two functions warn when a loss differential takes fewer than 20 distinct values, or is one
+value in at least 90% of the periods.
 
 ## Not shown here
 
