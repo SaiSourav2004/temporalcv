@@ -74,6 +74,7 @@ References
 from __future__ import annotations
 
 import math
+import numbers
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -1406,6 +1407,27 @@ def gate_suspicious_improvement(
     )
 
 
+def _require_integer(name: str, value: object) -> int:
+    """
+    Return ``value`` as an ``int``, or raise ``ValueError`` naming ``name``.
+
+    A boolean, a float (NaN and infinity included), a string and ``None`` are refused.
+    NumPy integers are accepted, because indices taken from a split have that type.
+
+    Examples
+    --------
+    >>> _require_integer("horizon", 3)
+    3
+    >>> _require_integer("horizon", 2.5)
+    Traceback (most recent call last):
+        ...
+    ValueError: horizon must be an integer, got 2.5
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return int(value)
+
+
 def gate_temporal_boundary(
     train_end_idx: int,
     test_start_idx: int,
@@ -1433,6 +1455,13 @@ def gate_temporal_boundary(
     GateResult
         HALT if temporal boundary is violated
 
+    Raises
+    ------
+    ValueError
+        If any of the four values is not an integer, if ``horizon < 1``, or if
+        ``extra_gap < 0``. The splitters refuse the same values. A negative extra
+        gap would cancel the horizon, and the gate would pass adjacent folds.
+
     Notes
     -----
     For h-step ahead forecasting, at least h rows are left out between the last
@@ -1440,16 +1469,32 @@ def gate_temporal_boundary(
 
     Required: test_start_idx - train_end_idx - 1 >= horizon + extra_gap
 
+    A test block that starts at or before ``train_end_idx`` is a HALT, not an
+    error: it is the violation that the gate reports.
+
+    Examples
+    --------
+    >>> gate_temporal_boundary(train_end_idx=99, test_start_idx=105, horizon=5).status.name
+    'PASS'
+    >>> gate_temporal_boundary(train_end_idx=99, test_start_idx=100, horizon=5).status.name
+    'HALT'
+    >>> gate_temporal_boundary(train_end_idx=99, test_start_idx=100, horizon=5, extra_gap=-5)
+    Traceback (most recent call last):
+        ...
+    ValueError: extra_gap must be >= 0, got -5
+
     See Also
     --------
     WalkForwardCV : CV class that enforces separation automatically.
     """
-    require_finite(
-        train_end_idx=train_end_idx,
-        test_start_idx=test_start_idx,
-        horizon=horizon,
-        extra_gap=extra_gap,
-    )
+    train_end_idx = _require_integer("train_end_idx", train_end_idx)
+    test_start_idx = _require_integer("test_start_idx", test_start_idx)
+    horizon = _require_integer("horizon", horizon)
+    extra_gap = _require_integer("extra_gap", extra_gap)
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    if extra_gap < 0:
+        raise ValueError(f"extra_gap must be >= 0, got {extra_gap}")
 
     required_gap = horizon + extra_gap
     actual_gap = test_start_idx - train_end_idx - 1

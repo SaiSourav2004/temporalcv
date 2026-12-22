@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The conformance checks check under `python -O`**
+  ([#137](https://github.com/brandon-behring/temporalcv/issues/137); audit of 2026-12-08, 03
+  CODE-08). `check_temporal_splitter`, `check_temporal_estimator`, `check_bootstrap_strategy` and
+  `check_forecast_adapter` were written with 44 `assert` statements, which `python -O` (and
+  `PYTHONOPTIMIZE=1`) removes. In 2.5.0, under `-O`,
+  `check_temporal_splitter(KFold(3, shuffle=True, random_state=0))` returned `None`; in a normal
+  run it raised `AssertionError` for the lookahead. Each check is now an `if` test that raises
+  `AssertionError` with the same message, so the two runs agree. Nothing changes in a normal run.
+- **`run_benchmark_suite(checkpoint_dir=...)` returns a stored result only for the same run**
+  ([#136](https://github.com/brandon-behring/temporalcv/issues/136); audit of 2026-12-08, 03
+  CODE-16). A checkpoint was found by the dataset's name alone.
+  - Three synthetic datasets (seeds 0, 1, 2), all named `synthetic_ar1`, with `NaiveAdapter` and a
+    new checkpoint directory: 2.5.0 returned the MAE of the first for all three (0.417391,
+    0.417391, 0.417391); the values are 0.417391, 0.318401 and 0.142642, as without checkpoints.
+  - A second run in the same directory that asked for `SeasonalNaiveAdapter(season_length=4)`
+    received the stored result of `Naive` (MAE 0.417391, where the model asked for has 0.237808).
+    Another `primary_metric`, `aggregation_mode`, `include_dm_test` or adapter parameter did not
+    cause a new computation either.
+  - A checkpoint now carries a key: a SHA-256 hash of the dataset's name, horizon and train and
+    test values, of each adapter's class, names and parameters, of the three settings, and of
+    the version of temporalcv. The file is named `<dataset>-<first 16 characters of the key>.json`
+    and stores the whole key, which is compared on load. A run that differs in any of these
+    computes its result and writes its own file; the same run resumes as before.
+  - A checkpoint file written by 2.5.0 has no key and is not used. A `UserWarning` names the file
+    each time until it is deleted.
+  - `save_checkpoint` and `load_checkpoint` gain an optional keyword `key`. Without it they read
+    and write as before. `load_checkpoint(path, key=...)` warns and returns `None` for a file with
+    another key or none. `list_checkpoints` names each dataset once, in sorted order.
+
+### Changed
+
+- **`gate_temporal_boundary` raises `ValueError` for a horizon below 1 or a negative `extra_gap`**
+  ([#134](https://github.com/brandon-behring/temporalcv/issues/134); audit of 2026-12-08, 05
+  CVG-26). The gate added the two numbers and compared. In 2.5.0, for adjacent folds
+  (`train_end_idx=99, test_start_idx=100`), `horizon=5, extra_gap=-5`, `horizon=0` and `horizon=-3`
+  all returned PASS, and `test_start_idx=50, horizon=-100` returned PASS for a test block that
+  starts inside the training rows. They raise now, with the messages the splitters use
+  (`horizon must be >= 1, got 0`; `extra_gap must be >= 0, got -5`).
+  - A value that is not an integer raises as well: `horizon=2.5`, a string, a boolean, `None`.
+    NumPy integers are accepted. For NaN and infinity the message changes from
+    `horizon must be a finite number, got nan.` to `horizon must be an integer, got nan`.
+  - Valid input is judged as before. A test block that starts at or before `train_end_idx` is
+    still a HALT, not an error.
+- **`CrossFitCV.split` raises `ValueError` when the folds do not fit**
+  ([#131](https://github.com/brandon-behring/temporalcv/issues/131); audit of 2026-12-08, 05
+  CVG-04). It yields exactly `n_splits - 1` folds otherwise, the number `get_n_splits()` returns.
+  - `CrossFitCV(n_splits=5, test_size=30)` on 100 rows yielded the test rows 30–59, 60–89 and
+    90–119, where rows 100 to 119 do not exist, and `fit_predict` failed with `IndexError`. It
+    raises now: `n_splits` folds of `test_size` rows must fit (`Need at least 150 samples`).
+    With `test_size=24` it yielded a last fold of 4 rows; that raises too (120 rows needed).
+  - `CrossFitCV(n_splits=5, extra_gap=25)` on 100 rows skipped fold 1, whose training rows the
+    gap had used up, and yielded 3 folds while `get_n_splits()` said 4. It raises now, naming
+    the fold and the 130 rows needed. A gap of 19 rows, one less than the fold, still fits.
+  - `get_n_splits(X)` and `get_fold_indices(X)` raise for the same configurations;
+    `get_n_splits(X, strict=False)` returns 0.
+  - Unchanged: fold 0 gets no prediction, so `n_splits=5` gives 4 folds; and the last fold takes
+    the rows that remain (`test_size=10` on 100 rows gives folds of 10, 10, 10 and 60 rows).
+
 ## [2.5.0] - 2026-12-21
 
 Numbers change in this release. Each entry gives the old and the new value on a stated case, and

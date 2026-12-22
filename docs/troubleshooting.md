@@ -145,6 +145,10 @@ splits = list(cv.split(X))
 assert len(splits) == 4  # Not 5!
 ```
 
+It yields exactly `n_splits - 1` pairs, or `split` raises `ValueError`: when `n_splits` folds of
+`test_size` rows need more rows than the data has, and when `extra_gap` is at least as long as a
+fold, so that fold 1 would have no training row. The message gives the number of rows needed.
+
 ---
 
 ## Statistical Tests
