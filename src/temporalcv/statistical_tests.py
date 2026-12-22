@@ -233,15 +233,19 @@ class GWTestResult:
     Attributes
     ----------
     statistic : float
-        GW test statistic (T × R², asymptotically χ²(q) under H0)
+        GW test statistic, asymptotically χ²(q) under H0. At ``horizon = 1`` it is
+        n × R²; at a longer horizon it is the Wald statistic with a covariance
+        that allows for correlation up to lag ``horizon - 1``.
     pvalue : float
         P-value for the test
     r_squared : float
-        R-squared from auxiliary regression (predictability of loss differential)
+        Uncentered R-squared of the regression of one on the products of the
+        instruments and the loss differential. The statistic is ``n * r_squared``
+        only at ``horizon = 1``.
     n : int
-        Effective sample size (after lag adjustment)
+        Effective sample size: the observations that have all their instruments
     n_lags : int
-        Number of lags used in conditioning set (τ)
+        Number of lagged loss differentials among the instruments
     q : int
         Degrees of freedom (1 + n_lags)
     loss : str
@@ -250,6 +254,9 @@ class GWTestResult:
         Alternative hypothesis ("two-sided", "less", "greater")
     mean_loss_diff : float
         Mean loss differential (positive = model 1 has higher loss)
+    horizon : int
+        Forecast horizon the test was run for. The instruments are the loss
+        differentials known ``horizon`` periods before each observation.
 
     Notes
     -----
@@ -270,7 +277,7 @@ class GWTestResult:
          Ability. Econometrica, 74(6), 1545-1578.
     """
 
-    SCHEMA_VERSION: ClassVar[int] = 1
+    SCHEMA_VERSION: ClassVar[int] = 2
 
     statistic: float
     pvalue: float
@@ -281,6 +288,7 @@ class GWTestResult:
     loss: str
     alternative: str
     mean_loss_diff: float
+    horizon: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable mapping of this result."""
@@ -297,7 +305,11 @@ class GWTestResult:
             if self.pvalue < 0.10
             else ""
         )
-        return f"GW({self.n_lags}): {self.statistic:.3f} (p={self.pvalue:.4f}, R²={self.r_squared:.3f}){sig}"
+        horizon = "" if self.horizon == 1 else f", h={self.horizon}"
+        return (
+            f"GW({self.n_lags}{horizon}): {self.statistic:.3f} "
+            f"(p={self.pvalue:.4f}, R²={self.r_squared:.3f}){sig}"
+        )
 
     @property
     def significant_at_05(self) -> bool:
@@ -1496,18 +1508,182 @@ def dm_test(
 # =============================================================================
 
 
+def _gw_products(d: np.ndarray, n_lags: int, horizon: int) -> np.ndarray:
+    """
+    Products of the instruments and the loss differential, for the Giacomini-White test.
+
+    Row ``s`` is ``d[s] * [1, d[s - horizon], ..., d[s - horizon - n_lags + 1]]``. The
+    instruments are the constant and the loss differentials that were known when the
+    forecast for period ``s`` was made, ``horizon`` periods earlier. The first
+    ``horizon + n_lags - 1`` periods lack an instrument and give no row.
+
+    Each column is then divided by its root mean square. That changes neither the
+    R-squared of the regression of one on the columns nor the Wald statistic, and it
+    makes both independent of the unit of ``d``. A column of zeros stays as it is.
+
+    Parameters
+    ----------
+    d : np.ndarray
+        The loss differential, one-dimensional, indexed by the period forecast.
+    n_lags : int
+        The number of lagged loss differentials among the instruments, at least 1.
+    horizon : int
+        The forecast horizon, at least 1.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``(len(d) - horizon - n_lags + 1, 1 + n_lags)``.
+
+    Examples
+    --------
+    Periods 2 and 3 of four, two steps ahead: 3 * [1, 1] and 4 * [1, 2]. The columns
+    have mean squares 12.5 and 36.5.
+
+    >>> import numpy as np
+    >>> products = _gw_products(np.array([1.0, 2.0, 3.0, 4.0]), n_lags=1, horizon=2)
+    >>> np.round(products * np.sqrt([12.5, 36.5]), 12)
+    array([[3., 3.],
+           [4., 8.]])
+    """
+    first = horizon + n_lags - 1
+    current = d[first:]
+    columns = [np.ones(current.size)]
+    columns += [d[first - horizon - k : d.size - horizon - k] for k in range(n_lags)]
+    products = current[:, np.newaxis] * np.column_stack(columns)
+    scale = np.sqrt(np.mean(products**2, axis=0))
+    return np.asarray(products / np.where(scale > 0.0, scale, 1.0))
+
+
+def _uncentred_r_squared(products: np.ndarray) -> float:
+    """
+    Uncentered R-squared of the regression of a column of ones on ``products``.
+
+    ``1 - SSR / n``: the share of the ``n`` ones that the columns reproduce. At
+    horizon 1 the Giacomini-White statistic is ``n`` times this number (Giacomini and
+    White, working paper of April 2003, Corollary 2).
+
+    Parameters
+    ----------
+    products : np.ndarray
+        Shape ``(n, q)``.
+
+    Returns
+    -------
+    float
+        Between 0 and 1.
+
+    Examples
+    --------
+    One column equal to 2 reproduces the ones exactly; a column that sums to zero
+    reproduces nothing.
+
+    >>> import numpy as np
+    >>> _uncentred_r_squared(np.full((4, 1), 2.0))
+    1.0
+    >>> _uncentred_r_squared(np.array([[1.0], [-1.0], [1.0], [-1.0]]))
+    0.0
+    """
+    ones = np.ones(products.shape[0])
+    beta = np.linalg.lstsq(products, ones, rcond=None)[0]
+    residual = ones - products @ beta
+    r_squared = 1.0 - float(np.sum(residual**2)) / products.shape[0]
+    return float(np.clip(r_squared, 0.0, 1.0))
+
+
+def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool]:
+    """
+    Wald statistic of Giacomini and White for forecasts ``horizon`` steps ahead.
+
+    The statistic is ``n * zbar' Omega^-1 zbar``. ``zbar`` is the mean of the rows
+    ``z_s`` of ``products``, and
+    ``Omega = Gamma_0 + sum_{j=1}^{horizon-1} (Gamma_j + Gamma_j')`` with
+    ``Gamma_j = (1/n) * sum_s z_s z_{s-j}'``. The rows are not centred and every lag
+    has weight one: equation (8) of the working paper of April 2003, which asks for
+    weights that tend to one. At ``horizon = 1`` this is ``n`` times the uncentered
+    R-squared of the regression of one on the columns.
+
+    With unit weights ``Omega`` need not be positive definite. When its smallest
+    eigenvalue is not above the rounding error, the Bartlett weights ``1 - j / horizon``
+    are used, which cannot give a negative eigenvalue, and the second returned value is
+    ``True``. Directions in which the matrix is still zero (instruments that are
+    collinear) are left out of the quadratic form.
+
+    Parameters
+    ----------
+    products : np.ndarray
+        Shape ``(n, q)``, columns of root mean square one (see ``_gw_products``).
+    horizon : int
+        The forecast horizon, at least 1.
+
+    Returns
+    -------
+    statistic : float
+        Chi-squared with ``q`` degrees of freedom under the hypothesis, for large ``n``.
+    used_bartlett_weights : bool
+        Whether the unit weights gave a matrix that is not positive definite.
+
+    Examples
+    --------
+    Rows (1, 1), (1, -1), (1, 1), (1, -1): the mean is (1, 0) and ``Gamma_0`` is the
+    identity, so at horizon 1 the statistic is 4 * 1.
+
+    >>> import numpy as np
+    >>> rows = np.array([[1.0, 1.0], [1.0, -1.0], [1.0, 1.0], [1.0, -1.0]])
+    >>> _gw_wald(rows, 1)
+    (4.0, False)
+
+    At horizon 2, ``Gamma_1`` adds 3/4 twice to the first diagonal entry and takes
+    3/4 twice from the second, which becomes negative: Bartlett weights (one half
+    at lag 1) give a diagonal of 1.75 and 0.25, and the statistic 4 / 1.75.
+
+    >>> statistic, used_bartlett = _gw_wald(rows, 2)
+    >>> round(statistic * 1.75, 12), used_bartlett
+    (4.0, True)
+    """
+    n, q = products.shape
+    zbar = products.mean(axis=0)
+    # einsum and not a matrix product: for two or three columns the threads of the
+    # linear algebra library cost more than the sums themselves.
+    gammas = [np.einsum("ti,tj->ij", products[j:], products[: n - j]) / n for j in range(horizon)]
+
+    def omega(weights: np.ndarray) -> np.ndarray:
+        total = np.array(gammas[0], dtype=float)
+        for j in range(1, horizon):
+            total += weights[j] * (gammas[j] + gammas[j].T)
+        return total
+
+    # The columns have root mean square one, so the diagonal of Gamma_0 is one and this
+    # bound on the rounding error of an eigenvalue needs no scale.
+    rounding = q * (2 * horizon - 1) * n * float(np.finfo(float).eps)
+    eigenvalues, vectors = np.linalg.eigh(omega(np.ones(horizon)))
+    if eigenvalues[-1] <= rounding and not np.any(products):
+        return 0.0, False  # a loss differential of zero: nothing to weigh
+    used_bartlett = horizon > 1 and bool(eigenvalues[0] <= rounding)
+    if used_bartlett:
+        eigenvalues, vectors = np.linalg.eigh(omega(1.0 - np.arange(horizon) / horizon))
+    keep = eigenvalues > rounding
+    along = vectors.T @ zbar
+    return float(n * np.sum(along[keep] ** 2 / eigenvalues[keep])), used_bartlett
+
+
 def gw_test(
     errors_1: ArrayLike,
     errors_2: ArrayLike,
     n_lags: int = 1,
     loss: Literal["squared", "absolute"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
+    *,
+    horizon: int = 1,
 ) -> GWTestResult:
     """
     Giacomini-White test for conditional predictive ability.
 
-    Tests H0: E[d_t | X_{t-1}] = 0 where d_t = L(e1_t) - L(e2_t) is the loss
-    differential and X_{t-1} = [1, d_{t-1}, ..., d_{t-τ}] is the conditioning set.
+    Tests H0: E[d_t | F_{t-h}] = 0, where d_t = L(e1_t) - L(e2_t) is the loss
+    differential of the forecasts for period t, made h = ``horizon`` periods
+    earlier with the information F_{t-h}. The test checks that the instruments
+    X = [1, d_{t-h}, ..., d_{t-h-n_lags+1}], which were known when the forecasts
+    were made, do not predict d_t.
 
     Unlike the Diebold-Mariano test which tests *unconditional* equal predictive
     accuracy (average performance), the GW test examines whether past loss
@@ -1520,13 +1696,13 @@ def gw_test(
     Parameters
     ----------
     errors_1 : array-like
-        Forecast errors from model 1 (actual - prediction)
+        Forecast errors from model 1 (actual - prediction), one for each period
+        forecast, in order
     errors_2 : array-like
         Forecast errors from model 2 (baseline)
     n_lags : int, default=1
-        Number of lags to include in conditioning set (1 <= n_lags <= 10).
-        The instrument matrix is [1, d_{t-1}, ..., d_{t-n_lags}].
-        Default τ=1 is the canonical choice from Giacomini & White (2006).
+        Number of lagged loss differentials among the instruments
+        (1 <= n_lags <= 10). The paper's applications use one.
     loss : {"squared", "absolute"}, default="squared"
         Loss function for comparing forecasts
     alternative : {"two-sided", "less", "greater"}, default="two-sided"
@@ -1535,6 +1711,13 @@ def gw_test(
         - "two-sided": Conditional predictive ability differs
         - "less": Model 1 conditionally better (lower loss given past)
         - "greater": Model 2 conditionally better
+    horizon : int, default=1
+        Forecast horizon ``h`` of the errors: a whole number, at least 1. For
+        errors of forecasts made ``h`` periods ahead, pass ``horizon=h``. The
+        default treats them as one-step errors; on ``h``-step errors that
+        rejects a true hypothesis in most samples (see Notes). Keyword-only.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
@@ -1545,26 +1728,64 @@ def gw_test(
     ------
     ValueError
         If inputs are invalid (not one-dimensional, different lengths, NaN,
-        too few observations, invalid n_lags)
+        a loss that is not finite, invalid ``n_lags`` or ``horizon``), or if
+        fewer than 50 observations have all their instruments
+    TypeError
+        If ``n_lags`` or ``horizon`` is not a number
+
+    Warns
+    -----
+    UserWarning
+        At ``horizon > 1``, if the covariance with unit weights is not positive
+        definite and Bartlett weights are used instead.
 
     Notes
     -----
-    **Algorithm** (Giacomini & White 2006, Theorem 1):
+    **Algorithm** (Giacomini & White, working paper of April 2003; section and
+    equation numbers are the working paper's):
 
     1. Compute loss differential: d_t = L(e1_t) - L(e2_t)
-    2. Construct instrument matrix: X = [1, d_{t-1}, ..., d_{t-τ}]
+    2. Instruments known at the forecast origin: X_t = [1, d_{t-h}, ..., d_{t-h-τ+1}]
     3. Form Z_t = X_t × d_t (the loss differential is not demeaned)
-    4. Regress 1 on Z via OLS
-    5. Compute GW = T × R², with the uncentered R²
+    4. h = 1 (Theorem 1, Corollary 2): GW = n × R², with the uncentered R² of
+       the regression of 1 on Z
+    5. h > 1 (section 3.3, equation (8), Theorem 5): GW = n × Z̄' Ω⁻¹ Z̄ with
+       Ω = Γ_0 + Σ_{j=1}^{h-1} (Γ_j + Γ_j'), Γ_j = (1/n) Σ_t Z_t Z_{t-j}'.
+       Under H0 the products Z_t are correlated up to lag h - 1 and no further.
+       Every lag has weight one: the paper asks for weights that tend to one.
     6. P-value from χ²(q) where q = 1 + τ
+
+    At h = 1 the two forms are the same number.
+
+    With unit weights Ω need not be positive definite. The function then warns
+    and uses the Bartlett weights 1 - j/h for that call. Directions in which
+    even that matrix has no variance are left out of the statistic (an
+    eigenvalue below q × (2h - 1) × n × machine epsilon, for products scaled to
+    a mean square of one).
+
+    **Measured rejection rates** at the 5% level when the hypothesis holds, with
+    ``n_lags=1`` and squared loss. The errors are moving averages of order
+    h - 1; 10,000 samples per cell, standard error 0.002
+    (``docs/audits/evidence_2.6.0/gw_multistep``):
+
+    | h  | n = 100 | n = 250 | n = 500 | n = 2,000 |
+    |----|---------|---------|---------|-----------|
+    | 1  | 0.040   | 0.045   | 0.051   | not run   |
+    | 2  | 0.033   | 0.039   | 0.044   | 0.047     |
+    | 4  | 0.020   | 0.032   | 0.043   | 0.049     |
+    | 8  | 0.012   | 0.026   | 0.035   | 0.042     |
+    | 12 | 0.015   | 0.015   | 0.025   | 0.042     |
+
+    The same errors passed without ``horizon`` are rejected in 30 to 100% of
+    the samples at h = 2 and in 88 to 100% at h = 4. With few observations for
+    each step of the horizon the test rejects less often than its level, and it
+    has less power than at h = 1: in one design in which the loss differential
+    is predictable it rejected in 23% of samples of 500 observations at h = 4,
+    and in 55% at h = 1.
 
     The statistic is a Wald test, so it has no direction. The ``"less"`` and
     ``"greater"`` alternatives are a heuristic: they halve the p-value when the
     mean loss differential has the stated sign and return 1.0 otherwise.
-
-    The test is valid for one-step forecasts only. For h-step forecasts the
-    products Z_t are autocorrelated up to lag h - 1, which this version does not
-    account for, and it over-rejects.
 
     **Interpretation**:
 
@@ -1575,7 +1796,7 @@ def gw_test(
     **Relationship to DM Test**:
 
     The DM test is a special case testing unconditional mean: E[d_t] = 0.
-    GW extends this to test: E[d_t | X_{t-1}] = 0. The constant is one of the
+    GW extends this to test: E[d_t | F_{t-h}] = 0. The constant is one of the
     instruments, so a difference in average loss alone also rejects.
 
     | DM Result | GW Result | Interpretation |
@@ -1587,14 +1808,19 @@ def gw_test(
 
     **Minimum Sample Size**:
 
-    Requires n >= 50 effective observations (after lag adjustment).
-    The test involves regression with q = 1 + n_lags instruments.
+    Requires 50 observations that have all their instruments: the first
+    ``horizon + n_lags - 1`` periods have none.
+
+    The statistic does not depend on the unit of the errors.
 
     References
     ----------
+    [T1] Giacomini, R. & White, H. (2003). Tests of Conditional Predictive
+         Ability. Working paper, University of California, San Diego, April 2003.
+         Sections 3.2 to 3.4 and Table 1 were read for this implementation.
     [T1] Giacomini, R. & White, H. (2006). Tests of Conditional Predictive
          Ability. Econometrica, 74(6), 1545-1578.
-         DOI: 10.1111/j.1468-0262.2006.00718.x
+         DOI: 10.1111/j.1468-0262.2006.00718.x. The published version.
 
     Example
     -------
@@ -1609,6 +1835,11 @@ def gw_test(
     True
     >>> 0.0 <= result.r_squared <= 1.0
     True
+
+    >>> # Errors of four-step forecasts: name the horizon
+    >>> result = gw_test(model_errors, baseline_errors, horizon=4)
+    >>> result.horizon, result.n
+    (4, 96)
 
     >>> # Compare DM (unconditional) vs GW (conditional)
     >>> dm_result = dm_test(model_errors, baseline_errors)
@@ -1650,6 +1881,7 @@ def gw_test(
     n_original = len(errors_1)
 
     # Validate n_lags
+    n_lags = _whole_number(n_lags, "n_lags")
     if n_lags < 1:
         raise ValueError(f"n_lags must be >= 1, got {n_lags}")
     if n_lags > 10:
@@ -1663,57 +1895,39 @@ def gw_test(
             f"Need n >= 10 * n_lags to avoid overfitting."
         )
 
-    # Effective sample size after lag adjustment
-    n_effective = n_original - n_lags
+    horizon = _whole_number(horizon, "horizon")
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+
+    # The first horizon + n_lags - 1 periods have no full set of instruments.
+    n_effective = n_original - n_lags - (horizon - 1)
 
     # Minimum sample size requirement
     if n_effective < 50:
         raise ValueError(
             f"Insufficient samples for reliable GW test after lag adjustment. "
             f"Need >= 50 effective observations, got {n_effective}. "
-            f"Original n={n_original}, n_lags={n_lags}. "
+            f"Original n={n_original}, n_lags={n_lags}, horizon={horizon}. "
             f"Consider: (1) increasing sample size, (2) reducing n_lags."
         )
 
-    # Compute loss differential
-    if loss == "squared":
-        loss_1: np.ndarray = errors_1**2
-        loss_2: np.ndarray = errors_2**2
-    else:  # absolute
-        loss_1 = np.abs(errors_1)
-        loss_2 = np.abs(errors_2)
-
-    d = loss_1 - loss_2  # Positive = model 1 has higher loss (worse)
-    d_bar = float(np.mean(d))
+    # The loss differential in a unit in which no loss overflows or vanishes: the errors,
+    # and then the differential, are divided by powers of two, which is exact. The
+    # statistic does not depend on the unit. Positive = model 1 has higher loss (worse).
+    d, loss_unit = _scaled_loss_differential(errors_1, errors_2, loss)
+    d_bar = loss_unit * float(np.mean(d))
 
     # Degrees of freedom
     q = 1 + n_lags
 
-    # Construct instrument matrix: [1, d_{t-1}, ..., d_{t-n_lags}]
-    # Shape: (n_effective, q)
-    X = np.ones((n_effective, q))
-    for lag in range(1, n_lags + 1):
-        X[:, lag] = d[n_lags - lag : n_original - lag]
+    # Z_t = h_t * d_t. The loss differential is not demeaned (Giacomini and White,
+    # Corollary 2): the constant in h_t carries the unconditional moment E[d_t] = 0, and
+    # demeaning would set that column's sum to zero.
+    products = _gw_products(d, n_lags, horizon)
 
-    # Current period loss differential (aligned with instruments)
-    d_current = d[n_lags:]
-
-    # Z_t = h_t * d_t, the regressors of the auxiliary regression. The loss
-    # differential is not demeaned (Giacomini and White, Corollary 2): the
-    # constant in h_t carries the unconditional moment E[d_t] = 0, and demeaning
-    # would set that column's sum to zero.
-    Z = d_current[:, np.newaxis] * X  # Shape: (n_effective, q)
-
-    # Auxiliary regression: regress 1 on Z
-    # Per Giacomini & White (2006), test statistic is T × R² from this regression
-    ones = np.ones(n_effective)
-
-    # OLS using least squares (numerically stable)
-    # We want to regress ones on Z, computing R²
     try:
-        beta, residuals, rank, singular_values = np.linalg.lstsq(Z, ones, rcond=None)
+        r_squared = _uncentred_r_squared(products)
     except np.linalg.LinAlgError:
-        # Singular matrix - instruments are collinear
         warnings.warn(
             "GW test failed due to singular instrument matrix. "
             "Loss differentials may be constant or collinear. "
@@ -1731,25 +1945,24 @@ def gw_test(
             loss=loss,
             alternative=alternative,
             mean_loss_diff=d_bar,
+            horizon=horizon,
         )
 
-    # Compute fitted values and residuals
-    fitted = Z @ beta
-    resid = ones - fitted
-
-    # R-squared: 1 - SS_res / SS_tot
-    # For regression on 1s, SS_tot = n (since mean(1) = 1, var(1) = 0 is degenerate)
-    # Use proper centered formula: SS_tot = sum((y - y_bar)²)
-    # Here y = ones, y_bar = 1, so SS_tot would be 0
-    # Instead, use: R² = 1 - SS_res / n (uncentered R²)
-    ss_res: float = np.sum(resid**2)
-    r_squared = 1.0 - ss_res / n_effective
-
-    # Ensure R² is in valid range [0, 1]
-    r_squared = float(np.clip(r_squared, 0.0, 1.0))
-
-    # GW test statistic: T × R²
-    gw_stat = n_effective * r_squared
+    if horizon == 1:
+        # Corollary 2: n times the uncentered R-squared
+        gw_stat = n_effective * r_squared
+    else:
+        gw_stat, used_bartlett_weights = _gw_wald(products, horizon)
+        if used_bartlett_weights:
+            warnings.warn(
+                f"GW test: with unit weights to lag {horizon - 1} the covariance of the "
+                "products of instruments and loss differential is not positive definite, or "
+                "is too close to singular to be told from it at the precision of the "
+                "arithmetic. Bartlett weights are used instead; with them the test tends to "
+                "reject more often than its nominal level.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     # Compute p-value from chi-squared distribution
     if alternative == "two-sided":
@@ -1784,6 +1997,7 @@ def gw_test(
         loss=loss,
         alternative=alternative,
         mean_loss_diff=d_bar,
+        horizon=horizon,
     )
 
 

@@ -27,6 +27,18 @@ For the three tests delegated to arch, the scripts and their outputs are in
   loads without the new field: reading it, or printing the result, raises `AttributeError`.
 - **`pp_test(bandwidth=...)`**, the number of lags of the long-run variance. The default is arch's,
   `12 · (n / 100)^(1/4)` rounded up. `StationarityTestResult.lags_used` reports it (it was 0).
+- **`gw_test(horizon=...)` and `GWTestResult.horizon`**, for the errors of forecasts made `h`
+  periods ahead ([#124](https://github.com/brandon-behring/temporalcv/issues/124)). The
+  instruments are the loss differentials known when the forecast was made,
+  `d_{t−h}, …, d_{t−h−n_lags+1}`. The covariance of the products of instruments and loss
+  differential adds their autocovariances up to lag `h − 1`, each with weight one: equation (8)
+  of Giacomini and White's working paper of April 2003. Where that matrix is not positive
+  definite, the function warns and uses Bartlett weights `1 − j/h` for that call. `horizon` is
+  keyword-only, as ADR 0003 asks of new parameters; its default of 1 gives the numbers of
+  2.5.0. `GWTestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key. It is the last
+  field of the dataclass, with the default 1. A result pickled by 2.5.0 loads without the new
+  field: reading it, printing or comparing the result, or calling `to_dict()` raises
+  `AttributeError`.
 
 ### Changed
 
@@ -67,6 +79,12 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `dm_test` (`np.int8(3)` overflowed inside the variance, and `3.0` raised `TypeError`), and
   errors whose loss is not finite raise `ValueError`: one error of 1e200 among 40 gave
   scores of zero, block scores of `nan` and no flag.
+- **`gw_test`: `n_lags` must be a whole number, and a loss that is not finite raises.**
+  `2.0` and NumPy integers are accepted and become an `int` (2.5.0 raised `TypeError` for
+  `2.0`, and `OverflowError` for `np.int8(2)` with 200 observations). `2.5` raises
+  `ValueError`; a string, `True` or `False` raises `TypeError` naming `n_lags` (2.5.0 took
+  `True` for 1). Errors that are infinite, or whose squares overflow, raise `ValueError`;
+  2.5.0 returned `nan` with a p-value of 1.0 and a warning about a singular instrument matrix.
 
 - **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
   names the extra. They have no in-house fallback: a fallback would be a second implementation
@@ -200,6 +218,33 @@ For the three tests delegated to arch, the scripts and their outputs are in
   to 1e-10 and the p-value to an absolute 1e-15 on the 270 rows where R's variance estimate
   is positive. Release 2.5.0 met that at `h = 1` only: at `h = 8` it differed from R by up
   to 3.46 in the statistic and 0.11 in the p-value.
+- **`gw_test` on the errors of multi-step forecasts rejected a true hypothesis in most samples**
+  ([#124](https://github.com/brandon-behring/temporalcv/issues/124); audit of 2026-12-08, C04
+  STAT-03, 16 E3). Release 2.5.0 had no horizon. It took every error for a one-step error,
+  used as instrument the loss differential one period back, which is not known when an
+  `h`-step forecast is made, and ignored the correlation of the products up to lag `h − 1`.
+  Rejection rates at the 5% level when the hypothesis holds, on the audit's design (two
+  independent moving averages of order 3 in two designs, squared loss, `n_lags=1`; 10,000
+  samples per cell):
+
+  | n | 2.5.0 | `horizon=4` |
+  |---|---|---|
+  | 100 | 0.876 to 0.933 | 0.020 to 0.023 |
+  | 250 | 0.999 to 1.000 | 0.032 to 0.034 |
+  | 500 | 1.000 | 0.039 to 0.043 |
+  | 2,000 | 1.000 | 0.048 to 0.049 |
+
+  The test is conservative where there are few observations for each step of the horizon
+  (0.012 at `h = 8` and 0.015 at `h = 12` with 100 observations), and it has less power than
+  at one step. Called without `horizon`, the function returns what 2.5.0 returned.
+- **`gw_test` in small or large units.** For one data set 2.5.0 returned a statistic of
+  12.757033 in the unit of the errors, and 12.121949 with the errors multiplied by 1e-8: the
+  products of the second instrument, of the order of 1e-32, fell below the cutoff of its
+  least-squares routine, and the statistic was that of the constant alone. With the errors
+  multiplied by 1e-170 it returned 0.0 with a p-value of 1.0 (their squares vanish), and at
+  1e80 `nan`. The errors and then the loss differential are now divided by powers of two
+  before any product is taken, and the statistic is 12.757033 in each of these units; a power
+  of two as the factor changes no bit of it.
 
 - **`spa_test`: the main p-value could not reject, and the statistic was √n too large**
   ([#81](https://github.com/brandon-behring/temporalcv/issues/81); audit of 2026-12-08, C04 STAT-04

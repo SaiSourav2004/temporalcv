@@ -1,0 +1,407 @@
+"""
+``gw_test`` at a horizon above 1: instruments known at the forecast origin, and a
+covariance that allows for correlation up to lag ``horizon - 1``.
+
+The expected values here come from exact rational arithmetic on whole-number loss
+differentials, written out in this file from equation (8) of Giacomini and White's working
+paper of April 2003, and not from the code under test:
+
+- ``Z_s = d_s * [1, d_{s-h}, ..., d_{s-h-lags+1}]``, not centred;
+- ``Omega = Gamma_0 + sum_{j=1}^{h-1} (Gamma_j + Gamma_j')``,
+  ``Gamma_j = (1/n) * sum_s Z_s Z_{s-j}'``: every lag has weight one;
+- the statistic is ``n * mean(Z)' Omega^-1 mean(Z)``, chi-squared with ``1 + lags``
+  degrees of freedom.
+
+Where that ``Omega`` is not positive definite (decided here by its leading minors, exactly),
+the weights are Bartlett's ``1 - j/h``.
+
+Release 2.5.0 had no ``horizon`` argument: it took every error for a one-step error.
+"""
+
+from __future__ import annotations
+
+import warnings
+from fractions import Fraction
+
+import numpy as np
+import pytest
+from scipy import stats
+
+from temporalcv.statistical_tests import GWTestResult, _gw_products, _gw_wald, gw_test
+
+Matrix = list[list[Fraction]]
+
+# Whole numbers from -5 to 7, in cycles of 13, 11 and 6 periods.
+CUBIC = [((t**3 + 2 * t) % 13) - 5 for t in range(64)]
+QUADRATIC = [((7 * t * t + 3 * t) % 11) - 5 for t in range(60)]
+ALTERNATING = [(-1) ** t * (2 + t % 3) + 1 for t in range(60)]
+SERIES = {"cubic": CUBIC, "quadratic": QUADRATIC, "alternating": ALTERNATING}
+
+
+def exact_mean_and_omega(
+    d: list[int], h: int, lags: int, weights: str
+) -> tuple[int, list[Fraction], Matrix]:
+    """Return n, the mean of the products and Omega, as exact fractions."""
+    first = h + lags - 1
+    rows = [
+        [Fraction(d[s])] + [Fraction(d[s] * d[s - h - k]) for k in range(lags)]
+        for s in range(first, len(d))
+    ]
+    n, q = len(rows), 1 + lags
+    mean = [sum(row[i] for row in rows) / n for i in range(q)]
+
+    def gamma(j: int) -> Matrix:
+        return [
+            [sum(rows[t][a] * rows[t - j][b] for t in range(j, n)) / n for b in range(q)]
+            for a in range(q)
+        ]
+
+    omega = gamma(0)
+    for j in range(1, h):
+        weight = Fraction(1) if weights == "unit" else 1 - Fraction(j, h)
+        g = gamma(j)
+        omega = [[omega[a][b] + weight * (g[a][b] + g[b][a]) for b in range(q)] for a in range(q)]
+    return n, mean, omega
+
+
+def determinant(matrix: Matrix) -> Fraction:
+    """Return the determinant by expansion along the first row."""
+    if len(matrix) == 1:
+        return matrix[0][0]
+    return sum(
+        (
+            (-1) ** c * matrix[0][c] * determinant([row[:c] + row[c + 1 :] for row in matrix[1:]])
+            for c in range(len(matrix))
+        ),
+        Fraction(0),
+    )
+
+
+def is_positive_definite(matrix: Matrix) -> bool:
+    """Sylvester's criterion: every leading minor is positive."""
+    return all(determinant([row[:k] for row in matrix[:k]]) > 0 for k in range(1, len(matrix) + 1))
+
+
+def solve(matrix: Matrix, rhs: list[Fraction]) -> list[Fraction]:
+    """Solve ``matrix @ x = rhs`` by elimination, exactly."""
+    q = len(rhs)
+    m = [[*row, rhs[i]] for i, row in enumerate(matrix)]
+    for c in range(q):
+        pivot = next(r for r in range(c, q) if m[r][c] != 0)
+        m[c], m[pivot] = m[pivot], m[c]
+        m[c] = [x / m[c][c] for x in m[c]]
+        for r in range(q):
+            if r != c:
+                m[r] = [x - m[r][c] * y for x, y in zip(m[r], m[c])]
+    return [m[i][q] for i in range(q)]
+
+
+def exact_statistic(d: list[int], h: int, lags: int = 1) -> tuple[float, bool]:
+    """Return the statistic and whether the unit weights had to give way to Bartlett's."""
+    n, mean, omega = exact_mean_and_omega(d, h, lags, "unit")
+    fell_back = not is_positive_definite(omega)
+    if fell_back:
+        n, mean, omega = exact_mean_and_omega(d, h, lags, "bartlett")
+    return float(n * sum(z * x for z, x in zip(mean, solve(omega, mean)))), fell_back
+
+
+def errors_with_absolute_loss_differential(d: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Return two error series whose absolute losses differ by exactly ``d``."""
+    values = np.array(d, dtype=float)
+    return np.maximum(values, 0.0), np.maximum(-values, 0.0)
+
+
+def run(d: list[int], h: int, lags: int = 1) -> tuple[GWTestResult, bool]:
+    """Call ``gw_test`` and say whether it warned about the weights."""
+    e1, e2 = errors_with_absolute_loss_differential(d)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = gw_test(e1, e2, n_lags=lags, loss="absolute", horizon=h)
+    return result, any("Bartlett weights are used instead" in str(w.message) for w in caught)
+
+
+class TestEqualToTheExactComputation:
+    @pytest.mark.parametrize("h", [1, 2, 3, 4, 6])
+    @pytest.mark.parametrize("lags", [1, 2, 3])
+    @pytest.mark.parametrize("name", sorted(SERIES))
+    def test_statistic_pvalue_and_the_choice_of_weights(self, name: str, lags: int, h: int) -> None:
+        """45 cases; in 25 of them the matrix with unit weights is not positive definite."""
+        expected, fell_back = exact_statistic(SERIES[name], h, lags)
+
+        result, warned = run(SERIES[name], h, lags)
+
+        assert warned == fell_back
+        assert result.statistic == pytest.approx(expected, rel=1e-10)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(expected, df=1 + lags), rel=1e-9)
+
+    def test_how_many_cases_fall_back(self) -> None:
+        cases = [
+            (d, h, lags) for d in SERIES.values() for lags in (1, 2, 3) for h in (1, 2, 3, 4, 6)
+        ]
+
+        assert sum(exact_statistic(*case)[1] for case in cases) == 25
+        assert not any(
+            exact_statistic(d, 1, lags)[1] for d in SERIES.values() for lags in (1, 2, 3)
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "lags", "h", "statistic", "fell_back"),
+        [
+            ("cubic", 1, 1, 7.070998, False),
+            ("cubic", 1, 2, 11.780075, False),
+            ("cubic", 1, 3, 8.480895, False),
+            ("cubic", 1, 4, 5.748368, False),
+            ("cubic", 2, 2, 21.723492, False),
+            ("cubic", 3, 4, 10.227729, False),
+            ("quadratic", 1, 2, 23.085840, True),
+            ("quadratic", 1, 3, 7.543306, False),
+            ("alternating", 1, 4, 14.201725, True),
+            ("alternating", 2, 3, 19.118161, True),
+        ],
+    )
+    def test_the_values_as_first_computed(
+        self, name: str, lags: int, h: int, statistic: float, fell_back: bool
+    ) -> None:
+        """Each number was computed once with the exact sums above, before this test."""
+        expected = exact_statistic(SERIES[name], h, lags)
+
+        result, warned = run(SERIES[name], h, lags)
+
+        assert expected == (pytest.approx(statistic, abs=5e-7), fell_back)
+        assert result.statistic == pytest.approx(statistic, abs=5e-7)
+        assert warned == fell_back
+
+    def test_the_instruments_are_dated_at_the_forecast_origin(self) -> None:
+        """
+        With the instrument one period back, which is not known four steps ahead,
+        the same data give another number: 7.070998 at h = 1 against 5.748368 at h = 4.
+        """
+        at_one_step, _ = run(CUBIC, 1)
+        at_four_steps, _ = run(CUBIC, 4)
+
+        assert at_one_step.statistic == pytest.approx(7.070998, abs=5e-7)
+        assert at_four_steps.statistic == pytest.approx(5.748368, abs=5e-7)
+
+
+class TestOneStepIsUnchanged:
+    """At horizon 1 the statistic is n times the uncentered R-squared, as in 2.5.0."""
+
+    # What release 2.5.0 returned for default_rng(7): 200 standard normal errors against
+    # 200 scaled by 1.2. Statistic, p-value, R-squared.
+    RELEASE_2_5_0 = {
+        (): (12.757032889745492, 0.0016976396313281186, 0.06410569291329393),
+        (("n_lags", 3),): (13.328613718420035, 0.009776900374408438, 0.06765793765695449),
+        (("loss", "absolute"),): (9.003283588703773, 0.011090772814367643, 0.04524263109901394),
+        (("alternative", "less"),): (
+            12.757032889745492,
+            0.0008488198156640593,
+            0.06410569291329393,
+        ),
+    }
+
+    @staticmethod
+    def sample() -> tuple[np.ndarray, np.ndarray]:
+        rng = np.random.default_rng(7)
+        return rng.standard_normal(200), 1.2 * rng.standard_normal(200)
+
+    @pytest.mark.parametrize("options", list(RELEASE_2_5_0))
+    def test_the_numbers_of_release_2_5_0(self, options: tuple[tuple[str, object], ...]) -> None:
+        e1, e2 = self.sample()
+        statistic, pvalue, r_squared = self.RELEASE_2_5_0[options]
+
+        result = gw_test(e1, e2, **dict(options))  # type: ignore[arg-type]
+
+        assert result.statistic == pytest.approx(statistic, rel=1e-12)
+        assert result.pvalue == pytest.approx(pvalue, rel=1e-11)
+        assert result.r_squared == pytest.approx(r_squared, rel=1e-12)
+
+    def test_naming_the_horizon_as_one_changes_nothing(self) -> None:
+        e1, e2 = self.sample()
+
+        assert gw_test(e1, e2, horizon=1) == gw_test(e1, e2)
+
+    def test_the_statistic_is_n_times_r_squared(self) -> None:
+        e1, e2 = self.sample()
+
+        result = gw_test(e1, e2)
+
+        assert result.statistic == result.n * result.r_squared
+
+    @pytest.mark.parametrize("lags", [1, 2, 3])
+    def test_the_two_forms_of_the_statistic_agree(self, lags: int) -> None:
+        """Corollary 2 (n times R-squared) and the Wald form of equation (4)."""
+        e1, e2 = self.sample()
+        d = e1**2 - e2**2
+
+        wald, used_bartlett = _gw_wald(_gw_products(d, lags, 1), 1)
+
+        assert not used_bartlett
+        assert wald == pytest.approx(gw_test(e1, e2, n_lags=lags).statistic, rel=1e-11)
+
+    def test_r_squared_is_not_the_statistic_over_n_at_a_longer_horizon(self) -> None:
+        """It stays the R-squared of the regression of one on the products."""
+        result, _ = run(CUBIC, 4)
+        products = _gw_products(np.array(CUBIC, dtype=float), 1, 4)
+        beta = np.linalg.lstsq(products, np.ones(60), rcond=None)[0]
+
+        assert result.r_squared == pytest.approx(1 - np.sum((1 - products @ beta) ** 2) / 60)
+        assert result.statistic != pytest.approx(60 * result.r_squared, rel=1e-3)
+
+
+class TestTheUnitOfTheErrors:
+    """The statistic is a ratio: it cannot depend on the unit the errors are in."""
+
+    def test_small_units_where_release_2_5_0_dropped_an_instrument(self) -> None:
+        """
+        Errors multiplied by 1e-8: release 2.5.0 returned 12.121949 instead of 12.757033.
+
+        The products of the second instrument were of the order of 1e-32, which its
+        least-squares routine took for zero next to the first column.
+        """
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        result = gw_test(1e-8 * e1, 1e-8 * e2)
+
+        assert result.statistic == pytest.approx(12.757032889745492, rel=1e-10)
+
+    @pytest.mark.parametrize("scale", [1e-150, 1e-8, 1e6, 1e150])
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_any_unit_with_absolute_loss(self, h: int, scale: float) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(CUBIC)
+
+        result = gw_test(scale * e1, scale * e2, loss="absolute", horizon=h)
+
+        assert result.statistic == pytest.approx(exact_statistic(CUBIC, h)[0], rel=1e-10)
+
+    @pytest.mark.parametrize("exponent", [-200, -30, 30, 200])
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_a_power_of_two_changes_no_bit(self, h: int, exponent: int) -> None:
+        e1, e2 = TestOneStepIsUnchanged.sample()
+        scale = 2.0**exponent
+
+        result = gw_test(scale * e1, scale * e2, horizon=h)
+
+        reference = gw_test(e1, e2, horizon=h)
+        assert result.statistic == reference.statistic
+        assert result.pvalue == reference.pvalue
+        assert result.mean_loss_diff == scale * scale * reference.mean_loss_diff
+
+    def test_errors_whose_squares_overflow_raise(self) -> None:
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        with pytest.raises(ValueError, match="loss differential is not finite"):
+            gw_test(1e200 * e1, e2)
+
+
+class TestDifferentialsThatDoNotVary:
+    def test_identical_errors_give_zero_and_no_warning(self) -> None:
+        e1, _ = TestOneStepIsUnchanged.sample()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            results = [gw_test(e1, e1, horizon=h) for h in (1, 3)]
+
+        assert [(r.statistic, r.pvalue) for r in results] == [(0.0, 1.0), (0.0, 1.0)]
+
+    def test_a_constant_difference_at_one_step_is_n(self) -> None:
+        """Squared errors of 4 against 1: one column reproduces the ones exactly. As in 2.5.0."""
+        result = gw_test(np.full(80, 2.0), np.full(80, 1.0))
+
+        assert result.statistic == pytest.approx(79.0, rel=1e-12)
+
+    def test_a_constant_difference_at_three_steps(self) -> None:
+        """
+        The two columns of products are the same, so the matrix has rank one.
+
+        With Bartlett weights its one eigenvalue is 2 * k, where
+        k = 1 + 2 * ((2/3) * 76/77 + (1/3) * 75/77), and the statistic is 77 / k.
+        """
+        k = 1 + 2 * ((2 / 3) * (76 / 77) + (1 / 3) * (75 / 77))
+
+        with pytest.warns(UserWarning, match="not positive definite"):
+            result = gw_test(np.full(80, 2.0), np.full(80, 1.0), horizon=3)
+
+        assert result.n == 77
+        assert result.statistic == pytest.approx(77 / k, rel=1e-10)
+
+
+class TestTheHorizonArgument:
+    def test_it_is_keyword_only(self) -> None:
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        with pytest.raises(TypeError, match="positional"):
+            gw_test(e1, e2, 1, "squared", "two-sided", 4)  # type: ignore[misc]
+
+    @pytest.mark.parametrize("horizon", [0, -1])
+    def test_below_one_raises(self, horizon: int) -> None:
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        with pytest.raises(ValueError, match=f"horizon must be >= 1, got {horizon}"):
+            gw_test(e1, e2, horizon=horizon)
+
+    @pytest.mark.parametrize("horizon", [2.5, float("nan"), float("inf")])
+    def test_a_fraction_or_a_non_number_raises(self, horizon: float) -> None:
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        with pytest.raises(ValueError, match="horizon must be a whole number"):
+            gw_test(e1, e2, horizon=horizon)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("horizon", ["2", None])
+    def test_what_is_not_a_number_raises_a_type_error(self, horizon: object) -> None:
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        with pytest.raises(TypeError, match="horizon must be a whole number"):
+            gw_test(e1, e2, horizon=horizon)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("horizon", [3.0, np.int8(3)])
+    def test_a_whole_number_of_another_type_is_that_horizon(self, horizon: object) -> None:
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        result = gw_test(e1, e2, horizon=horizon)  # type: ignore[arg-type]
+
+        assert result == gw_test(e1, e2, horizon=3)
+        assert type(result.horizon) is int
+
+    def test_the_first_periods_have_no_instruments(self) -> None:
+        """n is what remains after horizon + n_lags - 1 periods."""
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        assert gw_test(e1, e2, n_lags=3, horizon=5).n == 200 - 3 - 4
+
+    def test_fifty_observations_with_instruments_are_needed(self) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(QUADRATIC)  # 60 periods
+
+        assert gw_test(e1, e2, loss="absolute", horizon=10).n == 50
+        with pytest.raises(ValueError, match="got 49. Original n=60, n_lags=1, horizon=11"):
+            gw_test(e1, e2, loss="absolute", horizon=11)
+
+
+class TestTheResult:
+    def test_it_names_the_horizon(self) -> None:
+        result, _ = run(CUBIC, 4)
+
+        assert result.horizon == 4
+        assert result.to_dict()["horizon"] == 4
+        assert result.to_dict()["schema_version"] == 2
+
+    def test_its_text_names_a_horizon_above_one(self) -> None:
+        at_four, _ = run(CUBIC, 4)
+        at_one, _ = run(CUBIC, 1)
+
+        assert str(at_four).startswith("GW(1, h=4): 5.748 (p=0.0565, R²=")
+        assert str(at_one).startswith("GW(1): 7.071 (p=0.0291, R²=")
+
+    def test_the_horizon_defaults_to_one_when_built_by_hand(self) -> None:
+        result = GWTestResult(
+            statistic=1.0,
+            pvalue=0.5,
+            r_squared=0.1,
+            n=100,
+            n_lags=1,
+            q=2,
+            loss="squared",
+            alternative="two-sided",
+            mean_loss_diff=0.0,
+        )
+
+        assert result.horizon == 1

@@ -200,6 +200,7 @@ START: Comparing forecast accuracy?
     │
     └─ Tests if the loss difference is predictable from its own past
         • E.g., "Does model A's advantage come and go?"
+        • For errors of h-step forecasts, pass horizon=h
 ```
 
 ### Test Selection Table

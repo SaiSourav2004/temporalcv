@@ -1,0 +1,118 @@
+# `gw_test` at a horizon above 1 (#124)
+
+Evidence for the change that gives `gw_test` a `horizon` argument. The audit of 2026-12-08
+measured the problem in E3 (`docs/audits/2026-12-08/evidence/multistep/RESULTS.md`), and
+the acceptance line of #124 is "size 2–5% at h = 4 for n = 100 to 2,000 on E3's design".
+
+## What changed
+
+- **Release 2.5.0:** no horizon. The instrument is the loss differential one period back,
+  `d_{t−1}`, and the statistic is `n · R²`, the uncentered R² of the regression of one on the
+  products `Z_t = [1, d_{t−1}] · d_t` (Corollary 2 of the working paper). Both are right for
+  one-step forecasts only.
+- **This branch:** `gw_test(..., horizon=h)`, as in section 3.3 of Giacomini and White's working
+  paper of April 2003 (equations (6) to (8), Theorem 5), read for this change:
+  - The instruments are known when the forecast is made: `d_{t−h}, …, d_{t−h−n_lags+1}`.
+  - The statistic is `n · Z̄′ Ω⁻¹ Z̄` with `Ω = Γ_0 + Σ_{j=1}^{h−1} (Γ_j + Γ_j′)` and
+    `Γ_j = n⁻¹ Σ_t Z_t Z_{t−j}′`. The products are not centred, and every lag up to `h − 1`
+    has the weight one: the paper asks for weights that tend to one as `n` grows.
+  - Where that `Ω` is not positive definite, the function warns and uses the Bartlett weights
+    `1 − j/h` for that call. Directions in which even that matrix has no variance are left out
+    of the statistic.
+  - At `h = 1` the two forms are the same number, and the function computes `n · R²` as in
+    2.5.0.
+
+## 1. Rejection rates when the hypothesis holds
+
+`gw_size.py` keeps the design, the seed and the order of the random draws of the audit's
+`e3_gw_size.py`, so its first 14 cells can be compared with the audit's stored output line by
+line. The second line of each output is the start of the SHA-256 of the
+`statistical_tests.py` that was imported.
+
+```bash
+PYTHONPATH=<source tree> python docs/audits/evidence_2.6.0/gw_multistep/gw_size.py
+```
+
+Two independent moving averages of order `h − 1` with weights 1 (`H0_flat`) or `0.8 ** j`
+(`H0_decay`), squared loss, `n_lags=1`, 10,000 samples per cell (standard error 0.0022 at
+0.05). The column `as_one_step` is `gw_test(e1, e2)`, all that 2.5.0 offers; `horizon` is
+`gw_test(e1, e2, horizon=h)`.
+
+| h | n = 100 | n = 250 | n = 500 | n = 2,000 | `as_one_step` |
+|---|---|---|---|---|---|
+| 1 | 0.0403 | 0.0454 | 0.0513 | not run | the same call |
+| 2 | 0.0329 | 0.0391 | 0.0441 | 0.0466 | 0.2962 to 1.0000 |
+| 4 (flat) | 0.0196 | 0.0322 | 0.0434 | 0.0494 | 0.9333 to 1.0000 |
+| 4 (decay) | 0.0226 | 0.0342 | 0.0387 | 0.0476 | 0.8755 to 1.0000 |
+| 8 | 0.0121 | 0.0258 | 0.0347 | 0.0420 | 0.9959 to 1.0000 |
+| 12 | 0.0153 | 0.0147 | 0.0254 | 0.0416 | 0.9993 to 1.0000 |
+
+- At `h = 4` the rates are from 2.0% to 4.9% for n = 100 to 2,000, which meets the acceptance
+  line.
+- `gw_test(horizon=h)` equals the column `prototype` in every cell. That column is the audit's
+  own computation of equation (8) (`proto_rect` in `e3_gw_size.py`), copied into the script; in
+  the audit's 14 cells it also equals the audit's stored output.
+- `as_one_step` is the same on 2.5.0 and on this branch in every cell
+  (`gw_size_2.5.0.out`, `gw_size_branch.out`). On 2.5.0 the column `horizon` is `nan`.
+- The test rejects less often than its level where there are few observations for each step
+  of the horizon, as the audit found at n = 100. No small-sample correction was studied.
+- The unit weights gave a matrix that is not positive definite in 0.39% (flat) and 0.44%
+  (decay) of the samples at `h = 4` and n = 100, 1.9% at `h = 8` and n = 100, and 5.4% at
+  `h = 12` and n = 100 (column `fallback`, equal to the audit's `rect_fallback` in its cells);
+  in at most 0.11% with 500 observations or more.
+
+## 2. Power
+
+The same script, with the hypothesis false (new in this record):
+
+- `H1_uncond`: the first model's errors have standard deviation 0.85, the second's 1: a
+  difference on average.
+- `H1_cond`: the same variance on average, with the first model's standard deviation 1.25 or
+  0.75 in regimes of mean length 20, so that past differentials predict the next one.
+- `H1_strong`: standard deviations 1.6 and 0.4 in regimes of mean length 50.
+
+| Design | h | n = 100 | n = 250 | n = 500 | n = 2,000 |
+|---|---|---|---|---|---|
+| `H1_uncond` | 1 | 0.2446 | 0.6050 | 0.9089 | not run |
+| `H1_uncond` | 4 | 0.0457 | 0.1955 | 0.4328 | 0.9797 |
+| `H1_cond` | 1 | not run | 0.0690 | 0.1059 | 0.3319 |
+| `H1_cond` | 4 | not run | 0.0307 | 0.0371 | 0.0945 |
+| `H1_strong` | 1 | not run | 0.3121 | 0.5480 | 0.9778 |
+| `H1_strong` | 4 | not run | 0.1127 | 0.2306 | 0.7805 |
+
+At `h = 4` the moving average of the errors smooths the regimes, and the instruments are four
+periods old: the test has much less power than at one step. `H1_cond` at `h = 4` with 250 or
+500 observations rejects no more often than the level.
+
+## 3. Exact values
+
+`tests/known_answer/test_gw_multistep_reference.py` computes the statistic of equation (8) in
+exact rational arithmetic, in the test file itself, for three integer series, one to three
+lagged instruments and horizons 1, 2, 3, 4 and 6 (45 cases). Whether the matrix with unit
+weights is positive definite is decided exactly, by its leading minors: it is not in 25 of the
+45 cases, and `gw_test` warns in exactly those. Every statistic agrees to a relative 1e-10;
+ten of them are also written out as numbers.
+
+## 4. Choices
+
+- **Unit weights, not Bartlett's.** With Bartlett weights `1 − j/h` the audit measured 0.0769
+  to 0.0862 at `h = 4` and n = 2,000, rising with n, since those weights do not tend to one.
+  It recorded the circulated `CPAtest.m` ("Raffaella Giacomini, 2003", read in two third-party
+  copies) as Bartlett weights on column-demeaned products, and measured it at 0.0795 to 0.0965.
+  This change follows equation (8) of the working paper, not that code.
+- **A warned fallback to Bartlett weights** where the unit weights do not give a positive
+  definite matrix, as `dm_test` does since this release.
+- **`horizon` is keyword-only**, as ADR 0003 asks of new parameters.
+- **The one-sided alternatives are unchanged**: a heuristic that halves the p-value of the
+  Wald test when the mean loss differential has the stated sign.
+- **No warning for long horizons.** Where there are few observations for each step the test is
+  conservative (section 1), not liberal.
+
+## Not measured
+
+- Table 1 of the working paper (one-step forecasts, a design built on CPI data). It is left to
+  the replication suite.
+- Only `n_lags = 1` was simulated. The exact values of section 3 cover one to three lags.
+- The one-sided alternatives under the hypothesis.
+- The published Econometrica (2006) text was not read; section and equation numbers are the
+  working paper's.
