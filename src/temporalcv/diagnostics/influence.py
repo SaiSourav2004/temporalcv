@@ -22,11 +22,14 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 
-from temporalcv._optional import arch_scale
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 from temporalcv._validation import check_option
-from temporalcv.statistical_tests import _dm_variance_of_mean
+from temporalcv.statistical_tests import (
+    _dm_variance_of_mean,
+    _scaled_loss_differential,
+    _whole_number,
+)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -118,8 +121,9 @@ def compute_dm_influence(
     errors2 : np.ndarray
         Forecast errors from model 2 (baseline)
     h : int, default=1
-        Forecast horizon. The autocovariances up to lag ``h - 1`` enter the
-        variance, as in ``dm_test``, and ``h`` is the block size.
+        Forecast horizon, a whole number. The autocovariances up to lag
+        ``h - 1`` enter the variance, as in ``dm_test``, and ``h`` is the block
+        size. A value below 1 counts as 1.
     loss : {"squared", "absolute"}, default="squared"
         Loss function: "squared" for MSE comparison, "absolute" for MAE.
     influence_threshold : float, default=2.0
@@ -148,8 +152,12 @@ def compute_dm_influence(
        uses: unit weights up to lag ``h - 1``, with its Bartlett fallback. Through
        2.5.0 the weights were Bartlett's, and at ``h = 1`` the lags went up to
        ``4 * (n / 100) ** (2 / 9)``, which ``dm_test`` never used. Every score of
-       one call changes by the same factor, so the flagged observations are the same,
-       except where the old variance was zero and nothing was flagged.
+       one call changes by the same factor. An observation is flagged when its
+       loss differential is more than ``influence_threshold`` standard deviations
+       from the mean, which does not depend on that factor: the flags are those of
+       2.5.0, except where its variance was zero and nothing was flagged, and
+       except for an observation exactly at the threshold, which rounding can put
+       on either side. Errors whose loss is not finite raise ``ValueError``.
 
     Example
     -------
@@ -181,34 +189,35 @@ def compute_dm_influence(
     if n < 10:
         raise ValueError(f"Need at least 10 observations for influence analysis, got {n}")
 
-    # Compute loss differentials
-    if loss == "squared":
-        d = errors1**2 - errors2**2
-    else:  # absolute
-        d = np.abs(errors1) - np.abs(errors2)
+    h = _whole_number(h, "h")
 
+    # The loss differential in a unit in which no loss overflows or vanishes (the errors
+    # divided by a power of two), and in the unit of the errors for the block scores.
+    scaled, loss_unit = _scaled_loss_differential(errors1, errors2, loss)
+    d = loss_unit * scaled
     d_mean = np.mean(d)
 
     # ==========================================================================
     # Observation-level influence (HAC-adjusted)
     # ==========================================================================
-    # The variance of the mean that dm_test uses at this horizon, computed as there on
-    # the differential divided by a power of two (the scores do not depend on the unit).
-    scaled = d / arch_scale(float(np.abs(d).max()))
+    # The variance of the mean that dm_test uses at this horizon
+    centred = scaled - np.mean(scaled)
     var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1))
 
     # Influence function: ψ_i = (d_i - d̄) / √(n * V)
     # This measures how much each observation "pulls" the mean
     if var_of_mean > 0:
-        obs_influence = (scaled - np.mean(scaled)) / np.sqrt(var_of_mean * n)
+        obs_influence = centred / np.sqrt(var_of_mean * n)
     else:
         # Degenerate case: all d_i are identical
         obs_influence = np.zeros(n)
 
-    # Flag high-influence observations
-    obs_std = np.std(obs_influence)
-    if obs_std > 0:
-        obs_high_mask = np.abs(obs_influence) > influence_threshold * obs_std
+    # Flag high-influence observations: more than the threshold in standard deviations
+    # from the mean. The scores are the centred values times one positive number, so
+    # the comparison is made on the centred values and does not depend on the variance.
+    centred_std = np.std(centred)
+    if var_of_mean > 0 and centred_std > 0:
+        obs_high_mask = np.abs(centred) > influence_threshold * centred_std
     else:
         obs_high_mask = np.zeros(n, dtype=bool)
 

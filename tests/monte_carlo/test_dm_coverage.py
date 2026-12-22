@@ -243,8 +243,9 @@ class TestDMTestSizeAtFourSteps:
             result = dm_test(
                 np.maximum(d, 0.0), np.maximum(-d, 0.0), h=self.HORIZON, loss="absolute"
             )
-            # A nan compares false with 0.05 and would pass for a non-rejection.
-            assert np.isfinite(result.pvalue)
+            # A nan compares false with 0.05 and would pass for a non-rejection, and so
+            # would the p-value of 1.0 that goes with a statistic of nan.
+            assert np.isfinite(result.statistic) and np.isfinite(result.pvalue)
             rejections += result.pvalue < 0.05
         return rejections / self.N_SIMS
 

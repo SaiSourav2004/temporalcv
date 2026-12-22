@@ -12,9 +12,13 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
   the default of R's `forecast::dm.test` (`varestimator = "acf"`), whose body was read in
   forecast 9.1.0. Where that sum is not positive, Bartlett weights are used for the call,
   with a warning. R repeats its test at `h = 1` there.
-  - "Not positive" includes a sum within the rounding error of its terms, at most
-    `(2h − 1) · n · ε · γ₀`. The sums of products are added before the division by `n`, so
-    for whole-number data the sum is exact.
+  - "Not positive" includes a sum that a change of one unit in the last place of every loss
+    difference could carry to zero: `2ε · Σ|d_i| · |g_i − mean(g)|`, where `g_i` is the sum
+    of the centred values within `h − 1` periods of `i`. Where the sum computed in floating
+    point is near that threshold, it is computed again in exact integer arithmetic. Three
+    series built to cancel are pinned in `tests/known_answer/test_dm_multistep_reference.py`:
+    an exact zero in eight units, a sum of 30/16 beside a variance of 4.4e12 (used), and a
+    zero that the rounded mean made positive.
   - `compute_dm_influence` uses the same variance.
 
 ## 1. Rejection rates when the hypothesis holds
@@ -68,13 +72,13 @@ is positive (`r_parity_2.5.0.out`, `r_parity_branch.out`):
 
 | h | Rows | Statistic, 2.5.0 | Statistic, this branch | p-value, 2.5.0 | p-value, this branch |
 |---|---|---|---|---|---|
-| 1 | 72 | 7.1e-15 | 7.1e-15 | 3.9e-16 | 3.9e-16 |
-| 2 | 66 | 0.588 | 3.6e-15 | 0.074 | 5.6e-16 |
-| 4 | 66 | 0.220 | 1.1e-14 | 0.076 | 3.9e-16 |
-| 8 | 66 | 3.456 | 7.1e-15 | 0.111 | 5.6e-16 |
+| 1 | 72 | 7.1e-15 | 7.1e-15 | 3.9e-16 | 3.2e-16 |
+| 2 | 66 | 0.588 | 7.1e-15 | 0.074 | 5.6e-16 |
+| 4 | 66 | 0.220 | 1.1e-14 | 0.076 | 3.3e-16 |
+| 8 | 66 | 3.456 | 1.1e-14 | 0.111 | 4.4e-16 |
 
 - On the 18 rows of the case built to make R's variance negative, this branch warns in every
-  row and equals R's `varestimator = "bartlett"` to 1.7e-13 in the statistic.
+  row and equals R's `varestimator = "bartlett"` to 2.3e-13 in the statistic.
 - R's p-values go down to 2.4e-48, where an absolute bound says nothing. Over the 270 rows
   the largest relative difference is 7.1e-14; the tests hold each row to 1e-15 absolutely
   and to 1e-9 relatively.

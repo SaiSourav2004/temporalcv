@@ -8,7 +8,7 @@ Usage (R with the forecast package must be installed)::
 It writes ``dm_data.csv`` into a temporary folder and calls ``generate_reference.R``
 there, which writes ``dm_reference.csv`` and ``r_session.txt``. Only when R has read
 every number bit for bit as it was written are the three files copied next to this
-script; a run that fails leaves the committed files as they were. The three files are
+script; a run that fails before that leaves the committed files as they were. The three files are
 committed; the tests in ``test_dm_vs_r_forecast.py`` read them and need no R.
 
 Cases
@@ -159,8 +159,13 @@ def main() -> int:
         if read_hex_columns(work / "dm_echo.csv") != read_hex_columns(work / "dm_data.csv"):
             print("R did not read the data bit for bit; the committed files are unchanged.")
             return 1
-        for name in ("dm_data.csv", "dm_reference.csv", "r_session.txt"):
-            shutil.copyfile(work / name, HERE / name)
+        # Copy all three next to their targets first, then rename: a copy that fails
+        # leaves every committed file whole, and a rename does not write.
+        names = ("dm_data.csv", "dm_reference.csv", "r_session.txt")
+        for name in names:
+            shutil.copyfile(work / name, HERE / f"{name}.new")
+        for name in names:
+            (HERE / f"{name}.new").replace(HERE / name)
     print("R read every value bit for bit.", (HERE / "r_session.txt").read_text().strip())
     return 0
 

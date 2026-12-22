@@ -147,6 +147,48 @@ class TestTheObservationScoresUseTheVarianceOfDMTest:
         np.testing.assert_allclose(scores, expected, rtol=1e-10)
 
 
+class TestTheInfluenceFunctionChecksWhatDMTestChecks:
+    def test_a_horizon_of_another_integer_type_is_that_horizon(self) -> None:
+        """
+        np.int8(3) made (2h - 1) * n overflow inside the variance, and 3.0 failed in range().
+
+        The differential 10, 9, -16, then 27 ones, has a long-run variance of exactly
+        zero at h = 3, so the Bartlett weights give the scores their scale.
+        """
+        d = np.array([10.0, 9.0, -16.0] + [1.0] * 27)
+        errors1, errors2 = np.maximum(d, 0.0), np.maximum(-d, 0.0)
+        expected = compute_dm_influence(errors1, errors2, h=3, loss="absolute")
+
+        for h in (np.int8(3), 3.0):
+            result = compute_dm_influence(errors1, errors2, h=h, loss="absolute")
+            np.testing.assert_array_equal(
+                result.observation_influence, expected.observation_influence
+            )
+
+        assert np.ptp(expected.observation_influence) > 1.0
+
+    def test_a_loss_that_is_not_finite_raises(self) -> None:
+        """One error of 1e200 gave scores of zero and block scores of nan, and no flag."""
+        rng = np.random.default_rng(0)
+        errors1 = rng.standard_normal(40)
+        errors1[3] = 1e200
+
+        with pytest.raises(ValueError, match="loss differential is not finite"):
+            compute_dm_influence(errors1, rng.standard_normal(40))
+
+    def test_the_flags_are_set_on_the_loss_differential_itself(self) -> None:
+        """More than two standard deviations from the mean, whatever the variance used."""
+        rng = np.random.default_rng(11)
+        errors1, errors2 = rng.standard_t(3, 80), rng.standard_t(3, 80)
+        d = errors1**2 - errors2**2
+
+        for h in (1, 4):
+            result = compute_dm_influence(errors1, errors2, h=h)
+            expected = np.abs(d - d.mean()) > 2.0 * d.std()
+            np.testing.assert_array_equal(result.observation_high_mask, expected)
+            assert expected.sum() > 0
+
+
 class TestInfluenceHorizonParameter:
     """Tests for horizon (h) parameter effects."""
 
