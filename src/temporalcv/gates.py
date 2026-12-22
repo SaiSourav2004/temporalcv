@@ -51,7 +51,7 @@ Example
 >>>
 >>> # The report to stop on: is the gain over persistence plausible, and the gap long enough?
 >>> report = run_gates(gates=[
-...     gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0),
+...     gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0, actuals=y),
 ...     gate_temporal_boundary(train_end_idx=99, test_start_idx=101, horizon=1),
 ... ])
 >>> report.status
@@ -1311,73 +1311,175 @@ def gate_synthetic_ar1(
 
 
 _IMPROVEMENT_METRICS = ("MAE", "RMSE", "MSE")
+# Forecast origins that do not overlap, needed to estimate what a series' own past
+# predicts: with fewer, a regression fitted to the series describes its sample.
+_MIN_ORIGINS = 30
 
 
-def _own_past_improvement(actuals: np.ndarray, horizon: int, metric: str) -> dict[str, Any]:
+def _median_forecast_errors(residuals: np.ndarray, target: np.ndarray) -> np.ndarray:
     """
-    Estimate what a forecast from a series' own past gains over persistence.
+    Return the errors of the forecast of ``target`` that stands in for its conditional median.
+
+    Least squares estimates the conditional mean, and the forecast with the smallest
+    absolute error is the conditional median. Two forecasts stand in for it:
+
+    - the fitted values plus the median of their ``residuals``, which is the
+      conditional median when the innovations are identically distributed;
+    - the median of ``target``, which is the conditional median of a series that
+      does not depend on its past. On a series of zeros and ones the first forecast
+      moves with every lag the fit picked up, and this one does not.
+
+    The errors of the one with the smaller mean absolute error are returned.
+
+    Examples
+    --------
+    >>> target = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    >>> fitted = np.array([0.1, 0.1, 0.3, 0.1, 0.3, 0.1])  # a lag that picked up noise
+    >>> [float(e) for e in _median_forecast_errors(target - fitted, target)]
+    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    >>> errors = _median_forecast_errors(np.array([0.1, -0.1, 0.3]), np.arange(3.0))
+    >>> [round(float(e), 2) for e in errors]  # the fit is the better forecast here
+    [0.0, -0.2, 0.2]
+    """
+    about_the_fit: np.ndarray = residuals - np.median(residuals)
+    about_the_median: np.ndarray = target - np.median(target)
+    if np.mean(np.abs(about_the_fit)) <= np.mean(np.abs(about_the_median)):
+        return about_the_fit
+    return about_the_median
+
+
+@dataclass(frozen=True)
+class _OwnPastReference:
+    """
+    The forecast from a series' own past, next to persistence, on the same rows.
+
+    ``errors`` are the residuals of the direct autoregression of order ``order`` at
+    ``horizon`` (less their median when the metric is MAE), and ``persistence`` the
+    errors ``y[t] - y[t - horizon]``, both for rows ``first_row`` to the end and in
+    the units of the standardised series. ``adequacy`` is the test of the one-step
+    autoregression for the lags it leaves out, with the same ``max_lag`` (``_adequacy``).
+    """
+
+    metric: str
+    horizon: int
+    max_lag: int
+    order: int
+    first_row: int
+    errors: np.ndarray
+    persistence: np.ndarray
+    adequacy: dict[str, Any]
+    lag_autocorrelation: float
+    n_actuals: int
+
+    def ratio(self, rows: np.ndarray | None = None) -> float:
+        """
+        Return the metric of the reference errors as a share of that of persistence.
+
+        Over all rows, or over the rows where ``rows`` is True. NaN when persistence
+        has no error on those rows.
+        """
+        errors = self.errors if rows is None else self.errors[rows]
+        persistence = self.persistence if rows is None else self.persistence[rows]
+        if not np.any(persistence):
+            return math.nan
+        if self.metric == "MAE":
+            return float(np.mean(np.abs(errors)) / np.mean(np.abs(persistence)))
+        ratio = float(np.mean(errors**2) / np.mean(persistence**2))
+        return math.sqrt(ratio) if self.metric == "RMSE" else ratio
+
+
+def _own_past_reference(
+    actuals: np.ndarray, horizon: int, metric: str, max_lag: int
+) -> _OwnPastReference:
+    """
+    Fit the forecast that uses only a series' own past, and line it up with persistence.
 
     An autoregression is fitted to ``actuals``: ``y[t]`` on a constant and
     ``y[t - horizon], ..., y[t - horizon - p + 1]``, the order ``p`` by AIC from 0 to
-    ``min(10, (n - horizon) // 10)``. Its residuals stand for the errors of the best
-    forecast that uses only the series' own past, and ``y[t] - y[t - horizon]`` are
-    the errors of persistence on the same rows. The expected improvement is
-    ``1 - metric(residuals) / metric(persistence errors)``, and not below 0.
+    ``min(max_lag, (n - horizon) // (10 * horizon))``. It is fitted to the rows it is
+    scored on, the ones that have a persistence forecast and every lag. For MAE the
+    errors are those of the stand-in for the conditional median, the forecast with
+    the smallest absolute error (``_median_forecast_errors``).
 
-    For a stationary AR(1) with coefficient ``phi`` at ``horizon=1`` the value tends
-    to ``1 - sqrt((1 + phi) / 2)`` for MAE and RMSE: 0.293 at ``phi = 0`` and 0.025
-    at ``phi = 0.9``.
+    The series is centred and scaled first, so neither units nor level matter.
 
     Parameters
     ----------
     actuals : np.ndarray
-        One-dimensional, finite, at least ``30 + horizon`` values.
+        One-dimensional, finite, at least ``(_MIN_ORIGINS + 1) * horizon`` values.
     horizon : int
         Forecast horizon of the persistence baseline, at least 1.
     metric : str
         ``"MAE"``, ``"RMSE"`` or ``"MSE"``.
-
-    Returns
-    -------
-    dict
-        ``expected_improvement``, ``ar_order``, ``lag_autocorrelation`` (at lag
-        ``horizon``) and ``n_actuals``.
-
-    Raises
-    ------
-    ValueError
-        If persistence has no error on ``actuals`` (a constant series).
+    max_lag : int
+        Largest autoregressive order tried.
 
     Examples
     --------
     >>> noise = np.random.default_rng(0).standard_normal(2000)
-    >>> estimate = _own_past_improvement(noise, horizon=1, metric="RMSE")
-    >>> round(estimate["expected_improvement"], 3), estimate["ar_order"]
-    (0.296, 0)
+    >>> reference = _own_past_reference(noise, horizon=1, metric="RMSE", max_lag=10)
+    >>> reference.order, round(1 - reference.ratio(), 3)
+    (0, 0.296)
+    >>> skewed = np.random.default_rng(0).binomial(1, 0.1, 5000).astype(float)
+    >>> round(1 - _own_past_reference(skewed, 1, "MAE", 10).ratio(), 2)
+    0.45
     """
     n = len(actuals)
-    order = _ar_order_by_aic(actuals, max_order=min(10, (n - horizon) // 10), horizon=horizon)
-    errors = _autoregression(actuals, order, horizon)[2]
-    # The residuals start at row order + horizon - 1; persistence needs row horizon
-    start = max(order, 1) + horizon - 1
-    errors = errors[len(errors) - (n - start) :]
-    persistence = actuals[start:] - actuals[start - horizon : n - horizon]
-    if not np.any(persistence):
-        raise ValueError(
-            "actuals does not change from row to row, so persistence has no error on it "
-            "and an improvement over persistence is not defined"
-        )
+    z, _ = _standardise(actuals, centre=True)
+    order = _ar_order_by_aic(z, min(max_lag, (n - horizon) // (10 * horizon)), horizon)
+    # Persistence needs row horizon; the autoregression needs every lag as well
+    first_row = max(order, 1) + horizon - 1
+    fit = _fit_autoregression(z, order, horizon, first_row)
+    errors = fit.residuals
     if metric == "MAE":
-        ratio = float(np.mean(np.abs(errors)) / np.mean(np.abs(persistence)))
-    else:
-        ratio = float(np.mean(errors**2) / np.mean(persistence**2))
-        ratio = math.sqrt(ratio) if metric == "RMSE" else ratio
-    acf = _compute_acf(actuals, max_lag=horizon)
+        errors = _median_forecast_errors(errors, z[first_row:])
+    # Whether max_lag lags describe the series is asked of the one-step autoregression
+    one_step_order = order if horizon == 1 else _ar_order_by_aic(z, min(max_lag, n // 10))
+    lags = _diagnostic_lags(max_lag, n - one_step_order)
+    centred = z - np.mean(z)
+    spread = float(centred @ centred)
+    return _OwnPastReference(
+        metric=metric,
+        horizon=horizon,
+        max_lag=max_lag,
+        order=order,
+        first_row=first_row,
+        errors=errors,
+        persistence=z[first_row:] - z[first_row - horizon : n - horizon],
+        adequacy=_adequacy(z, one_step_order, lags),
+        lag_autocorrelation=(
+            float(centred[horizon:] @ centred[:-horizon] / spread) if spread > 0 else 0.0
+        ),
+        n_actuals=n,
+    )
+
+
+def _reference_details(reference: _OwnPastReference, ratio: float) -> dict[str, Any]:
+    """
+    Return what ``gate_suspicious_improvement`` reports about its reference forecast.
+
+    ``ratio`` is the error of the reference as a share of the persistence error;
+    ``expected_improvement`` is ``1 - ratio`` and not below 0.
+
+    Examples
+    --------
+    >>> noise = np.random.default_rng(0).standard_normal(2000)
+    >>> reference = _own_past_reference(noise, 1, "RMSE", 10)
+    >>> report = _reference_details(reference, reference.ratio())
+    >>> round(report["expected_improvement"], 3), report["ar_order"], report["max_lag"]
+    (0.296, 0, 10)
+    """
     return {
-        "expected_improvement": min(1.0, max(0.0, 1.0 - ratio)),
-        "ar_order": order,
-        "lag_autocorrelation": float(acf[horizon - 1]) if len(acf) >= horizon else 0.0,
-        "n_actuals": n,
+        "expected_improvement": 1.0 - min(1.0, ratio),
+        "reference_ratio": ratio,
+        "ar_order": reference.order,
+        "max_lag": reference.max_lag,
+        "lag_autocorrelation": reference.lag_autocorrelation,
+        "n_actuals": reference.n_actuals,
+        "horizon": reference.horizon,
+        "autoregression_adequate": reference.adequacy["adequate"],
+        "adequacy_p_value": reference.adequacy["p_value"],
+        "adequacy_lags": reference.adequacy["lags"],
     }
 
 
@@ -1390,6 +1492,7 @@ def gate_suspicious_improvement(
     *,
     actuals: ArrayLike | None = None,
     horizon: int = 1,
+    max_lag: int = 10,
 ) -> GateResult:
     """
     Check for suspiciously large improvement over baseline.
@@ -1399,16 +1502,17 @@ def gate_suspicious_improvement(
     persistence. On a random walk persistence is the best forecast from the
     series' own past, and a model 20% better is suspicious. On a series with
     little persistence a correct model beats persistence by a wide margin: the
-    conditional mean of an AR(1) with coefficient ``phi`` improves on it by
-    ``1 - sqrt((1 + phi) / 2)``, which is 29% at ``phi = 0``, 19% at 0.3, 13%
-    at 0.5 and 3% at 0.9.
+    conditional mean of a Gaussian AR(1) with coefficient ``phi`` improves on
+    it, one step ahead, by ``1 - sqrt((1 + phi) / 2)`` in MAE and RMSE, which
+    is 29% at ``phi = 0``, 19% at 0.3, 13% at 0.5 and 3% at 0.9.
 
-    **Pass** ``actuals`` **unless the series is close to a random walk.** With
-    it, the gate estimates from the series what a forecast from its own past
-    gains over persistence, and measures the model against that forecast.
-    Without it, the gate compares the improvement with ``threshold`` directly:
-    a rule calibrated on one series with lag-1 autocorrelation above 0.99, which
-    HALTs a correct model whenever the autocorrelation is below about 0.28.
+    **Pass** ``actuals``. With it, the gate estimates from the series what a
+    forecast from its own past gains over persistence, and measures the model
+    against that forecast. Without it, the gate compares the improvement with
+    ``threshold`` directly: a rule calibrated on one series with lag-1
+    autocorrelation above 0.99, which HALTs a correct model of an AR(1)
+    whenever the coefficient is below about 0.28. A call without ``actuals``
+    warns with ``FutureWarning``; ``actuals`` will be required in 3.0.0.
 
     Parameters
     ----------
@@ -1428,8 +1532,8 @@ def gate_suspicious_improvement(
         ``"MSE"`` in any case of letters.
     actuals : ArrayLike, optional
         The observed series, consecutive in time: the test period's outcomes, or
-        a longer stretch that includes them. At least ``30 + horizon`` values.
-        Keyword-only.
+        a longer stretch that includes them. At least ``31 * horizon`` values:
+        30 forecast origins that do not overlap. Keyword-only.
 
         .. versionadded:: 2.6.0
     horizon : int, default=1
@@ -1437,67 +1541,126 @@ def gate_suspicious_improvement(
         only. Keyword-only.
 
         .. versionadded:: 2.6.0
+    max_lag : int, default=10
+        The largest autoregressive order tried, capped at
+        ``(n - horizon) // (10 * horizon)``. Used with ``actuals`` only.
+        Keyword-only. **Set it to the length of the season or more when the
+        series is seasonal** (see Notes).
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
     GateResult
         HALT if the improvement exceeds the HALT level, WARN if it exceeds the
-        WARN level, SKIP if ``baseline_metric`` is not positive.
+        WARN level, SKIP if ``baseline_metric`` is not positive. With
+        ``actuals``, WARN also where it would be HALT but the autoregression
+        does not describe the series (see Notes).
         ``metric_value`` is the improvement over the baseline. With ``actuals``,
-        ``details`` also holds ``expected_improvement``, ``halt_above`` and
-        ``warn_above`` (the two levels, as improvements over the baseline),
-        ``improvement_beyond_expected``, ``ar_order``, ``lag_autocorrelation``,
-        ``horizon`` and ``n_actuals``.
+        ``details`` also holds ``expected_improvement``, ``reference_ratio``
+        (the error of the forecast from the series' own past as a share of the
+        persistence error), ``halt_above`` and ``warn_above`` (the two levels,
+        as improvements over the baseline), ``improvement_beyond_expected``,
+        ``ar_order``, ``max_lag``, ``lag_autocorrelation``, ``horizon``,
+        ``n_actuals``, ``autoregression_adequate``, ``adequacy_p_value`` and
+        ``adequacy_lags``.
 
     Raises
     ------
     ValueError
-        If a metric is not finite or a threshold is NaN. With ``actuals``: if it
-        is not one-dimensional and finite, has fewer than ``30 + horizon``
-        values or does not change, if ``horizon`` is not a positive integer, or
-        if ``metric_name`` is not MAE, RMSE or MSE. If ``horizon`` is given
-        without ``actuals``.
+        If a metric is not finite, a threshold is NaN, or ``metric_name`` is not
+        a string. With ``actuals``: if it holds complex values or a value that
+        is not finite, is not one-dimensional, has fewer than ``31 * horizon``
+        values, or has no persistence error; if ``horizon`` is not a positive
+        integer or ``max_lag`` is not an integer of at least 0; or if
+        ``metric_name`` is not MAE, RMSE or MSE. If ``horizon`` or ``max_lag``
+        is given without ``actuals``.
+
+    Warns
+    -----
+    FutureWarning
+        If ``actuals`` is not given and the fixed thresholds are applied.
 
     Notes
     -----
     With ``actuals`` the gate fits an autoregression to the series (order by
-    AIC, up to 10 lags) and takes ``expected_improvement``, ``E``, as one minus
-    the ratio of the metric of its residuals to the metric of the persistence
-    errors ``y[t] - y[t - horizon]``. The error of the forecast from the
-    series' own past is then estimated as ``baseline_metric * (1 - E)``, and the
-    gate HALTs when the model's error is more than ``threshold`` below it::
+    AIC, up to ``max_lag`` lags) and compares the metric of its residuals with
+    the metric of the persistence errors ``y[t] - y[t - horizon]`` on the same
+    rows: their ratio is ``reference_ratio`` and one minus it, not below 0, is
+    ``expected_improvement``, ``E``. The error of the forecast from the series'
+    own past is then estimated as ``baseline_metric * (1 - E)``, and the gate
+    HALTs when the model's error is more than ``threshold`` below it::
 
         model_metric < baseline_metric * (1 - E) * (1 - threshold)
 
     which is an improvement over the baseline above
     ``halt_above = 1 - (1 - E) * (1 - threshold)``. With ``E = 0``, a random
-    walk, this is the rule without ``actuals``.
+    walk, this is the rule without ``actuals``. A series the autoregression
+    fits exactly leaves no error to be below, and no model HALTs on it.
 
     The improvement is ``1 - model_metric / baseline_metric``, so 0.20 means a
     baseline error more than 1.25 times the model's.
 
-    The autoregression sees 10 lags at most. For a series with a longer season,
-    persistence is the wrong baseline: use the seasonal naive forecast.
+    **MAE.** Least squares estimates the conditional mean, and the forecast
+    with the smallest absolute error is the conditional median. For MAE two
+    forecasts stand in for it, and the one with the smaller error on the
+    series is the reference: the fitted values plus the median of their
+    residuals (the conditional median when the innovations are identically
+    distributed), and the median of the series (the conditional median when
+    the series does not depend on its past). Measured: the forecast 0 of
+    independent zeros and ones (ones with probability 0.1, 500 rows) is the
+    best there is, and was HALTed in 0.0% of 4,000 series (without
+    ``actuals``: 100.0%); so was the conditional median of an AR(1) with
+    exponential innovations.
 
-    How often the gate HALTs the conditional mean of an AR(1), the best
-    forecast there is, in 4,000 series of 500 rows per coefficient
+    **A season longer than** ``max_lag``. The autoregression then misses the
+    dependence and ``E`` is too low. The one-step autoregression is therefore
+    tested for the lags it leaves out: an F test that lags ``p + 1`` to
+    ``min(max_lag + 10, m // 4)`` add nothing to an autoregression of order
+    ``p`` with ``m`` residuals, at the 1% level (``adequacy_p_value``,
+    ``adequacy_lags``). When it rejects, or cannot be run, the gate gives WARN
+    where it would give HALT and names the remedy. Measured on
+    ``y[t] = 0.8 * y[t - 12] + e[t]`` with 400 rows, 4,000 series: with the
+    default ``max_lag=10`` the best forecast was WARN in 100.0% and HALT in
+    0.0% (release 2.5.0: HALT in 100.0%), and so was a forecast with half its
+    weight on the outcome, which the gate cannot tell from it; with
+    ``max_lag=12`` the best forecast was PASS in 100.0% and that leak HALT in
+    99.3%. A series too short for its season is not always seen: of weekly
+    series of 62 rows, which leave 6 lags, the best forecast was HALT in 4.8%
+    and WARN in 78.8%. For a seasonal series persistence is a weak baseline in
+    any case: consider the seasonal naive forecast, ``horizon`` equal to the
+    season.
+
+    **Long horizons.** Errors of forecasts made ``horizon`` steps ahead overlap,
+    so ``n`` rows hold about ``n / horizon`` separate forecast origins, and a
+    regression fitted to few of them describes the sample: it overstates what
+    can be gained, and a leak passes. The gate therefore refuses a series
+    shorter than ``31 * horizon``. Measured on random walks with exactly that
+    many rows, at horizons 5 and 12: persistence itself, which is the best
+    forecast and improves on the baseline by nothing, was HALTed in 0.0% of
+    4,000 series, and a forecast with half its weight on the outcome in 99.8%
+    to 99.9%.
+
+    **How often a correct forecast is HALTed.** The conditional mean of a
+    Gaussian AR(1), 4,000 series of 500 rows per coefficient
     (``docs/audits/evidence_2.6.0/gates/suspicious_improvement_oracle.py``):
 
-    ===========  ===============  ============
-    Coefficient  without actuals  with actuals
-    ===========  ===============  ============
-    0.0          100.0%           0.0%
-    0.3          37.4%            0.0%
-    0.5          0.0% (WARN 99%)  0.0%
-    0.9          0.0%             0.0%
-    ===========  ===============  ============
+    ============  ===============  =================
+    Coefficient   With ``actuals``  Without (2.5.0)
+    ============  ===============  =================
+    0.0           0.0%             100.0%
+    0.3           0.0%             37.4%
+    0.5           0.0%             0.0% (WARN 98.6%)
+    0.9           0.0%             0.0%
+    ============  ===============  =================
 
-    With ``actuals`` it was not WARN in any of them either. A forecast with half
-    its weight on the outcome was HALTed in every series, with and without.
+    A forecast with half its weight on the outcome was HALTed in 99.7% to
+    99.9% of the same series with ``actuals``, and WARN in the rest: the F
+    test above rejects in about 1% of series that are described correctly.
 
     .. versionchanged:: 2.6.0
-       ``actuals`` and ``horizon`` are new. A call without ``actuals`` gives the
-       results of 2.5.0.
+       ``actuals``, ``horizon`` and ``max_lag`` are new. A call without
+       ``actuals`` gives the results of 2.5.0, and a ``FutureWarning``.
 
     Examples
     --------
@@ -1507,13 +1670,19 @@ def gate_suspicious_improvement(
     >>> y = np.random.default_rng(0).standard_normal(500)
     >>> model_mae = float(np.mean(np.abs(y[1:] - 0.0)))
     >>> persistence_mae = float(np.mean(np.abs(y[1:] - y[:-1])))
-    >>> gate_suspicious_improvement(model_mae, persistence_mae).status.name
-    'HALT'
     >>> informed = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)
     >>> informed.status.name
     'PASS'
     >>> round(informed.details["expected_improvement"], 2), round(informed.threshold, 2)
     (0.3, 0.44)
+
+    The same numbers without the series are judged as if it were a random walk:
+
+    >>> import warnings
+    >>> with warnings.catch_warnings():
+    ...     warnings.simplefilter("ignore", FutureWarning)
+    ...     gate_suspicious_improvement(model_mae, persistence_mae).status.name
+    'HALT'
 
     See Also
     --------
@@ -1522,7 +1691,11 @@ def gate_suspicious_improvement(
     """
     require_finite(model_metric=model_metric, baseline_metric=baseline_metric)
     require_not_nan(threshold=threshold, warn_threshold=warn_threshold)
-    series = _validated_actuals(actuals, horizon, metric_name)
+    if not isinstance(metric_name, str):
+        raise ValueError(f"metric_name must be a string, got {metric_name!r}")
+    horizon = _require_integer("horizon", horizon)
+    max_lag = _require_integer("max_lag", max_lag)
+    series = _validated_actuals(actuals, horizon, metric_name, max_lag)
 
     if baseline_metric <= 0:
         return GateResult(
@@ -1532,19 +1705,112 @@ def gate_suspicious_improvement(
             details={"model_metric": model_metric, "baseline_metric": baseline_metric},
         )
 
-    # Improvement ratio: higher = model is better
-    improvement = 1 - (model_metric / baseline_metric)
-
     details: dict[str, Any] = {
         f"model_{metric_name.lower()}": model_metric,
         f"baseline_{metric_name.lower()}": baseline_metric,
-        "improvement_ratio": improvement,
+        "improvement_ratio": 1 - (model_metric / baseline_metric),
     }
-    if series is not None:
-        return _improvement_against_own_past(
-            improvement, threshold, warn_threshold, details, series, horizon, metric_name
+    if series is None:
+        warnings.warn(
+            "gate_suspicious_improvement was called without actuals. The fixed thresholds "
+            "then assume a series close to a random walk, where persistence is nearly the "
+            "best forecast from the series' own past; on a series with less persistence "
+            "they HALT a correct model. Pass actuals=...; it will be required in 3.0.0.",
+            FutureWarning,
+            stacklevel=2,
         )
+        return _improvement_against_thresholds(
+            model_metric, baseline_metric, threshold, warn_threshold, details
+        )
+    reference = _own_past_reference(series, horizon, metric_name.upper(), max_lag)
+    ratio = reference.ratio()
+    if math.isnan(ratio):
+        raise ValueError(
+            f"actuals does not change over {horizon} row(s) on the rows compared, so "
+            "persistence has no error on it and an improvement over persistence is not defined"
+        )
+    return _improvement_against_own_past(
+        model_metric, baseline_metric, threshold, warn_threshold, details, reference, ratio
+    )
 
+
+def _validated_actuals(
+    actuals: ArrayLike | None, horizon: int, metric_name: str, max_lag: int = 10
+) -> np.ndarray | None:
+    """
+    Check the series arguments of ``gate_suspicious_improvement``; return the series.
+
+    Returns ``None`` when ``actuals`` is ``None``. Raises ``ValueError`` for a
+    ``horizon`` below 1 or a ``max_lag`` below 0, for either given without
+    ``actuals``, for a series that is complex, not one-dimensional, not finite or
+    shorter than ``31 * horizon``, and for a ``metric_name`` other than MAE, RMSE or
+    MSE when a series is given.
+
+    Examples
+    --------
+    >>> _validated_actuals(None, 1, "MAPE") is None
+    True
+    >>> _validated_actuals(np.arange(40.0), 1, "mae").shape
+    (40,)
+    >>> _validated_actuals(np.arange(200.0), 100, "MAE")  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+        ...
+    ValueError: actuals needs at least 31 * horizon = 3100 values, got 200: ...
+    """
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    if max_lag < 0:
+        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
+    if actuals is None:
+        for name, value, default in (("horizon", horizon, 1), ("max_lag", max_lag, 10)):
+            if value != default:
+                raise ValueError(
+                    f"{name}={value} has an effect only together with actuals; pass the series"
+                )
+        return None
+    series = _real_series("actuals", actuals)
+    needed = (_MIN_ORIGINS + 1) * horizon
+    if len(series) < needed:
+        reason = (
+            f"forecasts made {horizon} steps ahead overlap, and fewer than {_MIN_ORIGINS} "
+            "separate forecast origins do not show what the series' own past predicts"
+            if horizon > 1
+            else "fewer do not show what the series' own past predicts"
+        )
+        raise ValueError(
+            f"actuals needs at least {_MIN_ORIGINS + 1} * horizon = {needed} values, got "
+            f"{len(series)}: {reason}"
+        )
+    if metric_name.upper() not in _IMPROVEMENT_METRICS:
+        raise ValueError(
+            f"with actuals, metric_name must be one of {_IMPROVEMENT_METRICS} (the expected "
+            f"improvement depends on the metric), got {metric_name!r}"
+        )
+    return series
+
+
+def _improvement_against_thresholds(
+    model_metric: float,
+    baseline_metric: float,
+    threshold: float,
+    warn_threshold: float,
+    details: dict[str, Any],
+) -> GateResult:
+    """
+    Judge an improvement over persistence against the two thresholds directly.
+
+    The rule of ``gate_suspicious_improvement`` without ``actuals``: it assumes a
+    series close to a random walk. ``run_gates_stratified`` uses it for a series too
+    short to estimate anything from.
+
+    Examples
+    --------
+    >>> _improvement_against_thresholds(0.7, 1.0, 0.20, 0.10, {}).status.name
+    'HALT'
+    >>> _improvement_against_thresholds(0.95, 1.0, 0.20, 0.10, {}).status.name
+    'PASS'
+    """
+    improvement = 1 - (model_metric / baseline_metric)
     random_walk_note = (
         " The threshold assumes a series close to a random walk, where persistence is "
         "nearly the best forecast from the series' own past. On a series with less "
@@ -1586,97 +1852,87 @@ def gate_suspicious_improvement(
     )
 
 
-def _validated_actuals(
-    actuals: ArrayLike | None, horizon: int, metric_name: str
-) -> np.ndarray | None:
-    """
-    Check the series arguments of ``gate_suspicious_improvement``; return the series.
-
-    Returns ``None`` when ``actuals`` is ``None``. Raises ``ValueError`` for a
-    ``horizon`` that is not a positive integer or is given without ``actuals``, for
-    a series that is not one-dimensional, finite and at least ``30 + horizon`` long,
-    and for a ``metric_name`` other than MAE, RMSE or MSE when a series is given.
-
-    Examples
-    --------
-    >>> _validated_actuals(None, 1, "MAPE") is None
-    True
-    >>> _validated_actuals(np.arange(40.0), 1, "mae").shape
-    (40,)
-    """
-    horizon = _require_integer("horizon", horizon)
-    if horizon < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
-    if actuals is None:
-        if horizon != 1:
-            raise ValueError(
-                f"horizon={horizon} has an effect only together with actuals; pass the series"
-            )
-        return None
-    series = np.asarray(actuals, dtype=np.float64)
-    require_finite(actuals=series)
-    if series.ndim != 1:
-        raise ValueError(f"actuals must be one-dimensional, got shape {series.shape}")
-    if len(series) < 30 + horizon:
-        raise ValueError(
-            f"actuals needs at least 30 + horizon = {30 + horizon} values to estimate the "
-            f"persistence of the series, got {len(series)}"
-        )
-    if metric_name.upper() not in _IMPROVEMENT_METRICS:
-        raise ValueError(
-            f"with actuals, metric_name must be one of {_IMPROVEMENT_METRICS} (the expected "
-            f"improvement depends on the metric), got {metric_name!r}"
-        )
-    return series
-
-
 def _improvement_against_own_past(
-    improvement: float,
+    model_metric: float,
+    baseline_metric: float,
     threshold: float,
     warn_threshold: float,
     details: dict[str, Any],
-    actuals: np.ndarray,
-    horizon: int,
-    metric_name: str,
+    reference: _OwnPastReference,
+    ratio: float,
 ) -> GateResult:
     """
-    Judge an improvement over persistence against the forecast from the series' own past.
+    Judge a model's error against the forecast from the series' own past.
 
-    ``expected`` is the improvement of that forecast (``_own_past_improvement``). The
-    model HALTs when its error is more than ``threshold`` below that forecast's error,
-    which is an improvement over the baseline above ``1 - (1 - expected) * (1 - threshold)``.
+    ``ratio`` is the error of that forecast as a share of the persistence error
+    (``_OwnPastReference.ratio``), over the whole series or over the rows of one
+    regime. The model HALTs when its error is more than ``threshold`` below that
+    forecast's, ``baseline_metric * ratio``, and the ratio counts as 1 at most. The
+    comparison is made on the errors themselves: an improvement is a difference from
+    1 and loses a ratio as small as 1e-17. When the autoregression does not describe
+    the series (``reference.adequacy``), a HALT becomes a WARN.
 
     Examples
     --------
     >>> noise = np.random.default_rng(0).standard_normal(500)
-    >>> result = _improvement_against_own_past(0.30, 0.20, 0.10, {}, noise, 1, "MAE")
+    >>> reference = _own_past_reference(noise, 1, "MAE", 10)
+    >>> result = _improvement_against_own_past(
+    ...     0.70, 1.0, 0.20, 0.10, {}, reference, reference.ratio()
+    ... )
     >>> result.status.name, round(result.details["halt_above"], 2)
     ('PASS', 0.44)
     """
-    estimate = _own_past_improvement(actuals, horizon, metric_name.upper())
+    improvement = 1 - (model_metric / baseline_metric)
+    remaining = min(1.0, ratio)
+    reference_metric = baseline_metric * remaining
+    halt_above = 1.0 - remaining * (1.0 - threshold)
+    warn_above = 1.0 - remaining * (1.0 - warn_threshold)
+    estimate = _reference_details(reference, ratio)
     expected = estimate["expected_improvement"]
-    remaining = 1.0 - expected
-    if remaining > 0:
-        halt_above = 1.0 - remaining * (1.0 - threshold)
-        warn_above = 1.0 - remaining * (1.0 - warn_threshold)
-        beyond = 1.0 - (1.0 - improvement) / remaining
-    else:
-        # The autoregression fits the series exactly: no error is left to improve on
-        halt_above = warn_above = 1.0
-        beyond = 0.0
     details = {
         **details,
         **estimate,
-        "horizon": horizon,
         "halt_above": halt_above,
         "warn_above": warn_above,
-        "improvement_beyond_expected": beyond,
+        # With no error left to improve on, nothing is beyond what is expected
+        "improvement_beyond_expected": (
+            1.0 - model_metric / reference_metric if reference_metric > 0 else 0.0
+        ),
     }
     expectation = (
         f"a forecast from the series' own past is expected to be {expected:.1%} better "
         f"than persistence"
     )
-    if improvement > halt_above:
+    halts = model_metric < reference_metric * (1.0 - threshold)
+    warns = model_metric < reference_metric * (1.0 - warn_threshold)
+    check = reference.adequacy
+    if halts and not check["adequate"]:
+        lags_tried = f"max_lag={reference.max_lag}"
+        doubt = (
+            f"lags up to {check['lags']} add to the autoregression ({lags_tried}; F test "
+            f"p={check['p_value']:.4f}), so the series depends on values further back than "
+            "the lags tried and a correct model can gain more than estimated"
+            if check["checked"]
+            else f"the autoregression ({lags_tried}) could not be tested for the lags it leaves out"
+        )
+        return GateResult(
+            name="suspicious_improvement",
+            status=GateStatus.WARN,
+            message=(
+                f"Model {improvement:.1%} better than baseline (above {halt_above:.1%}; "
+                f"{expectation}). But {doubt}"
+            ),
+            metric_value=improvement,
+            threshold=halt_above,
+            details=details,
+            recommendation=(
+                "Set max_lag to the length of the season or more, so that the "
+                "autoregression can use it; or compare the model with the seasonal naive "
+                "forecast (horizon equal to the season). Check the features for leakage "
+                "as well."
+            ),
+        )
+    if halts:
         return GateResult(
             name="suspicious_improvement",
             status=GateStatus.HALT,
@@ -1692,7 +1948,7 @@ def _improvement_against_own_past(
                 "one at a time to find one that could not be known when the forecast was made."
             ),
         )
-    if improvement > warn_above:
+    if warns:
         return GateResult(
             name="suspicious_improvement",
             status=GateStatus.WARN,
@@ -1876,14 +2132,14 @@ def _compute_acf(x: np.ndarray, max_lag: int) -> np.ndarray:
     return cast(np.ndarray, acf_values)
 
 
-def _ljung_box_test(residuals: np.ndarray, max_lag: int) -> tuple[float, float]:
+def _ljung_box_test(residuals: np.ndarray, max_lag: int, model_df: int = 0) -> tuple[float, float]:
     """
     Ljung-Box test for autocorrelation in residuals.
 
     Implements the Ljung-Box Q statistic [T1]:
         Q = n(n+2) Σ_{k=1}^{m} ρ_k² / (n-k)
 
-    Under H₀ (no autocorrelation), Q ~ χ²(m).
+    Under H₀ (no autocorrelation), Q ~ χ²(m - model_df).
 
     Parameters
     ----------
@@ -1891,16 +2147,37 @@ def _ljung_box_test(residuals: np.ndarray, max_lag: int) -> tuple[float, float]:
         Model residuals
     max_lag : int
         Number of lags to test
+    model_df : int, default=0
+        The number of autoregressive coefficients that were fitted to obtain
+        ``residuals``. Each takes one degree of freedom from the statistic, as
+        ``model_df`` does in ``statsmodels.stats.diagnostic.acorr_ljungbox``.
 
     Returns
     -------
     tuple[float, float]
         (Q statistic, p-value)
 
+    Raises
+    ------
+    ValueError
+        If ``max_lag`` is not larger than ``model_df``.
+
     Knowledge Tier: [T1] Ljung & Box (1978). Biometrika 65(2), 297-303.
+
+    Examples
+    --------
+    >>> noise = np.random.default_rng(0).standard_normal(200)
+    >>> statistic, p_value = _ljung_box_test(noise, max_lag=10)
+    >>> bool(p_value > 0.05)
+    True
     """
     from scipy import stats
 
+    if max_lag <= model_df:
+        raise ValueError(
+            f"max_lag ({max_lag}) must be larger than model_df ({model_df}): the test has "
+            f"max_lag - model_df degrees of freedom"
+        )
     n = len(residuals)
     if n <= max_lag:
         # Not enough data for test
@@ -1915,40 +2192,170 @@ def _ljung_box_test(residuals: np.ndarray, max_lag: int) -> tuple[float, float]:
         Q += (acf[k - 1] ** 2) / (n - k)
     Q *= n * (n + 2)
 
-    # P-value from chi-squared distribution with max_lag degrees of freedom
-    p_value = 1.0 - stats.chi2.cdf(Q, df=max_lag)
+    p_value = stats.chi2.sf(Q, df=max_lag - model_df)
 
     return float(Q), float(p_value)
 
 
-def _autoregression(
-    x: np.ndarray, order: int, horizon: int = 1
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+# -----------------------------------------------------------------------------
+# The autoregression that three gates fit to a series
+# -----------------------------------------------------------------------------
+
+# A fit is exact when the root mean square of its residuals is below this share of
+# the largest absolute value of the standardised series: what is left is rounding.
+_EXACT_FIT = 1e-12
+# An intercept below this share of the largest absolute residual counts as zero when
+# the autoregression fits exactly and leaves no error to measure the intercept against.
+_ZERO_INTERCEPT = 1e-9
+# The sum of the coefficients of an exact fit at or above which it has a unit root.
+_UNIT_SUM = 1.0 - 1e-8
+# Level of the tests that ask whether a fitted autoregression describes the series.
+# They are there for dependence strong enough to mislead a gate, and each false alarm
+# turns a HALT into a WARN, so the level is low.
+_ADEQUACY_LEVEL = 0.01
+# 5% critical value of the Dickey-Fuller t statistic of a regression with a constant:
+# b0 + b1 / T + b2 / T^2 + b3 / T^3 for T rows. The response surface of MacKinnon
+# (2010), with the coefficients statsmodels holds in ``adfvalues.tau_c_2010``.
+_UNIT_ROOT_5PCT = (-2.86154, -2.8903, -4.234, -40.040)
+
+
+def _real_series(name: str, values: ArrayLike) -> np.ndarray:
     """
-    Regress ``x[t]`` on a constant and ``order`` earlier values by least squares.
+    Return ``values`` as a one-dimensional array of finite ``float64`` numbers.
 
-    The earlier values are ``x[t - horizon], ..., x[t - horizon - order + 1]``: with
-    ``horizon=1`` the ``order`` previous values, and with a longer horizon the values a
-    forecast made ``horizon`` steps ahead can use.
-
-    Returns the design matrix, the coefficients (the intercept first) and the
-    residuals of the regression. The first ``order + horizon - 1`` values of ``x``
-    serve as lags only.
+    Raises ``ValueError`` naming ``name`` for complex values (a cast to ``float64``
+    would drop the imaginary parts), for NaN or infinity, and for an array that is
+    not one-dimensional.
 
     Examples
     --------
-    >>> design, coefficients, errors = _autoregression(np.array([1.0, 3.0, 7.0, 15.0]), 1)
-    >>> design.shape, [round(float(c), 6) for c in coefficients]
-    ((3, 2), [1.0, 2.0])
-    >>> _autoregression(np.arange(8.0), order=1, horizon=3)[0].shape
-    (5, 2)
+    >>> _real_series("residuals", [1, 2, 3]).dtype
+    dtype('float64')
+    >>> _real_series("residuals", [1j, 2j])
+    Traceback (most recent call last):
+        ...
+    ValueError: residuals must hold real numbers, got complex values (dtype complex128)
     """
-    n = len(x)
-    start = order + horizon - 1
-    lags = [x[order - lag : n - lag - horizon + 1] for lag in range(1, order + 1)]
-    design = np.column_stack([np.ones(n - start), *lags])
-    coefficients = np.linalg.lstsq(design, x[start:], rcond=None)[0]
-    return design, coefficients, x[start:] - design @ coefficients
+    array = np.asarray(values)
+    if np.iscomplexobj(array):
+        raise ValueError(f"{name} must hold real numbers, got complex values (dtype {array.dtype})")
+    series = np.asarray(array, dtype=np.float64)
+    require_finite(**{name: series})
+    if series.ndim != 1:
+        raise ValueError(f"{name} must be one-dimensional, got shape {series.shape}")
+    return series
+
+
+def _standardise(x: np.ndarray, centre: bool) -> tuple[np.ndarray, float]:
+    """
+    Return ``x`` in units of its largest absolute value, and that value.
+
+    With ``centre`` the median is subtracted first, so the result does not depend on
+    the level of the series. A regression fitted to the result gives the same
+    decision whatever the units of ``x``: the gates fit nothing to raw values. A
+    series without spread gives zeros and a scale of 0.
+
+    Raises ``ValueError`` when the spread of the series is too large for ``float64``.
+
+    Examples
+    --------
+    >>> values, scale = _standardise(np.array([1e9, 3e9, 2e9]), centre=True)
+    >>> values.tolist(), scale
+    ([-1.0, 1.0, 0.0], 1000000000.0)
+    >>> _standardise(np.array([2.0, 4.0]), centre=False)[0].tolist()
+    [0.5, 1.0]
+    """
+    with np.errstate(over="ignore"):
+        shifted = x - np.median(x) if centre else x
+        scale = float(np.max(np.abs(shifted))) if len(x) else 0.0
+    if not math.isfinite(scale):
+        raise ValueError(
+            "the series spans a range too large for float64 arithmetic; rescale it first"
+        )
+    if scale == 0.0:
+        return np.zeros(len(x)), 0.0
+    return shifted / scale, scale
+
+
+def _lag_columns(z: np.ndarray, order: int, horizon: int, first_row: int) -> np.ndarray:
+    """
+    Return the lagged values an autoregression of ``z`` uses, one row per target row.
+
+    Row ``i`` belongs to ``z[first_row + i]`` and column ``j`` holds
+    ``z[first_row + i - horizon - j]``: with ``horizon=1`` the ``order`` previous
+    values, and with a longer horizon the values a forecast made ``horizon`` steps
+    ahead can use. ``first_row`` must be at least ``horizon + order - 1``.
+
+    Examples
+    --------
+    >>> _lag_columns(np.arange(6.0), order=2, horizon=1, first_row=2).tolist()
+    [[1.0, 0.0], [2.0, 1.0], [3.0, 2.0], [4.0, 3.0]]
+    >>> _lag_columns(np.arange(6.0), order=1, horizon=3, first_row=3).ravel().tolist()
+    [0.0, 1.0, 2.0]
+    """
+    n = len(z)
+    if order == 0:
+        return np.empty((n - first_row, 0))
+    columns = [z[first_row - horizon - j : n - horizon - j] for j in range(order)]
+    return np.column_stack(columns)
+
+
+@dataclass(frozen=True)
+class _Autoregression:
+    """
+    A least-squares autoregression of a standardised series (``_fit_autoregression``).
+
+    ``coefficients`` holds the intercept, then the coefficient of each lag, nearest
+    first. ``residuals`` are in the units of the standardised series, one per row
+    from ``first_row``, and are zero when the fit is ``exact``. ``rank`` is the rank
+    of ``design`` that least squares found.
+    """
+
+    order: int
+    first_row: int
+    coefficients: np.ndarray
+    residuals: np.ndarray
+    design: np.ndarray
+    rank: int
+    exact: bool
+
+
+def _fit_autoregression(
+    z: np.ndarray,
+    order: int,
+    horizon: int = 1,
+    first_row: int | None = None,
+    shift: float = 0.0,
+) -> _Autoregression:
+    """
+    Regress ``z[t]`` on a constant and ``order`` earlier values by least squares.
+
+    ``z`` is a standardised series (``_standardise``), so its largest absolute value
+    is 1 and the tolerance for an exact fit, ``_EXACT_FIT``, is a share of the data.
+    The rows are ``first_row`` to the end; by default the first row that has all its
+    lags. ``shift`` is subtracted from the lag columns: a regression on centred lags
+    has the same residuals and lag coefficients and a better conditioned design.
+
+    Examples
+    --------
+    >>> doubling = np.array([1.0, 3.0, 7.0, 15.0]) / 15.0
+    >>> fit = _fit_autoregression(doubling, order=1)
+    >>> [round(float(c), 6) for c in fit.coefficients], fit.exact, fit.rank
+    ([0.066667, 2.0], True, 2)
+    >>> _fit_autoregression(np.linspace(0.0, 1.0, 8), order=1, horizon=3).first_row
+    3
+    """
+    if first_row is None:
+        first_row = order + horizon - 1
+    target = z[first_row:]
+    lags = _lag_columns(z, order, horizon, first_row) - shift
+    design = np.column_stack([np.ones(len(target)), lags])
+    coefficients, _, rank, _ = np.linalg.lstsq(design, target, rcond=None)
+    residuals = target - design @ coefficients
+    exact = bool(math.sqrt(float(residuals @ residuals) / len(target)) <= _EXACT_FIT)
+    if exact:
+        residuals = np.zeros(len(target))
+    return _Autoregression(order, first_row, coefficients, residuals, design, int(rank), exact)
 
 
 def _ar_order_by_aic(x: np.ndarray, max_order: int, horizon: int = 1) -> int:
@@ -1958,8 +2365,13 @@ def _ar_order_by_aic(x: np.ndarray, max_order: int, horizon: int = 1) -> int:
     Every order is fitted to the same rows, ``x[max_order + horizon - 1:]``, so the
     values are comparable; with ``horizon=1`` that is the rule of ``select_lag_aic``,
     which gives the same order. AIC is ``m * log(SSR / m) + 2 * (order + 1)`` for
-    ``m`` rows. The lowest order wins a tie, and an order that fits the rows exactly
-    is returned at once. ``horizon`` has the meaning it has in ``_autoregression``.
+    ``m`` rows. The lowest order wins a tie, and the lowest order that fits the rows
+    exactly (``_EXACT_FIT``) is returned at once. ``horizon`` has the meaning it has
+    in ``_lag_columns``.
+
+    The series is centred and scaled first, so the order does not depend on its
+    units or its level. One QR decomposition of the design of the largest order
+    gives the residual sum of squares of every order.
 
     Examples
     --------
@@ -1970,19 +2382,33 @@ def _ar_order_by_aic(x: np.ndarray, max_order: int, horizon: int = 1) -> int:
     ...     x[t] = 0.5 * x[t - 1] + 0.3 * x[t - 2] + shocks[t]
     >>> _ar_order_by_aic(x, max_order=6)
     2
+    >>> _ar_order_by_aic(1e9 + 1e-6 * x, max_order=6)
+    2
     """
+    z, scale = _standardise(x, centre=True)
+    if max_order <= 0 or scale == 0.0:
+        return 0
     start = max_order + horizon - 1
-    rows = len(x) - start
+    target = z[start:]
+    rows = len(target)
+    design = np.column_stack([np.ones(rows), _lag_columns(z, max_order, horizon, start)])
+    q, r = np.linalg.qr(design)
+    weights = q.T @ target
+    pivots = np.abs(np.diag(r))
+    dependent = np.flatnonzero(pivots <= pivots.max() * rows * np.finfo(float).eps)
+    # A column that depends on the ones before it: from there on, fit directly
+    first_dependent = int(dependent[0]) if dependent.size else max_order + 1
+    sums = float(target @ target) - np.cumsum(weights**2)
+
     best_order, best_aic = 0, math.inf
     for order in range(max_order + 1):
-        columns = [np.ones(rows)] + [
-            x[max_order - lag : len(x) - lag - horizon + 1] for lag in range(1, order + 1)
-        ]
-        design = np.column_stack(columns)
-        target = x[start:]
-        errors = target - design @ np.linalg.lstsq(design, target, rcond=None)[0]
-        sum_of_squares = float(errors @ errors)
-        if sum_of_squares <= 0:
+        sum_of_squares = float(sums[order])
+        if sum_of_squares <= 1e-8 * rows or order >= first_dependent:
+            # The subtraction above cancels when a fit is nearly exact
+            columns = design[:, : order + 1]
+            errors = target - columns @ np.linalg.lstsq(columns, target, rcond=None)[0]
+            sum_of_squares = float(errors @ errors)
+        if sum_of_squares <= _EXACT_FIT**2 * rows:
             return order
         aic = rows * math.log(sum_of_squares / rows) + 2 * (order + 1)
         if aic < best_aic:
@@ -1990,7 +2416,142 @@ def _ar_order_by_aic(x: np.ndarray, max_order: int, horizon: int = 1) -> int:
     return best_order
 
 
-def _mean_zero_test(residuals: np.ndarray, max_order: int) -> dict[str, Any]:
+def _form_variance(design: np.ndarray, form: np.ndarray) -> tuple[float, bool]:
+    """
+    Return ``form (X'X)^+ form'`` for the design ``X``, and whether ``form`` is estimable.
+
+    The variance of the linear combination ``form @ coefficients`` of a least-squares
+    fit is this value times the error variance. It is computed from the singular
+    value decomposition of the design itself: forming ``X'X`` squares the condition
+    number. A combination is estimable when it does not involve a direction in which
+    the columns of the design are linearly dependent.
+
+    Examples
+    --------
+    >>> design = np.column_stack([np.ones(4), np.array([-1.5, -0.5, 0.5, 1.5])])
+    >>> _form_variance(design, np.array([1.0, 0.0]))
+    (0.25, True)
+    >>> _form_variance(np.ones((4, 2)), np.array([1.0, 0.0]))[1]
+    False
+    """
+    _, singular, directions = np.linalg.svd(design, full_matrices=False)
+    keep = singular > singular[0] * max(design.shape) * np.finfo(float).eps
+    loadings = directions @ form
+    estimable = bool(np.linalg.norm(loadings[~keep]) <= 1e-8 * np.linalg.norm(form))
+    return float(np.sum((loadings[keep] / singular[keep]) ** 2)), estimable
+
+
+def _diagnostic_lags(max_lag: int, n_residuals: int) -> int:
+    """
+    Return the largest lag at which an autoregression is tested for what it left out.
+
+    Ten lags beyond ``max_lag``, so that dependence past the lags that were tried is
+    seen (a season of 12 with the default ``max_lag=10``), and at most a quarter of
+    the residuals.
+
+    Examples
+    --------
+    >>> _diagnostic_lags(10, 200), _diagnostic_lags(24, 400), _diagnostic_lags(10, 45)
+    (20, 34, 11)
+    """
+    return min(max_lag + 10, n_residuals // 4)
+
+
+def _adequacy(
+    z: np.ndarray, order: int, lags: int, level: float = _ADEQUACY_LEVEL
+) -> dict[str, Any]:
+    """
+    Test whether an autoregression of ``order`` leaves out lags the series depends on.
+
+    The F test of the hypothesis that lags ``order + 1`` to ``lags`` add nothing: the
+    autoregressions of order ``order`` and of order ``lags`` are fitted to the same
+    rows of the standardised series ``z``, and their residual sums of squares are
+    compared. The lags reach beyond those that were tried (``_diagnostic_lags``).
+
+    ``adequate`` is False when the test rejects at ``level`` and also when it could
+    not be run, so that a gate does not treat an unchecked fit as a checked one;
+    ``checked`` tells the two apart. A fit that is already exact leaves nothing out.
+
+    This test was chosen over the Ljung-Box test of the residuals with the degrees
+    of freedom reduced by the order: at the 5% level that one rejected 24% of
+    correctly fitted autoregressions of a season of 12 (4,000 series per case), and
+    this one 3% to 4%; at the 1% level the gates use, 7% to 8% against 0.5% to 0.9%
+    (``docs/audits/evidence_2.6.0/gates/adequacy_test_candidates.py``).
+
+    Examples
+    --------
+    >>> noise = np.random.default_rng(0).standard_normal(300)
+    >>> z = _standardise(noise, centre=True)[0]
+    >>> _adequacy(z, order=0, lags=20)["adequate"]
+    True
+    >>> seasonal = _standardise(np.sin(np.arange(300) * 2 * np.pi / 12) + 0.1 * noise, True)[0]
+    >>> _adequacy(seasonal, order=1, lags=20)["adequate"]
+    False
+    >>> _adequacy(z, order=5, lags=5)["checked"]
+    False
+    """
+    from scipy import stats
+
+    check: dict[str, Any] = {
+        "adequate": True,
+        "checked": True,
+        "lags": lags,
+        "statistic": None,
+        "p_value": None,
+    }
+    rows = len(z) - lags
+    if lags <= order or rows - lags - 1 < 1:
+        return {**check, "adequate": False, "checked": False}
+    target = z[lags:]
+    design = np.column_stack([np.ones(rows), _lag_columns(z, lags, 1, lags)])
+    fitted = design[:, : order + 1]
+    left = target - fitted @ np.linalg.lstsq(fitted, target, rcond=None)[0]
+    exact = _EXACT_FIT**2 * rows
+    sum_fitted = float(left @ left)
+    if sum_fitted <= exact:
+        return check
+    coefficients, _, rank, _ = np.linalg.lstsq(design, target, rcond=None)
+    errors = target - design @ coefficients
+    sum_all = float(errors @ errors)
+    extra, dof = int(rank) - (order + 1), rows - int(rank)
+    if extra < 1 or dof < 1:
+        return {**check, "adequate": False, "checked": False}
+    if sum_all <= exact:
+        # The further lags fit exactly what the order left over
+        return {**check, "adequate": False, "statistic": math.inf, "p_value": 0.0}
+    statistic = ((sum_fitted - sum_all) / extra) / (sum_all / dof)
+    p_value = float(stats.f.sf(statistic, extra, dof))
+    return {
+        **check,
+        "adequate": bool(p_value >= level),
+        "statistic": float(statistic),
+        "p_value": p_value,
+    }
+
+
+def _unit_root_critical_value(rows: int) -> float:
+    """
+    Return the 5% critical value of the Dickey-Fuller t statistic for ``rows`` rows.
+
+    For a regression with a constant and no trend, from the response surface of
+    MacKinnon (2010); equal to ``statsmodels.tsa.adfvalues.mackinnoncrit(N=1,
+    regression="c", nobs=rows)[1]``.
+
+    Examples
+    --------
+    >>> round(_unit_root_critical_value(100), 4), round(_unit_root_critical_value(50), 4)
+    (-2.8909, -2.9214)
+    """
+    b0, b1, b2, b3 = _UNIT_ROOT_5PCT
+    return b0 + b1 / rows + b2 / rows**2 + b3 / rows**3
+
+
+def _mean_zero_test(
+    residuals: np.ndarray,
+    max_order: int,
+    diagnostic_lags: int | None = None,
+    level: float = _ADEQUACY_LEVEL,
+) -> dict[str, Any]:
     """
     Test that the mean of ``residuals`` is zero, allowing for autocorrelation.
 
@@ -1998,9 +2559,26 @@ def _mean_zero_test(residuals: np.ndarray, max_order: int) -> dict[str, Any]:
     ``e[t] = c + a_1 e[t-1] + ... + a_p e[t-p] + u[t]``, with ``p`` chosen by AIC
     from 0 to ``max_order`` (``_ar_order_by_aic``). The mean of a stationary
     autoregression is ``c / (1 - a_1 - ... - a_p)``, so the mean is zero exactly
-    when ``c`` is zero, and the test is the t test of the intercept. The errors
-    ``u`` of that regression are not autocorrelated when the order is adequate,
-    which is what the t test needs. With ``p = 0`` it is the one-sample t test.
+    when ``c`` is zero, and the test is the t test of the intercept. With ``p = 0``
+    it is the one-sample t test.
+
+    The test concludes only when what it assumes can be checked:
+
+    1. **A fixed mean.** With a unit root, ``a_1 + ... + a_p = 1``, the intercept is
+       a drift and the residuals have no mean. The Dickey-Fuller t statistic of the
+       same regression, ``(sum(a) - 1) / se``, must be below its 5% critical value;
+       otherwise a unit root is not rejected.
+    2. **Enough lags.** The errors ``u`` must not depend on earlier residuals: the F
+       test that lags ``p + 1`` to ``diagnostic_lags`` add nothing (``_adequacy``)
+       must not reject at ``level``.
+
+    When a check fails, ``conclusive`` is False and ``reason`` says why; the
+    statistic and the p-value are still returned, for the record.
+
+    The regression is fitted to the residuals less their median, in units of their
+    largest absolute deviation, so the result does not depend on the units, and the
+    intercept and its variance are carried back from that fit (the variance from
+    the singular values of the design, ``_form_variance``).
 
     Parameters
     ----------
@@ -2008,14 +2586,23 @@ def _mean_zero_test(residuals: np.ndarray, max_order: int) -> dict[str, Any]:
         One-dimensional, finite.
     max_order : int
         Largest autoregressive order tried.
+    diagnostic_lags : int, optional
+        Largest lag of the F test. By default ``_diagnostic_lags(max_order, m)``
+        for ``m`` errors.
+    level : float, default=0.01
+        Level of that F test.
 
     Returns
     -------
     dict
         ``statistic`` (the t statistic of the intercept), ``p_value`` (two-sided,
-        Student's t), ``ar_order`` (the order chosen), ``degrees_of_freedom``, and
-        ``method``. Constant residuals have no spread to test against: the p-value
-        is 1 when they are all zero and 0 otherwise, and ``ar_order`` is 0.
+        Student's t), ``ar_order`` (the order chosen), ``degrees_of_freedom`` (rows
+        less the rank of the design), ``method``, ``conclusive``, ``reason``,
+        ``unit_root_statistic``, ``unit_root_critical_value``,
+        ``adequacy_p_value`` and ``adequacy_lags``. Constant residuals have no
+        spread to test against: the p-value is 1 when they are all zero and 0
+        otherwise. So it is for residuals that the autoregression fits exactly,
+        where the intercept is compared with ``_ZERO_INTERCEPT``.
 
     Examples
     --------
@@ -2025,44 +2612,112 @@ def _mean_zero_test(residuals: np.ndarray, max_order: int) -> dict[str, Any]:
     >>> for t in range(1, 400):
     ...     persistent[t] = 0.8 * persistent[t - 1] + shocks[t]
     >>> test = _mean_zero_test(persistent, max_order=10)
-    >>> test["ar_order"] >= 1, bool(test["p_value"] > 0.05)
-    (True, True)
+    >>> test["ar_order"] >= 1, bool(test["p_value"] > 0.05), test["conclusive"]
+    (True, True, True)
+    >>> trend = _mean_zero_test(np.arange(50.0) - 24.5, max_order=5)
+    >>> trend["conclusive"], trend["reason"][:38]
+    (False, 'the fitted autoregression has a unit r')
     """
     from scipy import stats
 
-    method = "t test of the intercept of an autoregression, order by AIC"
-    if np.ptp(residuals) == 0:
-        mean = float(residuals[0])
-        return {
-            "statistic": 0.0 if mean == 0 else math.copysign(math.inf, mean),
-            "p_value": 1.0 if mean == 0 else 0.0,
-            "ar_order": 0,
-            "degrees_of_freedom": len(residuals) - 1,
-            "method": method,
-        }
-
-    order = _ar_order_by_aic(residuals, max_order)
-    design, coefficients, errors = _autoregression(residuals, order)
-    dof = len(errors) - (order + 1)
-    error_variance = float(errors @ errors) / dof
-    # The intercept's variance is the first diagonal element of s^2 (X'X)^-1. pinv
-    # gives a finite answer when a lag is an exact linear function of the others.
-    intercept_variance = error_variance * float(np.linalg.pinv(design.T @ design)[0, 0])
-    intercept = float(coefficients[0])
-    if intercept_variance > 0:
-        statistic = intercept / math.sqrt(intercept_variance)
-        p_value = float(2 * stats.t.sf(abs(statistic), dof))
-    else:
-        # The autoregression fits exactly: no error to measure the intercept against.
-        statistic = 0.0 if intercept == 0 else math.copysign(math.inf, intercept)
-        p_value = 1.0 if intercept == 0 else 0.0
-    return {
-        "statistic": float(statistic),
-        "p_value": p_value,
-        "ar_order": order,
-        "degrees_of_freedom": dof,
-        "method": method,
+    n = len(residuals)
+    result: dict[str, Any] = {
+        "statistic": 0.0,
+        "p_value": 1.0,
+        "ar_order": 0,
+        "degrees_of_freedom": n - 1,
+        "method": "t test of the intercept of an autoregression, order by AIC",
+        "conclusive": True,
+        "reason": None,
+        "unit_root_statistic": None,
+        "unit_root_critical_value": None,
+        "adequacy_p_value": None,
+        "adequacy_lags": None,
     }
+    z, scale = _standardise(residuals, centre=True)
+    if scale == 0.0:
+        mean = float(residuals[0])
+        if mean != 0:
+            result.update(statistic=math.copysign(math.inf, mean), p_value=0.0)
+        return result
+
+    order = _ar_order_by_aic(z, max_order)
+    fit = _fit_autoregression(z, order)
+    rows = len(fit.residuals)
+    dof = rows - fit.rank
+    coefficient_sum = float(np.sum(fit.coefficients[1:]))
+    # residuals = median + scale * z, so in units of the scale the intercept of the
+    # regression of the residuals on their own lags is shift * (1 - sum(a)) + b0
+    shift = float(np.median(residuals)) / scale
+    intercept_form = np.concatenate(([1.0], np.full(order, -shift)))
+    intercept = shift + float(intercept_form @ fit.coefficients)
+    result.update(ar_order=order, degrees_of_freedom=dof)
+
+    if fit.exact:
+        # No error is left to measure the intercept against
+        if order and coefficient_sum >= _UNIT_SUM:
+            return {
+                **result,
+                "statistic": math.nan,
+                "p_value": math.nan,
+                "conclusive": False,
+                "reason": (
+                    f"the fitted autoregression has a unit root (its {order} coefficient(s) "
+                    f"sum to {coefficient_sum:.6g}), so the residuals have no fixed mean: "
+                    "they trend or wander"
+                ),
+            }
+        if abs(intercept) > _ZERO_INTERCEPT:
+            result.update(statistic=math.copysign(math.inf, intercept), p_value=0.0)
+        return result
+
+    error_variance = float(fit.residuals @ fit.residuals) / dof
+    weight, estimable = _form_variance(fit.design, intercept_form)
+    if not estimable or weight <= 0:
+        return {
+            **result,
+            "statistic": math.nan,
+            "p_value": math.nan,
+            "conclusive": False,
+            "reason": (
+                "the intercept of the autoregression is not identified: the lagged "
+                "residuals are linearly dependent"
+            ),
+        }
+    statistic = intercept / math.sqrt(error_variance * weight)
+    result.update(statistic=float(statistic), p_value=float(2 * stats.t.sf(abs(statistic), dof)))
+
+    reasons = []
+    if order:
+        sum_form = np.concatenate(([0.0], np.ones(order)))
+        sum_weight = _form_variance(fit.design, sum_form)[0]
+        critical = _unit_root_critical_value(rows)
+        unit_root = (
+            (coefficient_sum - 1.0) / math.sqrt(error_variance * sum_weight)
+            if sum_weight > 0
+            else math.inf
+        )
+        result.update(unit_root_statistic=float(unit_root), unit_root_critical_value=critical)
+        if unit_root > critical:
+            reasons.append(
+                f"a unit root is not rejected (Dickey-Fuller statistic {unit_root:.2f}, 5% "
+                f"critical value {critical:.2f}), so the residuals may have no fixed mean: "
+                "they trend or wander"
+            )
+    lags = _diagnostic_lags(max_order, rows) if diagnostic_lags is None else diagnostic_lags
+    check = _adequacy(z, order, lags, level)
+    result.update(adequacy_p_value=check["p_value"], adequacy_lags=check["lags"])
+    if not check["adequate"]:
+        reasons.append(
+            f"lags {order + 1} to {lags} add to the AR({order}) fit (F test "
+            f"p={check['p_value']:.4f}): the residuals depend on values further back than "
+            f"the {max_order} lag(s) tried"
+            if check["checked"]
+            else f"the AR({order}) fit could not be tested for the lags it leaves out"
+        )
+    if reasons:
+        result.update(conclusive=False, reason="; ".join(reasons))
+    return result
 
 
 def gate_residual_diagnostics(
@@ -2097,6 +2752,9 @@ def gate_residual_diagnostics(
          ``min(max_lag, n // 10)``), and the test is the t test of the
          intercept. When AIC chooses no lag, it is the one-sample t test
          (``scipy.stats.ttest_1samp``).
+       - Concludes only when the residuals have a fixed mean and the lags
+         describe them (see Notes). Otherwise the test is inconclusive, and
+         the gate gives WARN where it would give HALT.
 
     Parameters
     ----------
@@ -2105,7 +2763,10 @@ def gate_residual_diagnostics(
     max_lag : int, default=10
         Maximum lag for Ljung-Box test. Higher values test more lags
         but reduce power. Also the largest autoregressive order tried in the
-        test of the mean, where it is capped at ``n // 10``.
+        test of the mean, where it is capped at ``n // 10``. **Set it to the
+        length of the season or more when the residuals may be seasonal.**
+        With 0 the test of the mean is the one-sample t test (the Ljung-Box
+        test then uses one lag).
     significance : float, default=0.05
         Significance level of each of the three tests [T3]
     halt_on_autocorr : bool, default=False
@@ -2122,36 +2783,80 @@ def gate_residual_diagnostics(
     -------
     GateResult
         - PASS: All tests pass
-        - WARN: Some tests fail but not configured to HALT
+        - WARN: Some tests fail but not configured to HALT, or the test of the
+          mean is inconclusive
         - HALT: Tests fail and configured to HALT
         - SKIP: Insufficient data (n < 30)
 
         ``details["tests"]["mean_zero"]`` holds ``statistic``, ``p_value``,
         ``mean``, ``std``, ``ar_order`` (the number of lags AIC chose),
-        ``degrees_of_freedom`` and ``method``.
+        ``degrees_of_freedom``, ``method``, ``conclusive``, ``reason`` (why
+        it is not), ``unit_root_statistic``, ``unit_root_critical_value``,
+        ``adequacy_p_value``, ``adequacy_lags`` and ``significant`` (a
+        conclusive test that rejects). ``details["failing_tests"]`` names
+        the tests that reject and ``details["inconclusive_tests"]`` those
+        that could not conclude.
+
+    Raises
+    ------
+    ValueError
+        If ``residuals`` holds complex values or a value that is not finite or
+        is not one-dimensional, or if ``max_lag`` is not an integer of at least 0.
 
     Notes
     -----
     **The three tests are not corrected for one another.** Each runs at
     ``significance``, so the chance that at least one rejects on residuals that
-    are fine is larger: at most three times ``significance``. On Gaussian white
-    noise of 200 rows at the default 0.05 the gate was WARN or HALT in 14.3% of
-    20,000 series, and HALT (the test of the mean) in 5.5%.
+    are fine is larger than ``significance``: about three times it when each
+    test holds its level, and more in a short sample, where they do not.
+    Gaussian white noise was WARN or HALT in 14.5% of 20,000 series of 200
+    rows and in 17.2% of series of 50 rows (HALT: 5.5% and 6.6%).
 
-    **Size of the test of the mean.** On zero-mean AR(1) residuals of 200 rows
-    (20,000 series per coefficient) the test rejected at the 5% level in 5.5%
-    of series at coefficient 0, 6.0% at 0.6 and 7.2% at 0.9; at 500 rows in
-    5.0%, 5.3% and 6.1%. Close to a unit root and in short samples it rejects
-    too often: 12.8% at coefficient 0.9 with 50 rows. The script and its output
-    are in ``docs/audits/evidence_2.6.0/gates/`` (``residual_mean_test.py``).
+    **When the test of the mean is inconclusive.** The t test of the intercept
+    is a test of the mean only if the residuals have one, and its standard
+    error is right only if the fitted lags leave no autocorrelation. Both are
+    checked, and the test of the mean cannot HALT when either fails:
+
+    - *A unit root is not rejected* (the Dickey-Fuller t statistic of the
+      fitted autoregression is above its 5% critical value). Residuals that
+      trend or wander have no fixed mean: ``np.arange(50.0) - 24.5`` has a
+      sample mean of exactly zero and an intercept of exactly 1.
+    - *The fit leaves lags out* (an F test that lags ``p + 1`` to
+      ``min(max_lag + 10, m // 4)`` add nothing to the autoregression of order
+      ``p`` with ``m`` errors, at the 1% level, or a fit too short to test).
+      This is how a season longer than ``max_lag`` shows. On zero-mean
+      residuals with ``x[t] = 0.8 * x[t - 12] + e[t]`` and 240 rows, the
+      default ``max_lag=10`` gave HALT in 0.0% of 20,000 series (release
+      2.5.0: 46.3%) and an inconclusive test in 100.0%. With ``max_lag=12``
+      the gate was HALT in 4.9%, and the test was still inconclusive in 90.9%
+      of series: twenty seasons are too few to reject a unit root.
+
+    **Size of the test of the mean.** At the 5% level, zero-mean AR(1)
+    residuals of 200 rows were HALTed in 5.5%, 5.5%, 5.9% and 7.1% of 20,000
+    series at coefficients 0, 0.3, 0.6 and 0.9 (release 2.5.0: 4.9%, 14.7%,
+    32.5% and 65.7%). **In short samples the test rejects too often**: 6.6%,
+    8.8%, 7.7% and 7.5% with 50 rows. A random walk of 200 rows was HALTed in
+    4.8% (2.5.0: 94.5%), and the errors of a three-step forecast in 3.2%
+    (2.5.0: 25.7%).
+
+    The price is power where residuals are persistent and few. A mean three
+    standard errors from zero was found in 84%, 81% and 66% of series of 200
+    rows at coefficients 0, 0.6 and 0.9, and in 81%, 65% and 16% of series of
+    50 rows, where at coefficient 0.9 the test is inconclusive for 84% of
+    zero-mean series.
+    The scripts and their outputs are in
+    ``docs/audits/evidence_2.6.0/gates/`` (``residual_mean_test.py``).
 
     .. versionchanged:: 2.6.0
-       The test of the mean allows autocorrelated residuals. Through 2.5.0 it
-       was the one-sample t test, which assumes independent residuals: on the
+       The test of the mean allows autocorrelated residuals, and is
+       inconclusive where its assumptions fail. Through 2.5.0 it was the
+       one-sample t test, which assumes independent residuals: on the
        zero-mean AR(1) residuals of 200 rows above it rejected, and the gate
        HALTed, in 32.5% of series at coefficient 0.6 and 65.7% at 0.9.
        Residuals for which AIC chooses no lag get the same statistic and
-       p-value as before.
+       p-value as before. Complex residuals and a negative ``max_lag`` raise
+       ``ValueError``; ``max_lag=0`` gives the one-sample t test, where it
+       gave one lag.
 
     Knowledge Tiers
     ---------------
@@ -2173,6 +2878,12 @@ def gate_residual_diagnostics(
     >>> isinstance(result.details["failing_tests"], list)
     True
 
+    Residuals that trend have no mean to test, whatever their average:
+
+    >>> trend = gate_residual_diagnostics(np.arange(50.0) - 24.5)
+    >>> trend.status.name, trend.details["inconclusive_tests"]
+    ('WARN', ['mean_zero'])
+
     See Also
     --------
     gate_signal_verification : Run before residual diagnostics for signal check.
@@ -2180,11 +2891,10 @@ def gate_residual_diagnostics(
     """
     from scipy import stats
 
-    residuals = np.asarray(residuals, dtype=np.float64)
-
-    require_finite(residuals=residuals)
-    if residuals.ndim != 1:
-        raise ValueError(f"residuals must be one-dimensional, got shape {residuals.shape}")
+    residuals = _real_series("residuals", residuals)
+    max_lag = _require_integer("max_lag", max_lag)
+    if max_lag < 0:
+        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
 
     n = len(residuals)
 
@@ -2200,52 +2910,59 @@ def gate_residual_diagnostics(
             recommendation="Collect more data before running residual diagnostics",
         )
 
-    # Ensure max_lag is reasonable
-    max_lag = min(max_lag, n // 3)  # Rule of thumb: don't test more than n/3 lags
-    if max_lag < 1:
-        max_lag = 1
+    # The Ljung-Box test needs at least one lag, and no more than n / 3 (rule of thumb)
+    ljung_box_lags = max(1, min(max_lag, n // 3))
+    mean_order = min(max_lag, n // 10)
 
     # === Run diagnostic tests ===
     test_results: dict[str, dict[str, Any]] = {}
     failing_tests: list[str] = []
+    inconclusive_tests: list[str] = []
+
+    # The three statistics do not depend on the units of the residuals; computing them
+    # on residuals of largest absolute value 1 keeps squares from under- or overflowing
+    unit_free = _standardise(residuals, centre=False)[0]
 
     # 1. Ljung-Box test for autocorrelation
-    lb_stat, lb_pval = _ljung_box_test(residuals, max_lag)
+    lb_stat, lb_pval = _ljung_box_test(unit_free, ljung_box_lags)
     test_results["ljung_box"] = {
         "statistic": lb_stat,
         "p_value": lb_pval,
-        "max_lag": max_lag,
+        "max_lag": ljung_box_lags,
         "significant": lb_pval < significance,
     }
     if lb_pval < significance:
         failing_tests.append("ljung_box")
 
     # 2. Jarque-Bera test for normality
-    jb_stat, jb_pval = stats.jarque_bera(residuals)
+    jb_stat, jb_pval = stats.jarque_bera(unit_free)
     test_results["jarque_bera"] = {
         "statistic": float(jb_stat),
         "p_value": float(jb_pval),
-        "skewness": float(stats.skew(residuals)),
-        "kurtosis": float(stats.kurtosis(residuals)),
+        "skewness": float(stats.skew(unit_free)),
+        "kurtosis": float(stats.kurtosis(unit_free)),
         "significant": jb_pval < significance,
     }
     if jb_pval < significance:
         failing_tests.append("jarque_bera")
 
     # 3. Mean-zero t-test, with the residuals' own lags as regressors
-    mean_test = _mean_zero_test(residuals, max_order=min(max_lag, n // 10))
+    mean_test = _mean_zero_test(
+        residuals,
+        max_order=mean_order,
+        diagnostic_lags=_diagnostic_lags(max_lag, n - mean_order),
+    )
+    rejects = bool(mean_test["conclusive"] and mean_test["p_value"] < significance)
     test_results["mean_zero"] = {
-        "statistic": mean_test["statistic"],
-        "p_value": mean_test["p_value"],
+        **mean_test,
         "mean": float(np.mean(residuals)),
         "std": float(np.std(residuals, ddof=1)),
-        "ar_order": mean_test["ar_order"],
-        "degrees_of_freedom": mean_test["degrees_of_freedom"],
-        "method": mean_test["method"],
-        "significant": mean_test["p_value"] < significance,
+        "significant": rejects,
     }
-    if mean_test["p_value"] < significance:
+    if rejects:
         failing_tests.append("mean_zero")
+    if not mean_test["conclusive"]:
+        inconclusive_tests.append("mean_zero")
 
     # === Determine gate status ===
     details = {
@@ -2253,9 +2970,15 @@ def gate_residual_diagnostics(
         "significance": significance,
         "tests": test_results,
         "failing_tests": failing_tests,
+        "inconclusive_tests": inconclusive_tests,
     }
+    inconclusive_note = (
+        f"The test of the mean is inconclusive: {mean_test['reason']}."
+        if inconclusive_tests
+        else ""
+    )
 
-    if not failing_tests:
+    if not failing_tests and not inconclusive_tests:
         return GateResult(
             name="residual_diagnostics",
             status=GateStatus.PASS,
@@ -2291,25 +3014,39 @@ def gate_residual_diagnostics(
                 )
                 + ("Bias suggests systematic prediction error. " if "bias" in halt_reasons else "")
                 + (
-                    "Non-normality may affect confidence intervals."
+                    "Non-normality may affect confidence intervals. "
                     if "non-normality" in halt_reasons
                     else ""
                 )
-            ),
+                + inconclusive_note
+            ).strip(),
         )
 
-    # WARN for failures without halt flags
+    # WARN for failures without halt flags, and for a test that could not conclude
+    parts = []
+    if failing_tests:
+        parts.append(f"{len(failing_tests)} test(s) failed")
+    if inconclusive_tests:
+        parts.append("the test of the mean is inconclusive")
+    review = (
+        f"Review failing tests: {', '.join(failing_tests)}. "
+        "These may not be critical but warrant investigation. "
+        if failing_tests
+        else ""
+    )
+    remedy = (
+        " If the residuals are seasonal, set max_lag to the length of the season or more."
+        if inconclusive_tests
+        else ""
+    )
     return GateResult(
         name="residual_diagnostics",
         status=GateStatus.WARN,
-        message=f"Residual diagnostics: {len(failing_tests)} test(s) failed",
+        message=f"Residual diagnostics: {'; '.join(parts)}",
         metric_value=float(len(failing_tests)),
         threshold=significance,
         details=details,
-        recommendation=(
-            f"Review failing tests: {', '.join(failing_tests)}. "
-            "These may not be critical but warrant investigation."
-        ),
+        recommendation=(review + inconclusive_note + remedy).strip(),
     )
 
 
@@ -2324,7 +3061,8 @@ def _tolerance_ratio(tolerance: float) -> float:
 
     Through 2.5.0 ``gate_theoretical_bounds`` read ``tolerance`` as a fraction: 0.10
     meant HALT below ``0.90 * bound``. A value below 1 is still read that way, with a
-    ``FutureWarning``, and becomes the ratio ``1 / (1 - tolerance)``.
+    ``FutureWarning``, and becomes the ratio ``1 / (1 - tolerance)``. The warning
+    prints that ratio in full, so that passing it gives the same threshold.
 
     Examples
     --------
@@ -2345,12 +3083,12 @@ def _tolerance_ratio(tolerance: float) -> float:
             f"tolerance must be a ratio of at least 1 (HALT below bound / tolerance), "
             f"got {tolerance!r}"
         )
-    ratio = 1.0 / (1.0 - tolerance)
+    ratio = 1.0 / (1.0 - float(tolerance))
     warnings.warn(
         f"gate_theoretical_bounds: tolerance={tolerance!r} is below 1, so it is read as the "
         f"fraction it was through 2.5.0 (HALT below {1 - tolerance:g} times the bound). "
         f"tolerance is a ratio now, as in gate_synthetic_ar1 and check_against_ar1_bounds: "
-        f"pass tolerance={ratio:.6g} for the same rule. A value below 1 will raise "
+        f"pass tolerance={ratio!r} for the same rule. A value below 1 will raise "
         f"ValueError in 3.0.0.",
         FutureWarning,
         stacklevel=3,
@@ -2358,13 +3096,67 @@ def _tolerance_ratio(tolerance: float) -> float:
     return ratio
 
 
+@dataclass(frozen=True)
+class _OneStepFit:
+    """
+    The autoregression a gate fits to a series to learn what its own past predicts.
+
+    ``errors`` are the residuals in the units of the series, zero when the fit is
+    ``exact``. ``coefficients`` holds the coefficient of each lag, nearest first.
+    ``adequacy`` is the result of ``_adequacy`` on the residuals.
+    """
+
+    order: int
+    coefficients: list[float]
+    errors: np.ndarray
+    exact: bool
+    adequacy: dict[str, Any]
+
+
+def _one_step_fit(series: np.ndarray, max_lag: int) -> _OneStepFit:
+    """
+    Fit an autoregression to ``series``, the order by AIC from 0 to ``min(max_lag, n // 10)``.
+
+    The series is centred on its median and divided by its largest absolute
+    deviation first, so neither its units nor its level change the fit. The
+    fit is tested for the lags it leaves out (``_adequacy``).
+
+    Examples
+    --------
+    >>> rng = np.random.default_rng(0)
+    >>> shocks = rng.standard_normal(600)
+    >>> y = np.zeros(600)
+    >>> for t in range(1, 600):
+    ...     y[t] = 0.7 * y[t - 1] + shocks[t]
+    >>> fit = _one_step_fit(y, max_lag=10)
+    >>> fit.order, round(fit.coefficients[0], 1), fit.adequacy["adequate"]
+    (1, 0.7, True)
+    >>> shifted = _one_step_fit(1e8 + 1e3 * y, max_lag=10)
+    >>> shifted.order, bool(np.allclose(shifted.errors, 1e3 * fit.errors, atol=1e-4))
+    (1, True)
+    """
+    n = len(series)
+    z, scale = _standardise(series, centre=True)
+    order = _ar_order_by_aic(z, min(max_lag, n // 10))
+    fit = _fit_autoregression(z, order)
+    lags = _diagnostic_lags(max_lag, len(fit.residuals))
+    return _OneStepFit(
+        order=order,
+        coefficients=[float(c) for c in fit.coefficients[1:]],
+        errors=fit.residuals * scale,
+        exact=fit.exact,
+        adequacy=_adequacy(z, order, lags),
+    )
+
+
 def gate_theoretical_bounds(
     model_mae: float,
     y_train: ArrayLike,
-    tolerance: float = 1.1,
+    tolerance: float | None = None,
     *,
     n_test: int | None = None,
     alpha: float = 0.05,
+    max_lag: int = 10,
 ) -> GateResult:
     """
     Check whether a model's MAE is below what the series' own past allows.
@@ -2383,17 +3175,17 @@ def gate_theoretical_bounds(
         model_mae < bound / tolerance - z * standard_error
 
     where ``z`` is the standard normal quantile of ``1 - alpha`` and
-    ``standard_error = s * sqrt(1 / m + 1 / n_test)``, with ``s`` the standard
-    deviation of the absolute residuals and ``m`` their number. The term
-    ``1 / m`` is the sampling error of the bound and ``1 / n_test`` that of
-    ``model_mae``.
+    ``standard_error = s * sqrt(1 / (m * tolerance**2) + 1 / n_test)``, with
+    ``s`` the standard deviation of the absolute residuals and ``m`` their
+    number. The first term is the sampling error of ``bound / tolerance`` and
+    the second that of ``model_mae``.
 
     The value is a bound only for a one-step forecast that uses the series'
     own past. A forecast can honestly fall below it when the model uses
     another regressor, or when the test period is calmer than the training
-    period: with a regressor that explains 64% of the variance, the correct
-    model was HALTed in 99.6% of 20,000 series. Do not run this gate on such a
-    model, and read a HALT as a reason to look, not as proof of leakage.
+    period: the correct model of ``y = 0.8 x + 0.6 e`` that uses ``x`` was
+    HALTed in 98.6% of 20,000 series. Do not run this gate on such a model,
+    and read a HALT as a reason to look, not as proof of leakage.
 
     Knowledge Tier: [T1] - an autoregression fitted by least squares, and a
     one-sided test of a difference of two means.
@@ -2402,7 +3194,7 @@ def gate_theoretical_bounds(
     ----------
     model_mae : float
         Model's out-of-sample MAE of one-step forecasts (must be computed on
-        held-out data)
+        held-out data). Not negative.
     y_train : ArrayLike
         Training target series the autoregression is fitted to, consecutive in
         time. Requires n >= 30 samples.
@@ -2415,18 +3207,29 @@ def gate_theoretical_bounds(
            Through 2.5.0 this was a fraction with default 0.10 (HALT below
            ``0.90 * bound``). A value below 1 is still read as that fraction,
            with a ``FutureWarning``; it will raise in 3.0.0. The fraction ``f``
-           is the ratio ``1 / (1 - f)``.
+           is the ratio ``1 / (1 - f)``. A value of 1 or more could not HALT
+           through 2.5.0 and can now: when it is passed and the result is HALT
+           or WARN, a ``FutureWarning`` says so.
     n_test : int, optional
         The number of forecasts that ``model_mae`` is the mean of. Keyword-only.
         Without it the margin leaves out the sampling error of ``model_mae``:
         the gate warns with ``FutureWarning`` and HALTs too often when the test
-        period is short. It will be required in 3.0.0.
+        period is short (the best forecast of Gaussian white noise in 17.7% of
+        series with 30 test rows, and in 37.3% with 5). It will be required in
+        3.0.0.
 
         .. versionadded:: 2.6.0
     alpha : float, default=0.05
         The one-sided level of the sampling margin, in (0, 0.5]. Keyword-only.
-        With ``tolerance=1`` it is the largest chance of a HALT or WARN for the
-        forecast whose errors are the innovations themselves.
+        A nominal level: the margin is a normal approximation to the sampling
+        error of two means (see Notes).
+
+        .. versionadded:: 2.6.0
+    max_lag : int, default=10
+        The largest autoregressive order tried, capped at ``n // 10``.
+        Keyword-only. **Set it to the length of the season or more when the
+        series is seasonal**: a season the lags do not reach makes the bound too
+        high (see Notes).
 
         .. versionadded:: 2.6.0
 
@@ -2435,66 +3238,123 @@ def gate_theoretical_bounds(
     GateResult
         - PASS: ``model_mae`` is not below the threshold
         - HALT: ``model_mae`` is below the threshold
-        - WARN: ``model_mae`` is below the threshold, but the residuals of the
-          autoregression are autocorrelated (Ljung-Box at 5%), so its lags do
-          not describe the series and the bound may not apply
-        - SKIP: insufficient data (n < 30)
+        - WARN: ``model_mae`` is below the threshold, but one of the three
+          checks in the Notes fails: the bound or its margin may not apply
+        - SKIP: insufficient data (n < 30); or ``model_mae`` is below
+          ``bound / tolerance`` while the threshold is not positive, because the
+          sampling margin is at least ``bound / tolerance``: no MAE could HALT,
+          so the gate cannot tell
 
         ``threshold`` is the value below which the gate HALTs. ``details`` holds
         ``theoretical_mae`` (the bound), ``threshold``, ``tolerance`` (the
         ratio), ``standard_error``, ``margin`` (``z * standard_error``),
-        ``alpha``, ``n_test``, ``n_residuals``, ``ar_order``,
+        ``alpha``, ``n_test``, ``n_residuals``, ``ar_order``, ``max_lag``,
         ``ar_coefficients`` (lag 1 first), ``sigma_innovation``,
         ``phi_estimate`` (the lag-1 autocorrelation of ``y_train``),
-        ``n_samples`` and ``ar1_assumption_warning`` (True when the Ljung-Box
-        test rejects; the key keeps its name from the AR(1) of earlier releases).
+        ``n_samples``, ``ar1_assumption_warning`` (True when the autoregression
+        leaves lags out or could not be tested for it; the key keeps its name
+        from the AR(1) of earlier releases), ``adequacy_p_value``,
+        ``adequacy_lags``, ``margin_assumption_warning`` (True when the absolute
+        residuals are autocorrelated), ``margin_p_value`` and
+        ``few_forecasts_warning`` (True when ``n_test`` is below 30).
 
     Raises
     ------
     ValueError
-        If ``model_mae`` or ``y_train`` holds a value that is not finite, if
-        ``y_train`` is not one-dimensional, if ``tolerance`` is NaN or negative,
-        if ``n_test`` is not a positive integer, or if ``alpha`` is not in (0, 0.5].
+        If ``model_mae`` is negative or not finite, if ``y_train`` holds complex
+        values or a value that is not finite or is not one-dimensional, if
+        ``tolerance`` is NaN or negative, if ``n_test`` is not a positive
+        integer, if ``alpha`` is not in (0, 0.5], or if ``max_lag`` is not an
+        integer of at least 0.
 
     Warns
     -----
     FutureWarning
-        If ``n_test`` is not given, or if ``tolerance`` is below 1.
+        If ``n_test`` is not given; if ``tolerance`` is below 1; if a
+        ``tolerance`` of 1 or more is passed and the result is HALT or WARN.
 
     Notes
     -----
-    1. The order ``p`` is chosen by AIC from 0 to ``min(10, n // 10)``, every
-       order fitted to the same rows.
-    2. The residuals are those of the least-squares regression of ``y[t]`` on
-       a constant and ``y[t-1], ..., y[t-p]``.
+    1. The order ``p`` is chosen by AIC from 0 to ``min(max_lag, n // 10)``,
+       every order fitted to the same rows. The series is centred and scaled
+       first: the result does not depend on its units or its level.
+    2. Least squares estimates the conditional mean, and the forecast with the
+       smallest expected absolute error is the conditional median. Two
+       forecasts stand in for it, and ``e`` are the errors of the one with the
+       smaller mean absolute error: the fitted values of the regression of
+       ``y[t]`` on a constant and ``y[t-1], ..., y[t-p]`` plus the median of
+       their residuals (the conditional median when the innovations are
+       identically distributed), and the median of the series (the conditional
+       median when the series does not depend on its past). Measured with 500
+       training and 500 test rows: the forecast 0 of independent zeros and
+       ones (ones with probability 0.375), the best there is, was HALTed in
+       0.2% of 20,000 series (release 2.5.0: 10.2%), and the conditional
+       median of an AR(1) with exponential innovations in 0.1% (2.5.0: 65.2%).
     3. The bound is ``mean(|e|)``. It needs no assumption about the shape of
        the innovations; ``details["sigma_innovation"]`` is their standard
-       deviation.
+       deviation. A series the autoregression fits exactly has a bound of 0,
+       which no MAE is below: PASS.
     4. ``standard_error`` treats the absolute errors as independent with the
        spread of the training residuals. The residuals of a fitted
        autoregression are a little smaller than the errors of a forecast, so
        the bound is a little low and the gate HALTs less often, not more.
 
-    How often the gate HALTs the forecast whose errors are the true innovations
-    (20,000 series per case, ``n_test`` given, default ``tolerance`` and
-    ``alpha``; ``docs/audits/evidence_2.6.0/gates/theoretical_bounds_oracle.py``):
-    Gaussian AR(1) with 100 training and 100 test rows, 0.2%; Laplace and
-    Student t(3) innovations, 0.2% to 0.5%; an AR(2), 0.2%; 1,000 training and
-    50 test rows, 0.4% (10.6% when ``n_test`` is left out). With ``tolerance=1``
-    the rate was 2.7% to 4.7% in each of these cases, against a level of 5%. A forecast
-    with half its weight on the outcome was HALTed in 99.6% to 99.9% of series.
+    **Three things are checked, and the gate gives WARN where it would give
+    HALT when one of them fails.** Rates are over 20,000 series per case
+    (``docs/audits/evidence_2.6.0/gates/theoretical_bounds_oracle.py``); "the
+    leak" is a forecast with half its weight on the outcome.
+
+    - *The lags describe the series*: an F test that lags ``p + 1`` to
+      ``min(max_lag + 10, m // 4)`` add nothing to the autoregression, at the
+      1% level (``adequacy_p_value``, ``adequacy_lags``). A season longer than
+      ``max_lag`` fails it. On ``y[t] = 0.8 * y[t - 12] + e[t]`` with 150
+      training and 100 test rows and the default ``max_lag=10``, the best
+      forecast was HALT in 0.0% and WARN in 67.7% (release 2.5.0: HALT in
+      99.7%), and the leak WARN in 100.0%: the gate cannot tell them apart.
+      With ``max_lag=12`` the best forecast was HALT in 0.1% and the leak in
+      97.3%. A series too short for its season is not always seen: with 60
+      training rows of a weekly series, which leave 6 lags, the best forecast
+      was HALT in 1.6% and WARN in 27.7%.
+    - *The absolute errors are independent*: the Ljung-Box test of the
+      absolute residuals at the same number of lags, at the 1% level
+      (``margin_p_value``). Volatility that clusters fails it, and the margin
+      is then too small. On noise whose standard deviation switches between 1
+      and 3, and on an AR(1) with GARCH(1,1) innovations (500 + 500 rows), the
+      best forecast was HALT in 0.5% and 0.1% and WARN in 16.6% and 10.5%. The
+      leak was WARN in 97.4% and 94.2%: on such series the gate seldom HALTs.
+    - *There are at least 30 forecasts*: the margin is a normal approximation
+      to a mean of ``n_test`` absolute errors. With innovations of -1, 0 and 1
+      (probabilities 0.45, 0.10 and 0.45), 1,000 training rows and one
+      forecast, whose error is exactly 0 in a tenth of the series, the best
+      forecast was WARN in 10.2% of 20,000 series (release 2.5.0: HALT in
+      10.3%). With 5 forecasts it was WARN in 4.3% (2.5.0: HALT in 8.4%),
+      and with 30 it was HALT in 0.4%
+      (``theoretical_bounds_short_test.py``).
+
+    **The level** ``alpha`` **is nominal**: the margin is a normal
+    approximation, with a spread estimated from the training residuals. For
+    the forecast whose errors are the innovations, and ``tolerance=1`` so that
+    only the margin separates it from the bound, the gate was not PASS in 2.2%
+    to 4.6% of series across Gaussian, Laplace and Student t(3) AR(1) series
+    of 100 + 100 to 2,000 + 2,000 rows, against a level of 5%; with the
+    default tolerance it was HALT in at most 0.6%. A level shift in the middle
+    of the training rows (3 standard deviations of the innovations) raised the
+    first number to 17.1% and left the second at 0.1%.
 
     .. versionchanged:: 2.6.0
        The threshold has a sampling margin; the bound is the mean absolute
-       residual of an autoregression whose order is chosen by AIC; and
-       residuals that are autocorrelated give WARN where they gave HALT.
+       error, about a median, of an autoregression whose order is chosen by
+       AIC; ``max_lag`` is new; and a failed check gives WARN where there was
+       HALT.
        Through 2.5.0 the bound was ``sigma * sqrt(2 / pi)`` from an AR(1),
        which is right for Gaussian innovations and one lag only, and the
        threshold was ``0.90 * bound`` whatever the sample sizes. The forecast
        whose errors are the innovations was HALTed in 13% to 14% of Gaussian
        AR(1) series with 100 training and 100 test rows, in 50% to 67% of
        series with Laplace innovations, in 56% to 94% with Student t(3)
-       innovations, and in 76% of series from an AR(2).
+       innovations, and in 61% to 76% of series from an AR(2) with
+       coefficients 1.2 and -0.5. A negative ``model_mae`` and complex
+       ``y_train`` raise ``ValueError``.
 
     Example
     -------
@@ -2519,18 +3379,21 @@ def gate_theoretical_bounds(
     """
     from scipy import stats
 
-    y = np.asarray(y_train, dtype=np.float64)
-    require_finite(model_mae=model_mae, y_train=y)
-    if y.ndim != 1:
-        raise ValueError(f"y_train must be one-dimensional, got shape {y.shape}")
+    y = _real_series("y_train", y_train)
+    require_finite(model_mae=model_mae)
+    if model_mae < 0:
+        raise ValueError(f"model_mae must be >= 0 (a mean absolute error), got {model_mae}")
     n = len(y)
-    ratio = _tolerance_ratio(tolerance)
+    ratio = _tolerance_ratio(1.1 if tolerance is None else tolerance)
     if n_test is not None:
         n_test = _require_integer("n_test", n_test)
         if n_test < 1:
             raise ValueError(f"n_test must be >= 1, got {n_test}")
     if isinstance(alpha, bool) or not isinstance(alpha, numbers.Real) or not 0 < alpha <= 0.5:
         raise ValueError(f"alpha must be a number in (0, 0.5], got {alpha!r}")
+    max_lag = _require_integer("max_lag", max_lag)
+    if max_lag < 0:
+        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
 
     # Minimum sample size for reliable ACF estimation
     if n < 30:
@@ -2557,43 +3420,57 @@ def gate_theoretical_bounds(
     # The residuals of an autoregression, its order by AIC, stand for the innovations
     acf = _compute_acf(y, max_lag=1)
     phi = acf[0] if len(acf) > 0 else 0.0
-    constant = bool(np.ptp(y) == 0)
-    order = 0 if constant else _ar_order_by_aic(y, max_order=min(10, n // 10))
-    _, coefficients, innovations = _autoregression(y, order)
-    if constant:
-        # Least squares leaves rounding error of 1e-16 where the residuals are zero
-        innovations = np.zeros_like(y)
-    absolute = np.abs(innovations)
-    n_residuals = len(innovations)
+    fit = _one_step_fit(y, max_lag)
+    order = fit.order
+    # The forecast with the smallest absolute error is the median, not the mean
+    absolute = np.abs(_median_forecast_errors(fit.errors, y[order:]))
+    n_residuals = len(absolute)
 
-    sigma_innovation = float(np.std(innovations, ddof=1))
+    sigma_innovation = float(np.std(fit.errors, ddof=1))
     theoretical_mae = float(np.mean(absolute))
+    limit = theoretical_mae / ratio
 
-    # Sampling error of the bound (1 / m) and of the model's MAE (1 / n_test)
-    variance_terms = 1.0 / n_residuals + (1.0 / n_test if n_test is not None else 0.0)
+    # Sampling error of bound / tolerance (first term) and of the model's MAE (second)
+    variance_terms = 1.0 / (n_residuals * ratio**2) + (1.0 / n_test if n_test else 0.0)
     standard_error = float(np.std(absolute, ddof=1)) * math.sqrt(variance_terms)
-    margin = float(stats.norm.ppf(1.0 - alpha)) * standard_error
-    threshold = theoretical_mae / ratio - margin
+    margin = float(stats.norm.isf(float(alpha))) * standard_error
+    threshold = limit - margin
 
-    # Do the lags describe the series? Ljung-Box on the residuals of the autoregression
-    ar1_warning = False
-    ar1_warning_message = None
-    if len(innovations) >= 30 and np.ptp(innovations) > 0:
-        max_lag_for_test = min(10, len(innovations) // 3)
-        if max_lag_for_test >= 1:
-            _, lb_pvalue = _ljung_box_test(innovations, max_lag=max_lag_for_test)
-            if lb_pvalue < 0.05:
-                ar1_warning = True
-                ar1_warning_message = (
-                    f"The residuals of the AR({order}) fit show autocorrelation (Ljung-Box "
-                    f"p={lb_pvalue:.4f}). The series has dynamics that {order} lag(s) do not "
-                    "describe; the bound may not apply."
-                )
+    # Do the lags describe the series, and are the absolute errors independent?
+    lags_fail = not fit.adequacy["adequate"]
+    margin_lags = fit.adequacy["lags"]
+    margin_p_value = None
+    if 1 <= margin_lags < n_residuals and np.ptp(absolute) > 0:
+        # In units of the largest one, so that the squares neither under- nor overflow
+        margin_p_value = _ljung_box_test(absolute / np.max(absolute), margin_lags)[1]
+    margin_fails = margin_p_value is not None and margin_p_value < _ADEQUACY_LEVEL
+    doubts = []
+    if lags_fail:
+        doubts.append(
+            f"lags {order + 1} to {fit.adequacy['lags']} add to the AR({order}) fit (F test "
+            f"p={fit.adequacy['p_value']:.4f}), so the series has dynamics that "
+            f"{min(max_lag, n // 10)} lag(s) do not describe"
+            if fit.adequacy["checked"]
+            else f"the AR({order}) fit could not be tested for the lags it leaves out"
+        )
+    if margin_fails:
+        doubts.append(
+            f"the absolute residuals are autocorrelated (Ljung-Box p={margin_p_value:.4f}), "
+            "so their mean varies more from sample to sample than the margin allows"
+        )
+    # The margin is a normal approximation to a mean of n_test absolute errors
+    few_forecasts = n_test is not None and n_test < _MIN_ORIGINS
+    if few_forecasts:
+        doubts.append(
+            f"model_mae is the mean of {n_test} forecast error(s), fewer than {_MIN_ORIGINS}, "
+            "so the normal approximation behind the margin is not reliable"
+        )
 
     details = {
         "phi_estimate": float(phi),
         "ar_order": order,
-        "ar_coefficients": [float(c) for c in coefficients[1:]],
+        "max_lag": max_lag,
+        "ar_coefficients": fit.coefficients,
         "sigma_innovation": sigma_innovation,
         "theoretical_mae": theoretical_mae,
         "threshold": threshold,
@@ -2604,36 +3481,66 @@ def gate_theoretical_bounds(
         "n_test": n_test,
         "n_residuals": n_residuals,
         "n_samples": n,
-        "ar1_assumption_warning": ar1_warning,
+        "ar1_assumption_warning": lags_fail,
+        "adequacy_p_value": fit.adequacy["p_value"],
+        "adequacy_lags": fit.adequacy["lags"],
+        "margin_assumption_warning": margin_fails,
+        "margin_p_value": margin_p_value,
+        "few_forecasts_warning": few_forecasts,
     }
-    if ar1_warning_message:
-        details["ar1_assumption_message"] = ar1_warning_message
+    if lags_fail:
+        details["ar1_assumption_message"] = (
+            f"{doubts[0][0].upper()}{doubts[0][1:]}; the bound may not apply."
+        )
 
     below = (
-        f"Model MAE ({model_mae:.4f}) is below the threshold ({threshold:.4f}): the bound "
-        f"of an AR({order}) fit, {theoretical_mae:.4f}, divided by the tolerance {ratio:g}, "
-        f"less a sampling margin of {margin:.4f}"
+        f"Model MAE ({model_mae:.4g}) is below the threshold ({threshold:.4g}): the bound "
+        f"of an AR({order}) fit, {theoretical_mae:.4g}, divided by the tolerance {ratio:g}, "
+        f"less a sampling margin of {margin:.4g}"
     )
-    if model_mae < threshold and ar1_warning:
-        return GateResult(
+    result: GateResult
+    if threshold <= 0 < limit and model_mae < limit:
+        result = GateResult(
             name="theoretical_bounds",
-            status=GateStatus.WARN,
+            status=GateStatus.SKIP,
             message=(
-                f"{below}. The residuals of that fit are autocorrelated, so its lags do "
-                f"not describe this series and the bound may not apply"
+                f"Model MAE ({model_mae:.4g}) is below the bound over the tolerance "
+                f"({limit:.4g}), but the sampling margin ({margin:.4g}) is at least as large: "
+                f"with {n_residuals} training residuals and n_test={n_test} no MAE could "
+                f"HALT, so the gate cannot tell"
             ),
             metric_value=model_mae,
             threshold=threshold,
             details=details,
             recommendation=(
-                "A model that uses dynamics the autoregression misses (a long lag, a season) "
-                "can honestly fall below this bound. Compare the model with a time-series "
-                "model that has those terms, and check the features for leakage."
+                "Evaluate the model on more forecasts and pass their number as n_test."
             ),
         )
-
-    if model_mae < threshold:
-        return GateResult(
+    elif model_mae < threshold and doubts:
+        advice = []
+        if lags_fail or margin_fails:
+            advice.append(
+                "A model that uses dynamics the autoregression misses (a long lag, a season) "
+                "can honestly fall below this bound: set max_lag to the length of the season "
+                "or more, or compare the model with a time-series model that has those terms."
+            )
+        if few_forecasts:
+            advice.append(
+                f"Evaluate the model on at least {_MIN_ORIGINS} forecasts and pass their "
+                "number as n_test."
+            )
+        tail = "the bound may not apply" if lags_fail or margin_fails else "this is no HALT"
+        result = GateResult(
+            name="theoretical_bounds",
+            status=GateStatus.WARN,
+            message=f"{below}. But {'; and '.join(doubts)}: {tail}",
+            metric_value=model_mae,
+            threshold=threshold,
+            details=details,
+            recommendation=" ".join([*advice, "Check the features for leakage as well."]),
+        )
+    elif model_mae < threshold:
+        result = GateResult(
             name="theoretical_bounds",
             status=GateStatus.HALT,
             message=below,
@@ -2647,21 +3554,39 @@ def gate_theoretical_bounds(
                 "A model with another regressor can honestly fall below this bound."
             ),
         )
+    else:
+        # PASS - model MAE is plausible
+        status_msg = "Model MAE is within theoretical bounds"
+        if lags_fail:
+            status_msg += " (note: the series depends on lags the autoregression leaves out)"
+        if margin_fails:
+            status_msg += " (note: the absolute residuals are autocorrelated)"
+        result = GateResult(
+            name="theoretical_bounds",
+            status=GateStatus.PASS,
+            message=status_msg,
+            metric_value=model_mae,
+            threshold=threshold,
+            details=details,
+            recommendation="",
+        )
 
-    # PASS - model MAE is plausible
-    status_msg = "Model MAE is within theoretical bounds"
-    if ar1_warning:
-        status_msg += " (note: the residuals of the autoregression are autocorrelated)"
-
-    return GateResult(
-        name="theoretical_bounds",
-        status=GateStatus.PASS,
-        message=status_msg,
-        metric_value=model_mae,
-        threshold=threshold,
-        details=details,
-        recommendation="",
-    )
+    if (
+        tolerance is not None
+        and math.isfinite(ratio)
+        and tolerance >= 1
+        and result.status in (GateStatus.HALT, GateStatus.WARN)
+    ):
+        warnings.warn(
+            f"gate_theoretical_bounds: tolerance={tolerance!r} is read as a ratio (the gate "
+            f"can HALT below bound / tolerance, less the sampling margin), and this result "
+            f"is {result.status.name}. Through 2.5.0 a tolerance of 1 or more could not "
+            f"HALT; pass tolerance=float('inf') to switch the HALT off. This notice is "
+            f"given until 3.0.0.",
+            FutureWarning,
+            stacklevel=2,
+        )
+    return result
 
 
 # =============================================================================
@@ -2690,8 +3615,9 @@ def run_gates(
 
     Example
     -------
+    >>> actuals = np.cumsum(np.random.default_rng(0).standard_normal(200))
     >>> results = [
-    ...     gate_suspicious_improvement(model_metric=0.8, baseline_metric=1.0),
+    ...     gate_suspicious_improvement(model_metric=0.8, baseline_metric=1.0, actuals=actuals),
     ...     gate_temporal_boundary(train_end_idx=99, test_start_idx=105, horizon=5),
     ... ]
     >>> report = run_gates(results)
@@ -2859,25 +3785,41 @@ def run_gates_stratified(
     - FLAT direction regime may have artificially good metrics
     - Per-regime sample sizes affect reliability
 
-    Each regime's improvement is judged against what a forecast from the
-    series' own past gains over persistence, estimated from the whole of
-    ``actuals`` (``gate_suspicious_improvement`` with ``actuals``), when the
-    series has at least 31 rows; a shorter series is judged against the two
-    thresholds directly.
+    **What a regime is judged against.** An autoregression (order by AIC, at
+    most 10 lags) is fitted once to the whole of ``actuals``, and each regime's
+    improvement is compared with what that forecast from the series' own past
+    gains over persistence *on the rows of that regime*, by the rule of
+    ``gate_suspicious_improvement``. One expectation for the whole series
+    would be wrong in both directions: a correct forecast gains more in one
+    regime than in another, and a leak confined to a regime where little can
+    be gained would pass. ``details["expectation_from"]`` is ``"regime"``;
+    ``"series"`` when persistence has no error on the regime's scored rows;
+    or ``"thresholds"`` when the series has 31 rows or fewer and the regime is
+    judged against the two thresholds directly. ``details["expectation_rows"]``
+    is the number of rows the expectation rests on.
 
-    A regime is a subset of rows, so a per-regime improvement is noisier than
-    the overall one, and the report takes the worst of several. For the exact
-    conditional mean of an AR(1), in 4,000 series per case, the report was HALT
-    in at most 0.1% of series, and WARN in 15.6% of series of 200 rows and 4.3%
-    of series of 500 rows at coefficient 0, in 6.4% and 0.2% at coefficient
-    0.3, and in 2.5% and 0.0% at coefficient 0.5.
+    Measured over 4,000 series per case
+    (``docs/audits/evidence_2.6.0/gates/suspicious_improvement_oracle.py``).
+    For the exact conditional mean of an AR(1) with coefficient 0, 0.3, 0.5 or
+    0.9 and 200 or 500 rows the report was HALT in 0.0% of series and WARN in
+    0.0%, and for a forecast with half its weight on the outcome it was HALT
+    in 99.7% to 99.9%. With regimes that depend on the previous value (white
+    noise of 5,000 rows, regimes by the size of the previous value) the
+    forecast 0 was HALT in 0.0%, and a leak in one regime only in 99.7%.
+
+    The function has no ``max_lag``. On a series with a season longer than 10
+    rows a regime gets WARN where it would get HALT. A series too short for
+    its season is not always seen: of weekly series of 62 rows, which leave 6
+    lags, the best forecast was HALT in 15.1% and WARN in 81.4%.
 
     .. versionchanged:: 2.6.0
-       The per-regime gate allows for the persistence of the series. In 2.5.0
-       it compared each regime's improvement with 20% directly, and the report
-       was HALT for the conditional mean above in 100% of series at coefficient
-       0 and in 85% to 87% at coefficient 0.3.
-
+       Each regime is judged against what the series' own past predicts on its
+       rows, and the per-regime ``details`` gain ``expectation_from`` and
+       ``expectation_rows``. In 2.5.0 each regime's improvement was compared
+       with 20% directly: the report was HALT for the conditional mean above
+       in 100.0% of series at coefficient 0, in 85.2% to 86.6% at coefficient
+       0.3, and in 100.0% of the white-noise series with regimes by the
+       previous value.
 
     .. versionchanged:: 2.5.0
        Three corrections. The persistence error of a regime is
@@ -2897,7 +3839,7 @@ def run_gates_stratified(
     >>> actuals = rng.standard_normal(200)
     >>> predictions = actuals + rng.standard_normal(200) * 0.3
     >>> overall = [
-    ...     gate_suspicious_improvement(model_metric=0.8, baseline_metric=1.0),
+    ...     gate_suspicious_improvement(model_metric=0.8, baseline_metric=1.0, actuals=actuals),
     ... ]
     >>> report = run_gates_stratified(
     ...     overall, actuals, predictions, regimes="auto"
@@ -2963,6 +3905,14 @@ def run_gates_stratified(
     # Identify masked regimes
     masked_regimes = [r for r, c in regime_counts.items() if c < min_n_per_regime]
 
+    # What the series' own past predicts, fitted once to the consecutive series. A
+    # series too short for it is judged against the two thresholds.
+    reference = (
+        _own_past_reference(_real_series("actuals", actuals), 1, "MAE", 10)
+        if len(actuals) > _MIN_ORIGINS
+        else None
+    )
+
     # Run numeric gates per-regime
     by_regime: dict[str, ValidationReport] = {}
     unique_regimes = [r for r in np.unique(masked_labels) if r != "MASKED"]
@@ -2980,16 +3930,42 @@ def run_gates_stratified(
         # Run numeric gates
         regime_gates: list[GateResult] = []
 
-        # gate_suspicious_improvement, against the forecast from the series' own past
-        # when the series is long enough to estimate its persistence
+        # The rule of gate_suspicious_improvement, against the forecast from the series'
+        # own past on the rows of this regime when the series is long enough for one
         if regime_persistence_mae > 0:
-            improvement_result = gate_suspicious_improvement(
-                model_metric=regime_model_mae,
-                baseline_metric=regime_persistence_mae,
-                threshold=improvement_threshold,
-                warn_threshold=warning_threshold,
-                actuals=actuals if len(actuals) >= 31 else None,
-            )
+            regime_details: dict[str, Any] = {
+                "model_mae": regime_model_mae,
+                "baseline_mae": regime_persistence_mae,
+                "improvement_ratio": 1 - regime_model_mae / regime_persistence_mae,
+                "regime": str(regime),
+                "n_rows": int(regime_rows.sum()),
+            }
+            ratio, source, rows_used = math.nan, "thresholds", 0
+            if reference is not None:
+                # The reference has no error for the first rows, which serve as lags
+                scored = regime_rows[reference.first_row - 1 :]
+                ratio, source, rows_used = reference.ratio(scored), "regime", int(scored.sum())
+                if math.isnan(ratio):
+                    ratio, source = reference.ratio(), "series"
+                    rows_used = len(reference.errors)
+            if reference is None or math.isnan(ratio):
+                improvement_result = _improvement_against_thresholds(
+                    regime_model_mae,
+                    regime_persistence_mae,
+                    improvement_threshold,
+                    warning_threshold,
+                    {**regime_details, "expectation_from": "thresholds"},
+                )
+            else:
+                improvement_result = _improvement_against_own_past(
+                    regime_model_mae,
+                    regime_persistence_mae,
+                    improvement_threshold,
+                    warning_threshold,
+                    {**regime_details, "expectation_from": source, "expectation_rows": rows_used},
+                    reference,
+                    ratio,
+                )
             # Add regime context to message
             improvement_result = GateResult(
                 name=improvement_result.name,
@@ -2997,11 +3973,7 @@ def run_gates_stratified(
                 message=f"[{regime}] {improvement_result.message}",
                 metric_value=improvement_result.metric_value,
                 threshold=improvement_result.threshold,
-                details={
-                    **improvement_result.details,
-                    "regime": str(regime),
-                    "n_rows": int(regime_rows.sum()),
-                },
+                details=improvement_result.details,
                 recommendation=improvement_result.recommendation,
             )
             regime_gates.append(improvement_result)

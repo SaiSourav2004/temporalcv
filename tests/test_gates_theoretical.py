@@ -351,14 +351,18 @@ class TestTheoreticalBoundsAdversarial:
         # Large MAE is not suspicious
         assert result.status == GateStatus.PASS
 
-    def test_negative_mae_halts(self):
-        """Negative MAE is physically impossible, should HALT."""
+    def test_negative_mae_is_refused(self):
+        """
+        A mean absolute error cannot be negative: the argument is wrong, not the model.
+
+        Through 2.5.0 the gate HALTed, and with a wide sampling margin (a threshold
+        below zero) it passed: a status either way for a number that is not an MAE.
+        """
         rng = np.random.default_rng(42)
         y_train = rng.standard_normal(100)
-        result = gate_theoretical_bounds(-1.0, y_train)
 
-        # Negative MAE is below any positive theoretical threshold → HALT
-        assert result.status == GateStatus.HALT
+        with pytest.raises(ValueError, match="model_mae must be >= 0"):
+            gate_theoretical_bounds(-1.0, y_train, n_test=50)
 
 
 # =============================================================================

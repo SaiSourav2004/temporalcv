@@ -68,6 +68,10 @@ print(result.status)   # GateStatus.HALT
 print(result.message)  # "Model 23.6% better than baseline (max: 20%)"
 ```
 
+This is the fixed rule, which assumes a series close to a random walk. From 2.6.0 a call without
+the series gives a `FutureWarning`; pass `actuals=y`, as shown below, and it will be required in
+3.0.0.
+
 ---
 
 ## Calibrating the Threshold
@@ -85,9 +89,12 @@ The 20% threshold is [T3] (assumption needing justification). You may need to ad
 
 ### When the Series Has Little Persistence
 
-Do not raise the threshold by hand: pass the series. On a series with a lag-1 autocorrelation
-of φ the best forecast improves on persistence by `1 - sqrt((1 + φ) / 2)`, which is 13% at
-φ = 0.5 and 29% at φ = 0, so the fixed 20% HALTs a correct model whenever φ is below about 0.28.
+Do not raise the threshold by hand: pass the series. For a Gaussian AR(1) with coefficient φ,
+forecast one step ahead, the best forecast improves on persistence by `1 - sqrt((1 + φ) / 2)` in
+MAE and in RMSE, which is 13% at φ = 0.5 and 29% at φ = 0, so the fixed 20% HALTs a correct model
+whenever φ is below about 0.28. In MSE the improvement is `(1 - φ) / 2`: 25% at φ = 0.5 and 50% at
+φ = 0, above 20% whenever φ is below 0.6. For other series, horizons and error distributions there
+is no such formula, and the gate estimates the number from the series.
 
 ```python
 result = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)

@@ -61,6 +61,21 @@ Then leave the features out one at a time: the
 [leakage tutorial](tutorials/leakage_detection.md#finding-the-leaky-feature) shows the code.
 `gate_signal_verification()` does not answer this question, because it HALTs on honest signal too.
 
+### "A gate gives WARN and says the series depends on values further back"
+
+**Problem**: `gate_suspicious_improvement` or `gate_theoretical_bounds` gives WARN where you expected
+HALT or PASS, or `gate_residual_diagnostics` says that the test of the mean is inconclusive.
+
+**Explanation**: The three gates fit an autoregression of at most `max_lag` lags (default 10) to
+learn what the series' own past predicts. A season longer than that, 12 months for example, is not
+in the fit, and what the gate concludes from the fit would be wrong: so it tests the fit for the lags
+it leaves out, and does not HALT when the test rejects.
+
+**Solution**: Pass `max_lag` equal to the length of the season or more. The fit uses at most one
+lag per ten rows, so a season of 12 needs at least 120 rows. `gate_residual_diagnostics` can also be
+inconclusive because the residuals trend or wander (a unit root is not rejected): look at a plot of
+them before reading any test of their mean.
+
 ### "Why does gate_signal_verification HALT?"
 
 **Not a problem**: the model has signal, which is expected of a model that works. The gate compares the

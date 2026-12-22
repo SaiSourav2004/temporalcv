@@ -128,7 +128,7 @@ from temporalcv.gates import gate_suspicious_improvement, gate_temporal_boundary
 
 # Both errors on the same walk-forward test rows
 report = run_gates([
-    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_suspicious_improvement(model_mae, persistence_mae, actuals=y),
     gate_temporal_boundary(train[-1], test[0], horizon=1),
 ])
 

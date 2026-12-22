@@ -99,7 +99,7 @@ from temporalcv import run_gates
 from temporalcv.gates import gate_suspicious_improvement, gate_temporal_boundary
 
 report = run_gates([
-    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_suspicious_improvement(model_mae, persistence_mae, actuals=y),
     gate_temporal_boundary(train_end_idx=train[-1], test_start_idx=test[0], horizon=1),
 ])
 if report.status == "HALT":

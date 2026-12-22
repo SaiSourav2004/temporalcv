@@ -107,12 +107,17 @@ class TestTheoreticalBoundsBasic:
         # With a ratio of 2, the gate can HALT only below half the bound: PASS
         result_2 = gate_theoretical_bounds(model_mae, y, tolerance=2.0, n_test=100)
         assert result_2.status == GateStatus.PASS
-        assert result_2.threshold == pytest.approx(theoretical / 2.0 - margin)
+        assert result_2.threshold == pytest.approx(theoretical / 2.0 - result_2.details["margin"])
+        # The sampling error of bound / 2 is half that of the bound: a narrower margin
+        assert result_2.details["margin"] < margin
 
-        # With a ratio of 1, only the sampling margin is left: HALT
-        result_1 = gate_theoretical_bounds(model_mae, y, tolerance=1.0, n_test=100)
+        # With a ratio of 1, only the sampling margin is left: HALT. A tolerance of 1 or
+        # more could not HALT through 2.5.0, so this HALT comes with a notice.
+        with pytest.warns(FutureWarning, match="could not HALT"):
+            result_1 = gate_theoretical_bounds(model_mae, y, tolerance=1.0, n_test=100)
         assert result_1.status == GateStatus.HALT
-        assert result_1.threshold == pytest.approx(theoretical - margin)
+        assert result_1.threshold == pytest.approx(theoretical - result_1.details["margin"])
+        assert result_1.details["margin"] > margin
 
 
 class TestTheoreticalBoundsTheory:
@@ -195,7 +200,9 @@ class TestTheoreticalBoundsTheory:
         theoretical = result.details["theoretical_mae"]
 
         assert result.details["ar_order"] == 0
-        assert theoretical == pytest.approx(float(np.mean(np.abs(y - y.mean()))), rel=1e-12)
+        # About the median: the forecast with the smallest absolute error
+        assert theoretical == pytest.approx(float(np.mean(np.abs(y - np.median(y)))), rel=1e-12)
+        assert theoretical <= float(np.mean(np.abs(y - y.mean())))
         assert sigma == pytest.approx(float(np.std(y, ddof=1)), rel=1e-12)
         # Near the Gaussian value, and never above the standard deviation
         assert theoretical == pytest.approx(sigma * np.sqrt(2 / np.pi), rel=0.10)
@@ -203,7 +210,7 @@ class TestTheoreticalBoundsTheory:
 
 
 class TestAR1AssumptionWarning:
-    """Tests for AR(1) assumption checking via Ljung-Box."""
+    """Tests of the check that the fitted lags describe the series (an F test on further lags)."""
 
     def test_ar1_data_no_warning(self) -> None:
         """
@@ -268,7 +275,7 @@ class TestAR1AssumptionWarning:
         assert result.details["ar1_assumption_warning"] is True
         assert "ar1_assumption_message" in result.details
         assert result.status == GateStatus.PASS
-        assert "autocorrelated" in result.message
+        assert "lags the autoregression leaves out" in result.message
 
     def test_below_the_threshold_with_the_warning_is_warn_not_halt(self) -> None:
         """The bound may not apply to a series the fit does not describe."""

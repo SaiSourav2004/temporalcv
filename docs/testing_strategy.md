@@ -183,7 +183,7 @@ def test_full_validation_workflow():
     """End-to-end: gates → CV → metrics → DM test."""
     # 1. Run gates
     gates = [
-        gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0),
+        gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0, actuals=y),
         gate_temporal_boundary(train_end_idx=99, test_start_idx=101, horizon=1),
     ]
     report = run_gates(gates)

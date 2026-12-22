@@ -30,7 +30,9 @@ Example
 'HALT'
 >>>
 >>> # The report to stop on: is the gain over the baseline plausible?
->>> report = run_gates([gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0)])
+>>> report = run_gates(
+...     [gate_suspicious_improvement(model_metric=0.95, baseline_metric=1.0, actuals=y)]
+... )
 >>> report.status
 'PASS'
 

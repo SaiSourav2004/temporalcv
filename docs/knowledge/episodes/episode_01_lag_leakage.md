@@ -98,7 +98,9 @@ def test_centred_mean_is_implausible():
             predicted = Ridge().fit(X[train], y[train]).predict(X[test])
             model_errors.extend(np.abs(y[test] - predicted))
             naive_errors.extend(np.abs(y[test] - lags[test, 0]))
-        return gate_suspicious_improvement(np.mean(model_errors), np.mean(naive_errors))
+        return gate_suspicious_improvement(
+            np.mean(model_errors), np.mean(naive_errors), actuals=y
+        )
 
     assert improvement_gate(lags).status == GateStatus.PASS
     assert improvement_gate(np.column_stack([lags, centred])).status == GateStatus.HALT
