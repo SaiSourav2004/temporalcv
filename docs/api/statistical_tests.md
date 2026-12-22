@@ -451,9 +451,9 @@ zero in every period where the differential is not) is left out, with a warning:
 statistic has one degree of freedom for each product that varies, and `q` says how many.
 
 **Precision.** Each error is taken as known to one unit in its last place, as in `dm_test`. A
-period whose loss differential is within that precision of zero counts as zero, as a response
-and as an instrument; where every period tested is such a period, the result is that of
-identical errors (statistic 0, p-value 1.0) with a warning.
+period whose loss differential is within that precision of zero counts as zero, as a response,
+as an instrument and in the mean; where every period tested is such a period, the result is
+that of identical errors (statistic 0, p-value 1.0, `q` 0) with a warning.
 
 **Errors of multi-step forecasts.** For forecasts made `h` periods ahead, pass `horizon=h`.
 Two things then change, as in section 3.3 of Giacomini and White's working paper (April 2003):
@@ -469,9 +469,10 @@ Two things then change, as in section 3.3 of Giacomini and White's working paper
 The test needs ten periods for each coefficient among the `n − (horizon − 1)` periods that the
 horizon leaves, and a horizon below the number of periods tested.
 
-At `horizon=1` this is `n · R²`, and the statistic and p-value of 2.5.0 do not change, except
-where products are collinear in the sample, or the losses differ only in their last digits.
-`mean_loss_diff` no longer includes the first `n_lags` periods.
+At `horizon=1` this is `n · R²`, and the statistic and the two-sided p-value of 2.5.0 do not
+change, except where products are collinear in the sample, or the losses differ only in their
+last digits. `mean_loss_diff` no longer includes the first `n_lags` periods, and the one-sided
+p-values follow its sign.
 
 Rejection rates at the 5% level when the hypothesis holds (`n_lags=1`, squared loss, errors
 that are moving averages of order `h − 1`; 10,000 samples per cell;

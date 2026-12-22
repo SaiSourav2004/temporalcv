@@ -25,8 +25,10 @@ the acceptance line of #124 is "size 2–5% at h = 4 for n = 100 to 2,000 on E3'
 - **Also in this branch, at every horizon:** `GWTestResult.q` is the number of products that
   vary (release 2.5.0 compared the statistic with χ²(1 + `n_lags`) even where a product was
   zero in every period); a period whose loss differential is within the precision of the
-  losses of zero counts as zero; `mean_loss_diff` and the direction of the one-sided
-  alternatives are those of the periods tested; `n_lags` needs ten periods per coefficient
+  losses of zero counts as zero; each column of products is formed relative to its own
+  largest product, so that a product far smaller than those of another column does not
+  vanish; `mean_loss_diff` and the direction of the one-sided alternatives are those of the
+  periods tested; `n_lags` needs ten periods per coefficient
   among those the horizon leaves, and `horizon` must be below the number of periods tested.
 
 ## 1. Rejection rates when the hypothesis holds
@@ -42,8 +44,8 @@ PYTHONPATH=<source tree> python docs/audits/evidence_2.6.0/gw_multistep/gw_size.
 
 Two independent moving averages of order `h − 1` of standard normal shocks, with weights 1
 (`H0_flat`) or `0.8 ** j` (`H0_decay`) that are not normalized, squared loss, `n_lags=1`,
-10,000 samples per cell (standard error 0.0022 at 0.05). The column `as_one_step` is `gw_test(e1, e2)`, all that 2.5.0 offers; `horizon` is
-`gw_test(e1, e2, horizon=h)`.
+10,000 samples per cell (standard error 0.0022 at 0.05). The column `as_one_step` is
+`gw_test(e1, e2)`, all that 2.5.0 offers; `horizon` is `gw_test(e1, e2, horizon=h)`.
 
 | h | n = 100 | n = 250 | n = 500 | n = 2,000 | `as_one_step` |
 |---|---|---|---|---|---|
@@ -117,8 +119,9 @@ ten of them are also written out as numbers.
   test when the mean loss differential has the stated sign. The mean is now that of the
   periods tested; 2.5.0 included the first `n_lags` periods, which are instruments only.
 - **Products that do not vary lose their degree of freedom.** A singular `Ω` on all the
-  products is not by itself a reason for Bartlett weights: the directions in which `Γ_0` is
-  zero are left out first, and the weights are chosen on the others.
+  products is not by itself a reason for Bartlett weights: the directions in which the
+  products do not vary are left out first (from the singular values of the products, the
+  rank that `np.linalg.lstsq` finds at `h = 1`), and the weights are chosen on the others.
 - **Not taken:** a guard on the cost of the lag covariances. Their computation is
   `O(n · h · q²)`, the cost of the estimator; `dm_test` has the same order at a horizon.
 - **No warning for long horizons.** Where there are few observations for each step the test is

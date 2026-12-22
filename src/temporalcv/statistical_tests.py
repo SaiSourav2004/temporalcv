@@ -251,7 +251,8 @@ class GWTestResult:
     q : int
         Degrees of freedom: the number of products of instruments and loss
         differential, 1 + n_lags, less those that are combinations of the others
-        in the sample (since 2.6.0; 1 + n_lags before)
+        in the sample, and 0 where the loss differential is zero in every period
+        tested (since 2.6.0; 1 + n_lags in every case before)
     loss : str
         Loss function used ("squared" or "absolute")
     alternative : str
@@ -2116,21 +2117,35 @@ def dm_test(
 # =============================================================================
 
 
-def _columns_over_largest_power(x: np.ndarray) -> np.ndarray:
+def _products_over_largest_power(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """
-    Each column of ``x`` divided by the power of two just above its largest magnitude.
+    ``a * b`` divided by the power of two just above its largest magnitude.
 
-    Exact, but for values below ``2**-1022`` of the column's largest. A column of zeros
-    stays as it is.
+    Each product is formed from the mantissas and the exponents of its factors, so that
+    none is lost below the smallest float: a product loses digits only where it is below
+    ``2**-1022`` of the largest. Where no product of ``a * b`` falls below ``2**-1022`` or
+    overflows, the result is that product divided by the power of two, bit for bit (the
+    mantissas are multiplied with one rounding, as the floats are). Zeros where every
+    product is zero.
 
     Examples
     --------
+    Products of ``2**-1200`` and of 0, which ``a * b`` gives as 0 and 0:
+
     >>> import numpy as np
-    >>> _columns_over_largest_power(np.array([[3.0, 0.0], [-1.0, 0.0]])).tolist()
-    [[0.75, 0.0], [-0.25, 0.0]]
+    >>> tiny = np.array([2.0**-600, 2.0**-600])
+    >>> _products_over_largest_power(tiny, np.array([2.0**-600, 0.0])).tolist()
+    [0.5, 0.0]
     """
-    exponents = np.frexp(np.max(np.abs(x), axis=0))[1]
-    return np.asarray(np.ldexp(x, -exponents))
+    mantissa_a, exponent_a = np.frexp(a)
+    mantissa_b, exponent_b = np.frexp(b)
+    mantissa = mantissa_a * mantissa_b  # in [0.25, 1) in magnitude, or zero
+    exponent = exponent_a + exponent_b
+    nonzero = mantissa != 0.0
+    if not np.any(nonzero):
+        return np.zeros(mantissa.shape)
+    largest = int(np.max(exponent[nonzero] + np.frexp(mantissa[nonzero])[1]))
+    return np.asarray(np.ldexp(mantissa, exponent - largest))
 
 
 @_underflow_ignored
@@ -2146,10 +2161,11 @@ def _gw_products(d: np.ndarray, n_lags: int, horizon: int) -> np.ndarray:
     Each column is then divided by its root mean square. That changes neither the
     R-squared of the regression of one on the columns nor the Wald statistic, and it
     makes both independent of the unit of ``d``. A column of zeros stays as it is.
-    Before the products are taken, the responses and each instrument, and then each
-    column of products, are divided by the power of two above their largest value: no
-    square of the root mean square overflows, and one that vanishes is below
-    ``2**-1022`` of the column's largest.
+    Before that, each column is taken relative to the power of two above its largest
+    product, formed from the mantissas and exponents of the factors
+    (``_products_over_largest_power``): no product vanishes unless it is below
+    ``2**-1022`` of its column's largest, and no square of the root mean square
+    overflows.
 
     Parameters
     ----------
@@ -2177,11 +2193,10 @@ def _gw_products(d: np.ndarray, n_lags: int, horizon: int) -> np.ndarray:
            [4., 8.]])
     """
     first = horizon + n_lags - 1
-    factors = [d[first:]] + [d[first - horizon - k : d.size - horizon - k] for k in range(n_lags)]
-    factors_array = _columns_over_largest_power(np.column_stack(factors))
-    current = factors_array[:, :1]
-    instruments = np.column_stack([np.ones(current.size), factors_array[:, 1:]])
-    products = _columns_over_largest_power(current * instruments)
+    current = d[first:]
+    instruments = [np.ones(current.size)]
+    instruments += [d[first - horizon - k : d.size - horizon - k] for k in range(n_lags)]
+    products = np.column_stack([_products_over_largest_power(current, z) for z in instruments])
     scale = np.sqrt(np.mean(products**2, axis=0))
     return np.asarray(products / np.where(scale > 0.0, scale, 1.0))
 
@@ -2240,17 +2255,20 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int]:
     weights that tend to one. At ``horizon = 1`` this is ``n`` times the uncentered
     R-squared of the regression of one on the columns.
 
-    Directions in which the products do not vary at all, combinations of the columns
-    that are zero in every row (instruments that are collinear in the sample), are
-    left out first: they are the null space of ``Gamma_0``, a matrix of mean products
-    whose eigenvalues there are not above their rounding error. The statistic has one
-    degree of freedom for each direction kept.
+    Directions in which the products do not vary, combinations of the columns that are
+    zero in every row (instruments that are collinear in the sample), are left out
+    first: the right singular vectors of ``products`` whose singular values are not
+    above ``eps * max(n, q)`` times the largest, the rank that ``np.linalg.lstsq`` finds
+    at horizon 1. The products are expressed along the directions kept, each scaled to a
+    mean square of one, so that ``Gamma_0`` is the identity. The statistic does not
+    depend on the coordinates of the products, and a direction of small variance is
+    resolved from the products themselves, not from their squares in ``Gamma_0``.
 
     With unit weights ``Omega`` need not be positive definite on the directions kept.
     When its smallest eigenvalue there is not above the rounding error, the Bartlett
     weights ``1 - j / horizon`` are used, which cannot give a negative eigenvalue, and
     the second returned value is ``True``; a direction in which that matrix is zero is
-    left out as well.
+    left out as well. The statistic has one degree of freedom for each direction left.
 
     Parameters
     ----------
@@ -2293,31 +2311,32 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int]:
     """
     n, q = products.shape
     eps = float(np.finfo(float).eps)
-    zbar = products.mean(axis=0)
+    _, singular, rows = np.linalg.svd(products, full_matrices=False)
+    varying = singular > max(n, q) * eps * singular[0]
+    if not np.any(varying):
+        return 0.0, False, 0  # a loss differential of zero: nothing to weigh
+    # Along the directions kept, each of mean square one: there Gamma_0 is the identity
+    white = products @ (rows[varying].T * (np.sqrt(n) / singular[varying]))
+    zbar = white.mean(axis=0)
     # einsum and not a matrix product: for two or three columns the threads of the
     # linear algebra library cost more than the sums themselves.
-    gammas = [np.einsum("ti,tj->ij", products[j:], products[: n - j]) / n for j in range(horizon)]
-
-    # The columns have root mean square one, so the diagonal of Gamma_0 is one or zero,
-    # and these bounds on the rounding error of an eigenvalue need no scale.
-    values, vectors = np.linalg.eigh(gammas[0])
-    basis = vectors[:, values > q * n * eps]
-    if basis.shape[1] == 0:
-        return 0.0, False, 0  # a loss differential of zero: nothing to weigh
-    rounding = q * (2 * horizon - 1) * n * eps
+    gammas = [np.einsum("ti,tj->ij", white[j:], white[: n - j]) / n for j in range(horizon)]
+    # Gamma_0 is the identity, so this bound on the rounding error of an eigenvalue
+    # needs no scale.
+    rounding = white.shape[1] * (2 * horizon - 1) * n * eps
 
     def omega(weights: np.ndarray) -> np.ndarray:
         total = np.array(gammas[0], dtype=float)
         for j in range(1, horizon):
             total += weights[j] * (gammas[j] + gammas[j].T)
-        return np.asarray(basis.T @ total @ basis)
+        return total
 
     eigenvalues, directions = np.linalg.eigh(omega(np.ones(horizon)))
     used_bartlett = horizon > 1 and bool(eigenvalues[0] <= rounding)
     if used_bartlett:
         eigenvalues, directions = np.linalg.eigh(omega(1.0 - np.arange(horizon) / horizon))
     keep = eigenvalues > rounding
-    along = directions.T @ (basis.T @ zbar)
+    along = directions.T @ zbar
     statistic = float(n * np.sum(along[keep] ** 2 / eigenvalues[keep]))
     return statistic, used_bartlett, int(np.count_nonzero(keep))
 
@@ -2426,21 +2445,22 @@ def gw_test(
 
     Products that are combinations of the others in the sample (instruments
     that are collinear, or a lagged differential that is zero in every period
-    where the differential is not) are left out: the directions in which Γ_0
-    has no variance, an eigenvalue not above q × n × machine epsilon for
-    products scaled to a mean square of one. The statistic has one degree of
-    freedom for each direction kept, and the function warns when that is fewer
-    than q = 1 + τ. On the directions kept, Ω with unit weights need not be
+    where the differential is not) are left out: the directions of a singular
+    value of the products not above max(n, q) × machine epsilon times the
+    largest, the rank that the least-squares routine finds at h = 1. The
+    statistic has one degree of freedom for each direction kept, and the
+    function warns when that is fewer than q = 1 + τ. On the directions kept,
+    scaled so that Γ_0 is the identity, Ω with unit weights need not be
     positive definite. The function then warns and uses the Bartlett weights
     1 - j/h for that call, and leaves out a direction in which even that matrix
-    has no variance (an eigenvalue not above q × (2h - 1) × n × machine
-    epsilon).
+    has no variance (an eigenvalue not above the number of directions ×
+    (2h - 1) × n × machine epsilon).
 
     Each error is taken as known to one unit in its last place, as in
     ``dm_test``. A period whose loss differential is within that precision of
-    zero counts as zero, as a response and as an instrument. Where every period
-    tested is such a period, the result is that of identical errors: a
-    statistic of 0 and a p-value of 1.0, with a warning.
+    zero counts as zero, as a response, as an instrument and in the mean. Where
+    every period tested is such a period, the result is that of identical
+    errors: a statistic of 0 and a p-value of 1.0, with a warning.
 
     **Measured rejection rates** at the 5% level when the hypothesis holds, with
     ``n_lags=1`` and squared loss. The errors are moving averages of order
@@ -2578,15 +2598,6 @@ def gw_test(
             f"n_lags must be <= 10 to avoid overfitting, got {n_lags}. "
             "For more lags, use custom regression."
         )
-    # Ten periods for each coefficient of the regression, among the periods that the
-    # horizon leaves: the first horizon - 1 have no instrument at any lag.
-    if n_original - (horizon - 1) < 10 * (n_lags + 1):
-        raise ValueError(
-            f"n_lags={n_lags} too large for n={n_original} at horizon={horizon}. "
-            f"Need n - (horizon - 1) >= 10 * (n_lags + 1) = {10 * (n_lags + 1)} "
-            "to avoid overfitting."
-        )
-
     # The first horizon + n_lags - 1 periods have no full set of instruments.
     first = horizon + n_lags - 1
     n_effective = n_original - first
@@ -2599,6 +2610,14 @@ def gw_test(
             f"Original n={n_original}, n_lags={n_lags}, horizon={horizon}. "
             f"Consider: (1) increasing sample size, (2) reducing n_lags."
         )
+    # Ten periods for each coefficient of the regression, among the periods that the
+    # horizon leaves: the first horizon - 1 have no instrument at any lag.
+    if n_original - (horizon - 1) < 10 * (n_lags + 1):
+        raise ValueError(
+            f"n_lags={n_lags} too large for n={n_original} at horizon={horizon}. "
+            f"Need n - (horizon - 1) >= 10 * (n_lags + 1) = {10 * (n_lags + 1)} "
+            "to avoid overfitting."
+        )
     if horizon >= n_effective:
         raise ValueError(
             f"horizon={horizon} must be below the number of periods that have all their "
@@ -2610,17 +2629,17 @@ def gw_test(
     # and then the differential, are divided by powers of two, which is exact. The
     # statistic does not depend on the unit. Positive = model 1 has higher loss (worse).
     differential = _scaled_loss_differential(errors_1, errors_2, loss)
-    # The mean over the periods tested: the moment of the constant instrument, and the
-    # direction of the one-sided alternatives.
-    d_bar = differential.in_loss_units(_centred(differential.values[first:]).mean)
 
     # Losses equal up to their precision are equal losses. In a period where the
-    # differential is not above its uncertainty it is taken as zero, as a response and as
-    # an instrument: computed, it would be rounding.
+    # differential is not above its uncertainty it is taken as zero, as a response, as
+    # an instrument and in the mean: computed, it would be rounding.
     d = differential.values
     magnitude = np.abs(d)
     if np.any((magnitude > 0.0) & (magnitude <= differential.uncertainty_max)):
         d = np.where(magnitude <= differential.uncertainty(), 0.0, d)
+    # The mean over the periods tested: the moment of the constant instrument, and the
+    # direction of the one-sided alternatives.
+    d_bar = differential.in_loss_units(_centred(d[first:]).mean)
 
     q = 1 + n_lags
     if not np.any(d[first:]):
@@ -2639,7 +2658,7 @@ def gw_test(
             r_squared=0.0,
             n=n_effective,
             n_lags=n_lags,
-            q=q,
+            q=0,  # no product varies
             loss=loss,
             alternative=alternative,
             mean_loss_diff=d_bar,
@@ -2694,9 +2713,10 @@ def gw_test(
         freedom = "1 degree" if rank == 1 else f"{rank} degrees"
         warnings.warn(
             f"GW test: {q - rank} of the {q} products of instruments and loss differential "
-            "are combinations of the others in this sample (instruments that are collinear, "
-            "or zero in every period where the loss differential is not). The statistic has "
-            f"{freedom} of freedom, not {q}.",
+            "add nothing to the statistic in this sample: they are combinations of the others "
+            "(instruments that are collinear, or zero in every period where the loss "
+            "differential is not), or have no variance in the covariance used. The statistic "
+            f"has {freedom} of freedom, not {q}.",
             UserWarning,
             stacklevel=2,
         )

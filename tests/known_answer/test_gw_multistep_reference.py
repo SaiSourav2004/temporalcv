@@ -132,7 +132,7 @@ class TestEqualToTheExactComputation:
 
         assert warned == fell_back
         assert result.statistic == pytest.approx(expected, rel=1e-10)
-        assert result.pvalue == pytest.approx(stats.chi2.sf(expected, df=1 + lags), rel=1e-9)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(expected, df=1 + lags), rel=1e-9, abs=0)
 
     def test_how_many_cases_fall_back(self) -> None:
         cases = [
@@ -212,7 +212,7 @@ class TestOneStepIsUnchanged:
         result = gw_test(e1, e2, **dict(options))  # type: ignore[arg-type]
 
         assert result.statistic == pytest.approx(statistic, rel=1e-12)
-        assert result.pvalue == pytest.approx(pvalue, rel=1e-11)
+        assert result.pvalue == pytest.approx(pvalue, rel=1e-11, abs=0)
         assert result.r_squared == pytest.approx(r_squared, rel=1e-12)
 
     def test_naming_the_horizon_as_one_changes_nothing(self) -> None:
@@ -292,6 +292,28 @@ class TestTheUnitOfTheErrors:
         with pytest.raises(ValueError, match="loss differential is not finite"):
             gw_test(1e200 * e1, e2)
 
+    @pytest.mark.parametrize("unit", [1.0, 2.0**600])
+    def test_lagged_products_far_smaller_than_the_responses(self, unit: float) -> None:
+        """
+        The differential ([0, 1, 0, c, c, 0, c, -c] + [0] * 4) * 5 with c = 2**-600: the
+        lagged products are c**2 and -c**2, below the smallest float, while the ones fix
+        the scale of both factors. Formed from factors divided by their largest, they
+        vanished in both units, and the statistic 5 had one degree of freedom (p = 0.0253)
+        instead of two (p = 0.0821).
+        """
+        c = 2.0**-600
+        d = ([0.0, 1.0, 0.0, c, c, 0.0, c, -c] + [0.0] * 4) * 5
+        expected, _ = exact_statistic([Fraction(x) for x in d], 1)
+        e1, e2 = errors_with_absolute_loss_differential((np.array(d) * unit).tolist())
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, e2, loss="absolute")
+
+        assert result.q == 2
+        assert result.statistic == pytest.approx(expected, rel=1e-12, abs=0)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(expected, df=2), rel=1e-11, abs=0)
+
 
 class TestDifferentialsThatDoNotVary:
     def test_identical_errors_give_zero_and_no_warning(self) -> None:
@@ -301,7 +323,7 @@ class TestDifferentialsThatDoNotVary:
             warnings.simplefilter("error")
             results = [gw_test(e1, e1, horizon=h) for h in (1, 3)]
 
-        assert [(r.statistic, r.pvalue) for r in results] == [(0.0, 1.0), (0.0, 1.0)]
+        assert [(r.statistic, r.pvalue, r.q) for r in results] == [(0.0, 1.0, 0)] * 2
 
     def test_a_constant_difference_at_one_step_is_n(self) -> None:
         """
@@ -315,7 +337,8 @@ class TestDifferentialsThatDoNotVary:
 
         assert result.statistic == pytest.approx(79.0, rel=1e-12)
         assert result.q == 1
-        assert result.pvalue == pytest.approx(stats.chi2.sf(79.0, df=1), rel=1e-12)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(79.0, df=1), rel=1e-9, abs=0)
+        assert result.pvalue == pytest.approx(6.2e-19, rel=0.01, abs=0)
 
     def test_a_constant_difference_at_three_steps(self) -> None:
         """
@@ -383,7 +406,34 @@ class TestAPeriodWithinItsPrecisionIsZero:
         with pytest.warns(UserWarning, match="differ only in their last digits"):
             result = gw_test(moved, base, loss="absolute", horizon=2)
 
-        assert (result.statistic, result.pvalue) == (0.0, 1.0)
+        assert (result.statistic, result.pvalue, result.q) == (0.0, 1.0, 0)
+        assert result.mean_loss_diff == 0.0
+
+    def test_a_period_within_its_precision_does_not_count_in_the_mean(self) -> None:
+        """
+        Differentials of -1 in 59 periods tested, and in the last the absolute errors
+        2**58 + 64 and 2**58: a difference of 64, within the precision of losses of 2**58
+        (256), and taken as zero. Counted in the mean as computed, it made the mean 5/60
+        and gave "greater" a p-value of 7.7e-14, though every period that the statistic
+        counts favours model 1.
+        """
+        e1 = np.zeros(61)
+        e1[-1] = np.nextafter(2.0**58, np.inf)
+        e2 = np.array([0.0] + [1.0] * 59 + [2.0**58])
+
+        results = {
+            alternative: gw_test(e1, e2, loss="absolute", alternative=alternative)
+            for alternative in ("less", "greater")
+        }
+
+        means = [result.mean_loss_diff for result in results.values()]
+        assert means == pytest.approx([-59 / 60] * 2, rel=1e-15, abs=0)
+        assert results["greater"].pvalue == 1.0
+        assert results["less"].q == 2
+        assert results["less"].pvalue == pytest.approx(
+            stats.chi2.sf(results["less"].statistic, df=2) / 2, rel=1e-12, abs=0
+        )
+        assert results["less"].pvalue < 1e-12
 
     @pytest.mark.parametrize("exponent", [-332, -664])
     def test_responses_far_smaller_than_an_instrument(self, exponent: int) -> None:
@@ -427,7 +477,7 @@ class TestProductsThatVaryInFewerDirections:
 
         assert result.q == 1
         assert result.statistic == pytest.approx(5.0, rel=1e-12)
-        assert result.pvalue == pytest.approx(stats.chi2.sf(5.0, df=1), rel=1e-12)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(5.0, df=1), rel=1e-11, abs=0)
 
     def test_unit_weights_where_they_are_positive_on_the_directions_that_vary(self) -> None:
         """
@@ -453,6 +503,71 @@ class TestProductsThatVaryInFewerDirections:
         assert result.q == 1
         assert result.statistic == pytest.approx(expected, rel=1e-10)
 
+    @pytest.mark.parametrize("horizon", [2, 3])
+    def test_products_that_differ_in_their_seventh_digit_keep_their_direction(
+        self, horizon: int
+    ) -> None:
+        """
+        A differential of 1 + 1e-7 * N(0, 1): the constant and the lagged products differ
+        by a relative 1e-7, a direction of variance 1e-14 in Gamma_0, below its rounding
+        bound, but well resolved in the products themselves. Taken from Gamma_0, it was
+        dropped with a warning of collinearity: 39.5568 against an exact 39.5656 at h = 2.
+        """
+        d = 1.0 + 1e-7 * np.random.default_rng(1).standard_normal(120)
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], horizon)
+        e1, e2 = errors_with_absolute_loss_differential(d.tolist())
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, e2, loss="absolute", horizon=horizon)
+
+        assert not fell_back
+        assert result.q == 2
+        assert result.statistic == pytest.approx(expected, rel=1e-8)
+
+    def test_nearly_collinear_products_without_covariance_at_lag_one(self) -> None:
+        """
+        [0, 0, 1 + u, 0, M, 0, 0, 0, 1 - u, 0, -M, 0] ten times, u = 2**-24 and M = 2**40,
+        at horizon 2: the two columns of products differ by a relative u, and no two nonzero
+        products are adjacent, so that Omega is Gamma_0 and the statistic is n * R**2, 20.0.
+        Gamma_0 has an eigenvalue of the order of u**2 there, below its rounding bound:
+        taken from Gamma_0, that direction was dropped and the statistic was 1.8e-14.
+        """
+        u, big = 2.0**-24, 2.0**40
+        d = [0.0, 0.0, 1 + u, 0.0, big, 0.0, 0.0, 0.0, 1 - u, 0.0, -big, 0.0] * 10
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, e2, loss="absolute", horizon=2)
+
+        assert not fell_back
+        assert result.q == 2
+        assert expected == pytest.approx(19.99938965, rel=1e-9)
+        assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
+
+    def test_bartlett_weights_keep_a_direction_that_varies(self) -> None:
+        """
+        102 differentials alternating between 1 + 1e-6 and 1 - 1e-6, at horizon 2: unit
+        weights give a matrix that is not positive definite, and Bartlett weights one that
+        is, on both directions, as in exact arithmetic. Measured in the unit of the products
+        rather than of Gamma_0, the alternating direction fell below the rounding bound and
+        was dropped, with a warning of collinear products.
+        """
+        d = [1 + 1e-6, 1 - 1e-6] * 51
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(e1, e2, loss="absolute", horizon=2)
+
+        assert fell_back
+        assert ["Bartlett" in str(w.message) for w in caught] == [True]
+        assert result.q == 2
+        assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
+
 
 class TestTheDirectionIsThatOfThePeriodsTested:
     @pytest.mark.parametrize(("horizon", "lags"), [(4, 1), (1, 4)])
@@ -475,7 +590,7 @@ class TestTheDirectionIsThatOfThePeriodsTested:
         assert [result.mean_loss_diff for result in results.values()] == [-1.0, -1.0]
         assert results["greater"].pvalue == 1.0
         assert results["less"].pvalue == pytest.approx(
-            stats.chi2.sf(results["less"].statistic, df=1 + lags) / 2, rel=1e-12
+            stats.chi2.sf(results["less"].statistic, df=1 + lags) / 2, rel=1e-12, abs=0
         )
         assert results["less"].pvalue < 1e-3
 

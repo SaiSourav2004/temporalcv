@@ -107,8 +107,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
   2.5.0 returned `nan` with a p-value of 1.0 and a warning about a singular instrument matrix.
 - **`gw_test`: losses that differ only in their last digits are equal losses.** A period
   whose loss differential is within the precision of the losses of zero (each error taken as
-  known to one unit in its last place, as in `dm_test`) counts as zero, as a response and as
-  an instrument. Where every period tested is such a period, the result is that of
+  known to one unit in its last place, as in `dm_test`) counts as zero, as a response, as an
+  instrument and in the mean. Where every period tested is such a period, the result is that of
   identical errors, a statistic of 0 and a p-value of 1.0, with a warning. Release 2.5.0
   computed the statistic from the rounding: of 2,000 pairs of 200 standard normal errors,
   the second moved by up to two units in its last place, 23 were rejected at the 5% level.
@@ -317,7 +317,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
   product of instruments and loss differential is a combination of the others in the sample
   (the instruments are collinear, or a lagged differential is zero in every period where the
   differential is not), it is left out, the statistic has one degree of freedom fewer, and
-  the function warns; `GWTestResult.q` is the number of products that vary. Release 2.5.0
+  the function warns; `GWTestResult.q` is the number of products that vary (0 where the loss
+  differential is zero in every period tested, where 2.5.0 gave `1 + n_lags`). Release 2.5.0
   compared the statistic with χ²(1 + `n_lags`) in every case: for the differential
   `[0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1]` repeated five times, whose lagged product is zero in
   every period, the statistic 5 had a p-value of 0.0821 and now has 0.0253; for a constant
@@ -328,15 +329,17 @@ For the three tests delegated to arch, the scripts and their outputs are in
   alternatives, from every period: for four differentials of 100 and then 100 of −1, with
   `n_lags=4`, it reported a mean of 2.88 and gave `"greater"` a p-value of 2.6e-20, though
   every period tested favours model 1. The mean is now −1.0, and `"less"` has that p-value.
-  `mean_loss_diff` changes for any data, by the first `n_lags` periods.
+  `mean_loss_diff` changes for any data, by the first `n_lags` periods, and a period whose
+  differential is within the precision of the losses of zero counts as zero in it.
 - **`gw_test` in small or large units.** For one data set 2.5.0 returned a statistic of
   12.757033 in the unit of the errors, and 12.121949 with the errors multiplied by 1e-8: the
   products of the second instrument, of the order of 1e-32, fell below the cutoff of its
   least-squares routine, and the statistic was that of the constant alone. With the errors
   multiplied by 1e-170 it returned 0.0 with a p-value of 1.0 (their squares vanish), and at
-  1e80 `nan`. The errors and then the loss differential are now divided by powers of two
-  before any product is taken, and the statistic is 12.757033 in each of these units; a power
-  of two as the factor changes no bit of it.
+  1e80 `nan`. The errors and then the loss differential are now divided by powers of two, and
+  each column of products is formed relative to its largest product, from the mantissas and
+  exponents of its factors; the statistic is 12.757033 in each of these units, and a power of
+  two as the factor changes no bit of it.
 - **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
   series, and `run_gates_stratified` does so in each regime**
   ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better
