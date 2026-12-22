@@ -471,10 +471,12 @@ print(
    - load_lag168: Same hour last week
    - These are often the most important features
 
-4. 24-HOUR LAG IS A STRONG BASELINE
-   - Simple: predict what happened same hour yesterday
-   - Often hard to beat significantly
-   - Use as sanity check for your model
+4. THE 24-HOUR LAG IS THE BASELINE
+   - Simple: predict what happened the same hour yesterday
+   - It misses the weekly cycle: the calendar features beat it most on
+     Saturdays and Mondays
+   - Use it as a sanity check: a gain that the gate flags calls for a look
+     at the features
 
 5. ROLLING FEATURES NEED .shift(horizon)
    - load_ma24 = load.shift(24).rolling(24).mean(): the window ends at the origin
