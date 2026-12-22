@@ -18,6 +18,7 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, ClassVar, Literal
 
 import numpy as np
@@ -26,6 +27,7 @@ from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 from temporalcv._validation import check_option
 from temporalcv.statistical_tests import (
+    _centred,
     _dm_variance_of_mean,
     _scaled_loss_differential,
     _underflow_ignored,
@@ -84,6 +86,35 @@ class InfluenceDiagnostic:
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable mapping of this diagnostic."""
         return result_to_dict(self)
+
+
+def _exact_block_sums(d: np.ndarray, blocks: list[tuple[int, int]]) -> np.ndarray:
+    """
+    For each block given, the sum of ``d - mean(d)`` over its rows: exact, then rounded once.
+
+    Every float is a whole number over a power of two. With one common denominator the
+    values are integers, and so is ``n * sum(block) - len(block) * sum(all)``.
+
+    Examples
+    --------
+    Blocks whose sums are equal lie exactly at the mean, whatever the rounding of the
+    floats 0.1 and 0.05:
+
+    >>> import numpy as np
+    >>> d = np.array([0.0, 0.0, 0.1, 0.0, 0.05, 0.05, 0.1, 0.0, 0.0])
+    >>> _exact_block_sums(d, [(0, 3), (3, 6), (6, 9)]).tolist()
+    [0.0, 0.0, 0.0]
+    """
+    ratios = [x.as_integer_ratio() for x in d.tolist()]
+    denominator = max(den for _, den in ratios)
+    values = [num * (denominator // den) for num, den in ratios]
+    n, total = len(values), sum(values)
+    return np.array(
+        [
+            float(Fraction(n * sum(values[start:end]) - (end - start) * total, n * denominator))
+            for start, end in blocks
+        ]
+    )
 
 
 @_underflow_ignored
@@ -159,7 +190,10 @@ def compute_dm_influence(
        from the mean, which does not depend on that factor: the flags are those of
        2.5.0, except where its variance was zero and nothing was flagged, and
        except for an observation exactly at the threshold, which rounding can put
-       on either side. Errors whose loss is not finite raise ``ValueError``.
+       on either side. The mean is removed in two passes, as in ``dm_test``: where
+       the loss differences agree in most digits, the rounding of the mean of one
+       pass decided the flags of 2.5.0. Errors whose loss is not finite raise
+       ``ValueError``.
 
     Example
     -------
@@ -203,9 +237,12 @@ def compute_dm_influence(
     # ==========================================================================
     # Observation-level influence (HAC-adjusted)
     # ==========================================================================
+    # The values centred in two passes, as in dm_test: with the mean of one pass the
+    # centred values are rounding where the loss differential hardly varies.
+    centring = _centred(scaled)
+    centred = centring.values
     # The variance of the mean that dm_test uses at this horizon
-    centred = scaled - np.mean(scaled)
-    var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1), differential)
+    var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1), differential, centring)
 
     # Influence function: ψ_i = (d_i - d̄) / √(n * V)
     # This measures how much each observation "pulls" the mean
@@ -238,33 +275,26 @@ def compute_dm_influence(
     # and an outlier among them moved every block's influence by the same amount.
     n_blocks = -(-n // block_size)
 
-    block_indices: list[tuple[int, int]] = []
-    block_influence_list: list[float] = []
+    starts = np.arange(0, n, block_size)
+    block_indices = [(int(start), min(int(start) + block_size, n)) for start in starts]
+    lengths = np.array([end - start for start, end in block_indices], dtype=float)
 
-    # Compute full DM statistic (mean of d)
-    full_dm = np.mean(scaled)
-
-    for b in range(n_blocks):
-        start = b * block_size
-        end = min((b + 1) * block_size, n)
-        block_indices.append((start, end))
-
-        # Leave-block-out: compute DM without this block
-        mask: np.ndarray = np.ones(n, dtype=bool)
-        mask[start:end] = False
-        d_without = scaled[mask]
-
-        if len(d_without) > 0:
-            dm_without = np.mean(d_without)
-            # Influence = (full - leave_out) * sqrt(n)
-            # Positive influence means removing block decreases DM stat
-            influence_b = (full_dm - dm_without) * np.sqrt(n)
-        else:
-            influence_b = 0.0
-
-        block_influence_list.append(influence_b)
-
-    scaled_block_influence = np.array(block_influence_list)
+    # Leave-block-out: the mean of all n values less the mean of the others, times sqrt(n).
+    # That difference is the sum of the block's centred values over the number of the
+    # others, which keeps it accurate where the two means nearly cancel. Positive influence
+    # means removing the block decreases the DM statistic.
+    sums = np.add.reduceat(centred, starts)
+    sizes = np.add.reduceat(np.abs(centred), starts)
+    # Each centred value is off by at most the error of the mean (shift) and eps of itself,
+    # and the sum by eps of the sizes for each term: twice that bounds the rounding.
+    eps = float(np.finfo(float).eps)
+    rounding = 2.0 * (lengths * centring.shift + (lengths + 1.0) * eps * sizes)
+    close = np.flatnonzero(np.abs(sums) <= rounding)
+    if close.size and np.any(sizes):
+        # Blocks whose sums are at the mean, or nearly: their rounding must not pass for
+        # influence. (Where every centred value is zero, the series is constant.)
+        sums[close] = _exact_block_sums(scaled, [block_indices[b] for b in close])
+    scaled_block_influence = sums / (n - lengths) * np.sqrt(n)
 
     # Flag high-influence blocks, in the unit of the scaled differential: in the unit of
     # the losses the standard deviation of the scores can overflow.

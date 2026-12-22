@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -52,6 +53,44 @@ def test_the_permissions_of_a_replaced_file_are_kept(
     assert (target / "a.csv").read_text() == "new a.csv"
     assert (target / "a.csv").stat().st_mode & 0o777 == 0o640
     assert (target / "b.txt").stat().st_mode & 0o777 == control.stat().st_mode & 0o777
+
+
+# The umask belongs to the whole process: a child process sets it.
+UNDER_A_UMASK_OF_0O177 = """
+import importlib.util, os, sys
+from pathlib import Path
+
+os.umask(0o177)
+spec = importlib.util.spec_from_file_location("make_reference", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+with module.scratch_folder() as work:
+    (work / "dm_data.csv").write_text("written")
+    print((work / "dm_data.csv").read_text())
+module.install(Path(sys.argv[2]), ("a.csv",), Path(sys.argv[3]))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_a_umask_that_takes_the_owners_search_bit(tmp_path: Path) -> None:
+    """
+    Under a umask of 0o177 a new folder lacks its owner's search bit, and no file can be
+    made inside: the scratch folder of ``main`` and the staging folder of ``install`` are
+    given it back.
+    """
+    source, target = folders(tmp_path, ("a.csv",))
+
+    run = subprocess.run(
+        [sys.executable, "-c", UNDER_A_UMASK_OF_0O177, str(SCRIPT), str(source), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "written"
+    assert (target / "a.csv").read_text() == "new a.csv"
+    assert [path.name for path in target.iterdir()] == ["a.csv"]
 
 
 def test_a_failed_rename_leaves_no_copies(

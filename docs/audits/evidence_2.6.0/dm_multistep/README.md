@@ -16,13 +16,14 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     the losses. Each error is taken as known to one unit in its last place. The loss
     differential of a period is then known to `6ε(e1² + e2²)` with squared loss and to
     `2ε(|e1| + |e2|)` with absolute loss (ε = 2⁻⁵²), and exactly where the two errors are
-    equal in size. Below 2⁻¹⁰²² the last place of a float is 2⁻¹⁰⁷⁴ whatever its size, and
-    the precision of a subnormal error is taken from that. The threshold `T` is how far those uncertainties could lower the sum: a
-    bound through the Cauchy–Schwarz inequality, and where that does not settle the sign, a
-    bound through the gradient of the sum, which is far closer for a series that alternates.
-    A Bartlett sum, and any sum at `h = 1`, is a positive semidefinite form, which the
-    second-order part of a change can raise but not lower. The rounding of the function's own arithmetic is bounded
-    separately (`R`).
+    equal in size. Below 2⁻¹⁰²² the last place of a float is 2⁻¹⁰⁷⁴ whatever its size: an
+    error is taken as known to the larger of ε|e| and 2⁻¹⁰⁷⁴, which are equal at 2⁻¹⁰²², so
+    the precision has no jump there. The threshold `T` is how far
+    those uncertainties could lower the sum: a bound through the Cauchy–Schwarz inequality,
+    and where that does not settle the sign, a bound through the gradient of the sum, which
+    is far closer for a series that alternates. A Bartlett sum, and any sum at `h = 1`, is a
+    positive semidefinite form, which the second-order part of a change can raise but not
+    lower. The rounding of the function's own arithmetic is bounded separately (`R`).
     Where the computed sum is within `R` of `T`, or `R` is more than 2⁻²⁰ of the sum, the
     sum is computed again in exact integer arithmetic.
   - The loss differential is computed as `(e1 − e2)(e1 + e2)` for squared loss, after the
@@ -33,9 +34,13 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     a sum that one unit in the last place moves past zero, losses that differ only in their
     last digits, the same decision in another unit and in reversed time, differentials far
     below the errors whose variation the errors still fix, errors at both ends of the
-    floats, subnormal errors that differ in their last place, and the same result under
-    `np.errstate(under="raise")`.
-  - `compute_dm_influence` uses the same differential and the same variance.
+    floats, subnormal errors that differ in their last place, the same decision on both
+    sides of 2⁻¹⁰²², products below the smallest float in one unit only, and the same result
+    under `np.errstate(under="raise")`, also for errors in long double.
+  - The mean is removed in two passes for both variance methods: the self-normalizer of
+    values that agree in most digits was decided by the rounding of a mean of one pass.
+  - `compute_dm_influence` uses the same differential, the same centring and the same
+    variance. A block sum within its rounding of zero is computed in exact arithmetic.
 
 ## 1. Rejection rates when the hypothesis holds
 

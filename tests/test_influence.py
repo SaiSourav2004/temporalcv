@@ -8,6 +8,8 @@ Knowledge Tier: [T2] - Influence functions with HAC adjustment
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -145,6 +147,71 @@ class TestTheObservationScoresUseTheVarianceOfDMTest:
 
         expected = compute_dm_influence(errors1, errors2, h=2).observation_influence
         np.testing.assert_allclose(scores, expected, rtol=1e-10)
+
+
+class TestLossDifferencesThatAgreeInMostDigits:
+    """
+    43 absolute errors of 1, the first nine raised by 9 * eps, against zeros.
+
+    Less their mean, the nine are 9 * eps * 34/43 and the others -9 * eps * 9/43, so the
+    nine lie sqrt(34/9) = 1.944 standard deviations from the mean, under the threshold of
+    2. A mean computed in one pass is off by rounding of the order of eps: release 2.5.0
+    put the nine at 2.185 standard deviations and flagged them, and flagged all 43 blocks.
+    """
+
+    @pytest.fixture
+    def diagnostic(self) -> InfluenceDiagnostic:
+        errors = np.ones(43)
+        errors[:9] += 9 * 2.0**-52
+        return compute_dm_influence(errors, np.zeros(43), loss="absolute")
+
+    def test_the_observation_scores(self, diagnostic: InfluenceDiagnostic) -> None:
+        scores = diagnostic.observation_influence
+
+        assert np.max(np.abs(scores)) / np.std(scores) == pytest.approx(math.sqrt(34 / 9))
+        assert diagnostic.n_high_influence_obs == 0
+
+    def test_the_block_scores(self, diagnostic: InfluenceDiagnostic) -> None:
+        """At h = 1 a block is one row, whose score is its centred value times sqrt(n)/42."""
+        blocks = diagnostic.block_influence
+
+        assert np.max(np.abs(blocks)) / np.std(blocks) == pytest.approx(math.sqrt(34 / 9))
+        assert diagnostic.n_high_influence_blocks == 0
+
+
+class TestBlocksWhoseSumsAreEqual:
+    """
+    Squared errors of 0, 0, 5 in nine blocks of three rows and 0, 3, 4 in the tenth,
+    against zeros: every block's differential sums to 25, and no block has any influence.
+
+    The centred values are 25 less a mean of 25/3, which is not a float: the sums of the
+    rounded values differ by rounding, by 3.6e-16 in the tenth block. That rounding was
+    taken for influence, and the tenth block was flagged.
+    """
+
+    def test_no_block_has_influence(self) -> None:
+        errors = np.array([0.0, 0.0, 5.0] * 9 + [0.0, 3.0, 4.0])
+
+        result = compute_dm_influence(errors, np.zeros(30), h=3, loss="squared")
+
+        assert result.block_influence.tolist() == [0.0] * 10
+        assert result.n_high_influence_blocks == 0
+
+    def test_blocks_near_the_mean_keep_their_sign(self) -> None:
+        """
+        The 5 of the first block raised by one unit in its last place, 2**-50: its square
+        rounds to 25 + 3 * 2**-48. The first block lies 2.7 * 2**-48 above the mean of the
+        block sums, the nine others 0.3 * 2**-48 below it, less than their rounding.
+        """
+        errors = np.array([0.0, 0.0, 5.0] * 9 + [0.0, 3.0, 4.0])
+        errors[2] += 2.0**-50
+
+        result = compute_dm_influence(errors, np.zeros(30), h=3, loss="squared")
+
+        scores = result.block_influence
+        assert scores[0] > 0 and np.all(scores[1:] < 0)
+        assert scores[1:].tolist() == [scores[1]] * 9
+        assert scores[0] / scores[1] == pytest.approx(-9.0, rel=1e-12)
 
 
 class TestTheInfluenceFunctionChecksWhatDMTestChecks:

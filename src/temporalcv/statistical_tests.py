@@ -621,10 +621,11 @@ class _Differential(NamedTuple):
     that formed it: ``6 * eps * (e1**2 + e2**2)`` for squared loss and
     ``2 * eps * (|e1| + |e2|)`` for absolute loss, in the unit of the losses, and that
     divided by ``2 ** exponent`` in the unit of ``values``. Below ``2**-1022`` the last
-    place of a float is ``q = 2**-1074`` whatever its size, so a subnormal error ``e``
-    adds ``3 * q * |e| + 2 * q**2`` (squared loss) or ``2 * q`` (absolute loss). The
-    uncertainty is zero where ``|e1| = |e2|``: a change of units moves two errors of the
-    same size alike, and their losses stay equal.
+    place of a float is ``q = 2**-1074`` whatever its size, which exceeds ``eps * |e|`` by
+    ``x = q - eps * |e|``. A subnormal error therefore adds ``x`` (absolute loss) or
+    ``x * ((2 + 2 * eps) * |e| + q)`` (squared loss). Both are zero at ``2**-1022``, so the
+    precision does not jump there. The uncertainty is zero where ``|e1| = |e2|``: a change
+    of units moves two errors of the same size alike, and their losses stay equal.
 
     Attributes
     ----------
@@ -713,49 +714,76 @@ def _each_uncertainty(
     eps = float(np.finfo(float).eps)
     first, second = np.abs(errors_1), np.abs(errors_2)
     equal = first == second
-    # Below 2**-1022 the last place of a float is 2**-1074, not eps times its size.
-    subnormal_1, subnormal_2 = first < 2.0**-1022, second < 2.0**-1022
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         if loss == "squared":
             largest = np.maximum(first, second)
             np.copyto(largest, 0.0, where=equal)
             unit = math.frexp(float(largest.max(initial=0.0)))[1]
+            excess_1, excess_2 = _subnormal_excess(first, unit), _subnormal_excess(second, unit)
+            last = math.ldexp(1.0, -1074 - unit)  # 2**-1074 in the unit 2**unit
             first, second = np.ldexp(first, -unit), np.ldexp(second, -unit)
             size = 6.0 * eps * (first * first + second * second)
-            if subnormal_1.any() or subnormal_2.any():
-                last = math.ldexp(1.0, -1074 - unit)  # 2**-1074 in the unit 2**unit
-                size += np.where(subnormal_1, 3.0 * last * first + 2.0 * last * last, 0.0)
-                size += np.where(subnormal_2, 3.0 * last * second + 2.0 * last * last, 0.0)
+            # An error known to d = eps |e| + x, x <= q, has a square known to
+            # 2 d |e| + d**2 = 2 eps e**2 + (eps e)**2 + x (2 |e| + 2 eps |e| + x)
+            size += excess_1 * ((2.0 + 2.0 * eps) * first + last)
+            size += excess_2 * ((2.0 + 2.0 * eps) * second + last)
             uncertainty = np.ldexp(size, 2 * unit - exponent)
         else:
             # 2 * eps = 2**-51, applied with the change of unit so that nothing overflows
             # or vanishes before the sum
             uncertainty = np.ldexp(first, -exponent - 51) + np.ldexp(second, -exponent - 51)
-            if subnormal_1.any() or subnormal_2.any():
-                count = subnormal_1.astype(float) + subnormal_2.astype(float)
-                uncertainty += np.ldexp(2.0 * count, -1074 - exponent)
+            uncertainty += _subnormal_excess(first, exponent) + _subnormal_excess(second, exponent)
         np.copyto(uncertainty, 0.0, where=equal)  # also where the scaling overflowed
     return np.asarray(uncertainty)
 
 
-def _quick_squared_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Differential | None:
+def _subnormal_excess(sizes: np.ndarray, unit: int) -> np.ndarray:
+    """
+    ``(2**-1074 - eps * size) / 2**unit`` for sizes below ``2**-1022``, and 0 for the rest.
+
+    A float below ``2**-1022`` is known to its last place, ``2**-1074``, which exceeds
+    ``eps`` times its size by this much. At ``2**-1022`` the excess is zero, so the
+    precision of the errors has no jump there. A size times ``2**1022`` is exact and below
+    one.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> sizes = np.array([0.0, 2.0**-1023, 2.0**-1022, 1.0])
+    >>> (_subnormal_excess(sizes, -1074)).tolist()  # in units of 2**-1074
+    [1.0, 0.5, 0.0, 0.0]
+    """
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        excess = np.ldexp(1.0 - np.ldexp(sizes, 1022), -1074 - unit)
+    return np.where(sizes < 2.0**-1022, excess, 0.0)
+
+
+def _quick_squared_differential(
+    errors_1: np.ndarray, errors_2: np.ndarray, top: float
+) -> _Differential | None:
     """
     The squared-loss differential of errors between ``2**-480`` and ``2**480`` in size.
 
-    ``(e1 - e2) * (e1 + e2)`` neither overflows nor, for its largest value, vanishes.
-    Products that fall among the subnormal floats are rounded by less than ``2**-1074``,
-    which is below ``2**-122`` of the largest value when that is at least ``2**-900``, and
-    negligible against its uncertainty. Returns ``None`` where the largest value is
-    smaller: ``_rescaled_squared_differential`` handles it.
+    ``e1 - e2`` and ``e1 + e2`` neither overflow nor lose digits to underflow: a sum or a
+    difference that falls among the subnormal floats is exact. Both are divided by
+    ``2**u``, the power of two just above the largest error ``top``, before their product
+    is taken: every value is computed relative to ``2**u``, and rounds alike in any unit.
+    What the division and the product lose to underflow is below ``2**(2u - 1072)`` for
+    each value (both factors are below 2 after the division), far below the uncertainty of
+    the largest value. Returns ``None`` where the largest value is below ``2**(2u - 900)``:
+    ``_rescaled_squared_differential`` handles it.
 
     The bounds on the uncertainties come from ``(e1 - e2)**2 + (e1 + e2)**2``, which is
     ``2 * (e1**2 + e2**2)``: a sum of squares in one pass, and the largest factors.
     """
     n = errors_1.size
     eps = float(np.finfo(float).eps)
+    u = math.frexp(top)[1]  # from -479 to 481, so 2**-u is a normal float
     with np.errstate(under="ignore"):
         raw = errors_1 - errors_2
         total = errors_1 + errors_2
+        raw *= 2.0**-u
+        total *= 2.0**-u
         # Squares that underflow are each below 2**-1022.
         squares = float(np.einsum("i,i->", raw, raw)) + float(np.einsum("i,i->", total, total))
         squares = squares * (1.0 + 2.0 * n * eps) + n * 2.0**-1022
@@ -770,13 +798,16 @@ def _quick_squared_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _
     scale = math.frexp(largest)[1]
     with np.errstate(under="ignore"):
         raw *= 2.0**-scale
-    unit = 3.0 * eps * 2.0**-scale  # 6 * eps * (e1**2 + e2**2) = 3 * eps * (raw**2 + total**2)
+    exponent = 2 * u + scale  # the values are the products over 2**exponent
+    # 6 * eps * (e1**2 + e2**2) is 3 * eps * 2**(2u) times the sum of squares of raw and
+    # total as divided here: in the unit 2**exponent, 3 * eps * 2**-scale times it
+    unit = 3.0 * eps * 2.0**-scale
     return _Differential(
         raw,
-        scale,
+        exponent,
         unit * squares,
         unit * largest_square,
-        lambda: _each_uncertainty(errors_1, errors_2, "squared", scale),
+        lambda: _each_uncertainty(errors_1, errors_2, "squared", exponent),
     )
 
 
@@ -856,8 +887,17 @@ def _absolute_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Diffe
     raw = np.abs(errors_1)
     second = np.abs(errors_2)
     top_1, top_2 = float(raw.max(initial=0.0)), float(second.max(initial=0.0))
-    # Errors below 2**-1022, whose last place is 2**-1074 whatever their size
-    subnormal = int(np.count_nonzero(raw < 2.0**-1022) + np.count_nonzero(second < 2.0**-1022))
+    # Errors below 2**-1022 are known to 2**-1074, which exceeds eps times their size by
+    # 2**-1074 - eps * |e|. In units of 2**-1074 the sizes are whole numbers below 2**52.
+    small_1, small_2 = raw < 2.0**-1022, second < 2.0**-1022
+    count = int(np.count_nonzero(small_1) + np.count_nonzero(small_2))
+    excess = float(count)  # the sum of the excesses, in units of 2**-1074: 1 for a zero
+    if count and count > n * 2 - np.count_nonzero(raw) - np.count_nonzero(second):
+        # Errors that are subnormal and not zero: gathered only where there are some
+        multiples = float(
+            np.ldexp(raw[small_1], 1074).sum() + np.ldexp(second[small_2], 1074).sum()
+        )
+        excess = max(count - math.ldexp(multiples, -52) * (1.0 - 2.0 * n * eps), 0.0)
     # The sum of the sizes, in a unit 2**unit where it cannot overflow
     unit = 0
     if n * max(top_1, top_2) >= 2.0**1000:
@@ -872,15 +912,15 @@ def _absolute_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Diffe
     largest = _largest_magnitude(raw, "the differential")
     scale = math.frexp(largest)[1]
     _times_power_of_two(raw, -scale)
-    # 2 * eps = 2**-51, applied with the change of unit; 2 * 2**-1074 for each subnormal error
+    # 2 * eps = 2**-51, applied with the change of unit; at most 2**-1074 more for each of
+    # the two errors of a period
     largest_size = _ldexp_or_infinity(top_1, -scale - 51) + _ldexp_or_infinity(top_2, -scale - 51)
-    if subnormal:
-        largest_size += _ldexp_or_infinity(4.0, -1074 - scale)
+    if count:
+        largest_size += _ldexp_or_infinity(2.0, -1074 - scale)
     return _Differential(
         raw,
         scale,
-        _ldexp_or_infinity(sizes, unit - scale - 51)
-        + _ldexp_or_infinity(2.0 * subnormal, -1074 - scale),
+        _ldexp_or_infinity(sizes, unit - scale - 51) + _ldexp_or_infinity(excess, -1074 - scale),
         largest_size * (1.0 + eps),
         lambda: _each_uncertainty(errors_1, errors_2, "absolute", scale),
     )
@@ -951,7 +991,7 @@ def _scaled_loss_differential(
     else:
         quick = None
         if 2.0**-480 <= top <= 2.0**480:
-            quick = _quick_squared_differential(errors_1, errors_2)
+            quick = _quick_squared_differential(errors_1, errors_2, top)
         differential = quick or _rescaled_squared_differential(errors_1, errors_2)
     try:
         math.ldexp(float(np.abs(differential.values).max(initial=0.0)), differential.exponent)
@@ -1543,6 +1583,24 @@ _SN_TAIL_POINTS = {sided: _sn_tail_points(sided) for sided in ("two-sided", "one
 
 
 @_underflow_ignored
+def _self_normalizer(centred: np.ndarray) -> float:
+    """
+    ``(1/n**2) * sum_k S_k**2`` for values already centred, as ``_centred`` gives them.
+
+    ``dm_test`` calls it on the scaled loss differential, whose values are at most one:
+    a partial sum that underflows there is negligible beside the largest.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _self_normalizer(np.array([1.0, -1.0, 1.0, -1.0]))  # S = 1, 0, 1, 0
+    0.125
+    """
+    partial_sums = np.cumsum(centred)
+    return float(np.sum(partial_sums**2)) / centred.size**2
+
+
+@_underflow_ignored
 def compute_self_normalized_variance(d: ArrayLike) -> float:
     """
     Compute the self-normalizer of a series from its partial sums.
@@ -1587,6 +1645,13 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
 
     Complexity: O(n)
 
+    .. versionchanged:: 2.6.0
+       The mean is removed in two passes, in double precision at least (a wider type,
+       such as ``np.longdouble``, is kept), after ``d`` is divided by a power of two near
+       its largest value. Through 2.5.0 the rounding of a mean computed in one pass
+       decided the result for values that agree in most digits, float32 values of
+       ``±1e-23`` gave 0, and values of ``±1e154`` gave ``inf``.
+
     References
     ----------
     [T1] Shao, X. (2010). A self-normalized approach to confidence interval
@@ -1600,17 +1665,31 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
     dm_test : Primary consumer of variance estimation.
     """
     d = as_array(d)
+    # In double precision at least: in single precision the squares of the partial sums
+    # of values near 1e-23 vanish. A wider floating type keeps its digits.
+    wider = np.issubdtype(d.dtype, np.floating) and np.finfo(d.dtype).eps < np.finfo(float).eps
+    d = np.asarray(d, dtype=d.dtype if wider else np.float64)
     n = len(d)
     if n == 0:
         return 0.0
 
-    d_demeaned = d - np.mean(d)
+    # Divided by the power of two just above the largest value: exact, but for values below
+    # 2**-1022 of it. The values are then below 1 and the partial sums below 2n, so that no
+    # square overflows, and a square that vanishes is below 2**-1074 of the largest's.
+    top = np.max(np.abs(d))
+    exponent = int(np.frexp(top)[1]) if np.isfinite(top) and top > 0 else 0
+    scaled = np.ldexp(d, -exponent)
+
+    # The mean is removed in two passes: the second removes what the rounding of the first
+    # left, which decides the partial sums when the values hardly vary.
+    d_demeaned = scaled - np.mean(scaled)
+    d_demeaned -= np.mean(d_demeaned)
     partial_sums = np.cumsum(d_demeaned)
 
-    # V_n^SN = (1/n²) Σ S_k²
+    # V_n^SN = (1/n²) Σ S_k², in the unit of d
     variance = np.sum(partial_sums**2) / (n**2)
 
-    return float(variance)
+    return float(np.ldexp(variance, 2 * exponent))
 
 
 def _sn_tail(abs_stat: float, sided: str) -> float:
@@ -1772,8 +1851,11 @@ def dm_test(
     0.101 of samples at h = 8 and n = 50, against 0.110 to 0.123 with the HAC
     variance, and in 0.39 of samples at h = 29 and n = 30, against 0.16.
 
-    The statistic does not depend on the unit of the errors: they are divided by a
-    power of two before the losses are taken.
+    Multiplying every error by a power of two changes no bit of the statistic: the
+    errors are divided by a power of two before the losses are taken. The exception is
+    errors below ``2**-1022`` (subnormal floats) before or after the multiplication.
+    They are known only to ``2**-1074``, whatever their size, so a variation that they
+    leave unresolved (``nan``) can be resolved in a larger unit.
 
     .. warning::
 
@@ -1847,8 +1929,11 @@ def dm_test(
     _check_option("loss", loss, _LOSSES)
     _check_option("variance_method", variance_method, _VARIANCE_METHODS)
 
-    errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
-    errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
+    # A float of more precision than double can fall below 2**-1022 when converted: that
+    # rounding is part of the arithmetic, under any error setting of the caller.
+    with np.errstate(under="ignore"):
+        errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
+        errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
 
     # Validate no NaN values
     if np.any(np.isnan(errors_1)):
@@ -1899,7 +1984,9 @@ def dm_test(
         # that varies by no more than its precision has none: its rounding must not pass
         # for variation.
         varies = _dm_variance_of_mean(d, 1, differential, centring)[0] > 0.0
-        var_d = compute_self_normalized_variance(d) if varies else 0.0
+        # The partial sums of the values centred in two passes: with the mean of one pass
+        # they are rounding where the values hardly vary.
+        var_d = _self_normalizer(centring.values) if varies else 0.0
 
         # Handle degenerate case (constant loss differential)
         if var_d <= 0:
