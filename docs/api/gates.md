@@ -406,6 +406,56 @@ def gate_temporal_boundary(
 
 ---
 
+### `gate_residual_diagnostics`
+
+Three tests on a model's residuals: autocorrelation (Ljung–Box), normality (Jarque–Bera) and a
+zero mean.
+
+```python
+def gate_residual_diagnostics(
+    residuals: ArrayLike,
+    max_lag: int = 10,
+    significance: float = 0.05,
+    halt_on_autocorr: bool = False,
+    halt_on_normality: bool = False,
+    *,
+    halt_on_bias: bool = True,
+) -> GateResult
+```
+
+**Parameters**:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `residuals` | `ArrayLike` | required | Actuals minus predictions, consecutive in time |
+| `max_lag` | `int` | `10` | Lags of the Ljung–Box test; also the largest autoregressive order tried in the test of the mean, capped there at `n // 10` |
+| `significance` | `float` | `0.05` | Level of each of the three tests |
+| `halt_on_autocorr` | `bool` | `False` | HALT on autocorrelation; otherwise WARN |
+| `halt_on_normality` | `bool` | `False` | HALT on non-normality; otherwise WARN |
+| `halt_on_bias` | `bool` | `True` | HALT on a mean that differs from zero; otherwise WARN |
+
+**Returns**: PASS when no test rejects; HALT when a test rejects whose flag is set; WARN when
+only tests without a flag reject; SKIP below 30 rows. `details["failing_tests"]` names the tests
+that rejected, and `details["tests"]` holds each statistic and p-value.
+
+**The test of the mean allows autocorrelated residuals.** The residuals are regressed on a
+constant and their own lags, with the order chosen by AIC, and the test is the t test of the
+intercept: the mean of an autoregression is zero exactly when its intercept is. When AIC chooses
+no lag, it is the one-sample t test. On zero-mean AR(1) residuals of 200 rows it rejects at the
+5% level in 5.5% of series at coefficient 0, 6.0% at 0.6 and 7.2% at 0.9. Close to a unit root
+and with few rows it rejects too often: 12.8% at coefficient 0.9 with 50 rows.
+
+**The three tests are not corrected for one another.** Each runs at `significance`. On Gaussian
+white noise of 200 rows the gate is WARN or HALT in 14.3% of series, and HALT in 5.5%.
+
+```{versionchanged} 2.6.0
+Through 2.5.0 the mean was tested with the one-sample t test, which assumes independent
+residuals. Zero-mean AR(1) residuals of 200 rows were HALTed in 32.5% of series at coefficient
+0.6 and in 65.7% at 0.9.
+```
+
+---
+
 ## Runner
 
 ### `run_gates`

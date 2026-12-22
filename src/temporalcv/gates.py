@@ -1613,12 +1613,146 @@ def _ljung_box_test(residuals: np.ndarray, max_lag: int) -> tuple[float, float]:
     return float(Q), float(p_value)
 
 
+def _autoregression(x: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Regress ``x[t]`` on a constant and its ``order`` previous values by least squares.
+
+    Returns the design matrix, the coefficients (the intercept first) and the
+    residuals of the regression. The first ``order`` values of ``x`` serve as lags only.
+
+    Examples
+    --------
+    >>> design, coefficients, errors = _autoregression(np.array([1.0, 3.0, 7.0, 15.0]), 1)
+    >>> design.shape, [round(float(c), 6) for c in coefficients]
+    ((3, 2), [1.0, 2.0])
+    """
+    n = len(x)
+    columns = [np.ones(n - order)] + [x[order - lag : n - lag] for lag in range(1, order + 1)]
+    design = np.column_stack(columns)
+    coefficients = np.linalg.lstsq(design, x[order:], rcond=None)[0]
+    return design, coefficients, x[order:] - design @ coefficients
+
+
+def _ar_order_by_aic(x: np.ndarray, max_order: int) -> int:
+    """
+    Return the autoregressive order from 0 to ``max_order`` with the lowest AIC.
+
+    Every order is fitted to the same rows, ``x[max_order:]``, so the values are
+    comparable; that is the rule of ``select_lag_aic``, which gives the same order.
+    AIC is ``m * log(SSR / m) + 2 * (order + 1)`` for ``m`` rows. The lowest order
+    wins a tie, and an order that fits the rows exactly is returned at once.
+
+    Examples
+    --------
+    >>> rng = np.random.default_rng(0)
+    >>> shocks = rng.standard_normal(500)
+    >>> x = np.zeros(500)
+    >>> for t in range(2, 500):
+    ...     x[t] = 0.5 * x[t - 1] + 0.3 * x[t - 2] + shocks[t]
+    >>> _ar_order_by_aic(x, max_order=6)
+    2
+    """
+    rows = len(x) - max_order
+    best_order, best_aic = 0, math.inf
+    for order in range(max_order + 1):
+        columns = [np.ones(rows)] + [
+            x[max_order - lag : len(x) - lag] for lag in range(1, order + 1)
+        ]
+        design = np.column_stack(columns)
+        target = x[max_order:]
+        errors = target - design @ np.linalg.lstsq(design, target, rcond=None)[0]
+        sum_of_squares = float(errors @ errors)
+        if sum_of_squares <= 0:
+            return order
+        aic = rows * math.log(sum_of_squares / rows) + 2 * (order + 1)
+        if aic < best_aic:
+            best_order, best_aic = order, aic
+    return best_order
+
+
+def _mean_zero_test(residuals: np.ndarray, max_order: int) -> dict[str, Any]:
+    """
+    Test that the mean of ``residuals`` is zero, allowing for autocorrelation.
+
+    The residuals are regressed on a constant and their first ``p`` lags,
+    ``e[t] = c + a_1 e[t-1] + ... + a_p e[t-p] + u[t]``, with ``p`` chosen by AIC
+    from 0 to ``max_order`` (``_ar_order_by_aic``). The mean of a stationary
+    autoregression is ``c / (1 - a_1 - ... - a_p)``, so the mean is zero exactly
+    when ``c`` is zero, and the test is the t test of the intercept. The errors
+    ``u`` of that regression are not autocorrelated when the order is adequate,
+    which is what the t test needs. With ``p = 0`` it is the one-sample t test.
+
+    Parameters
+    ----------
+    residuals : np.ndarray
+        One-dimensional, finite.
+    max_order : int
+        Largest autoregressive order tried.
+
+    Returns
+    -------
+    dict
+        ``statistic`` (the t statistic of the intercept), ``p_value`` (two-sided,
+        Student's t), ``ar_order`` (the order chosen), ``degrees_of_freedom``, and
+        ``method``. Constant residuals have no spread to test against: the p-value
+        is 1 when they are all zero and 0 otherwise, and ``ar_order`` is 0.
+
+    Examples
+    --------
+    >>> rng = np.random.default_rng(0)
+    >>> shocks = rng.standard_normal(400)
+    >>> persistent = np.zeros(400)
+    >>> for t in range(1, 400):
+    ...     persistent[t] = 0.8 * persistent[t - 1] + shocks[t]
+    >>> test = _mean_zero_test(persistent, max_order=10)
+    >>> test["ar_order"] >= 1, bool(test["p_value"] > 0.05)
+    (True, True)
+    """
+    from scipy import stats
+
+    method = "t test of the intercept of an autoregression, order by AIC"
+    if np.ptp(residuals) == 0:
+        mean = float(residuals[0])
+        return {
+            "statistic": 0.0 if mean == 0 else math.copysign(math.inf, mean),
+            "p_value": 1.0 if mean == 0 else 0.0,
+            "ar_order": 0,
+            "degrees_of_freedom": len(residuals) - 1,
+            "method": method,
+        }
+
+    order = _ar_order_by_aic(residuals, max_order)
+    design, coefficients, errors = _autoregression(residuals, order)
+    dof = len(errors) - (order + 1)
+    error_variance = float(errors @ errors) / dof
+    # The intercept's variance is the first diagonal element of s^2 (X'X)^-1. pinv
+    # gives a finite answer when a lag is an exact linear function of the others.
+    intercept_variance = error_variance * float(np.linalg.pinv(design.T @ design)[0, 0])
+    intercept = float(coefficients[0])
+    if intercept_variance > 0:
+        statistic = intercept / math.sqrt(intercept_variance)
+        p_value = float(2 * stats.t.sf(abs(statistic), dof))
+    else:
+        # The autoregression fits exactly: no error to measure the intercept against.
+        statistic = 0.0 if intercept == 0 else math.copysign(math.inf, intercept)
+        p_value = 1.0 if intercept == 0 else 0.0
+    return {
+        "statistic": float(statistic),
+        "p_value": p_value,
+        "ar_order": order,
+        "degrees_of_freedom": dof,
+        "method": method,
+    }
+
+
 def gate_residual_diagnostics(
     residuals: ArrayLike,
     max_lag: int = 10,
     significance: float = 0.05,
     halt_on_autocorr: bool = False,
     halt_on_normality: bool = False,
+    *,
+    halt_on_bias: bool = True,
 ) -> GateResult:
     """
     Check residual quality via diagnostic tests.
@@ -1638,21 +1772,31 @@ def gate_residual_diagnostics(
     3. **Mean-zero t-test** [T1]: Detects systematic bias
        - H₀: Mean(residuals) = 0
        - Non-zero mean indicates biased predictions
-       - Uses scipy.stats.ttest_1samp
+       - Allows autocorrelated residuals: the residuals are regressed on a
+         constant and their own lags (the order is chosen by AIC, up to
+         ``min(max_lag, n // 10)``), and the test is the t test of the
+         intercept. When AIC chooses no lag, it is the one-sample t test
+         (``scipy.stats.ttest_1samp``).
 
     Parameters
     ----------
     residuals : array-like
-        Model residuals (actuals - predictions)
+        Model residuals (actuals - predictions), consecutive in time
     max_lag : int, default=10
         Maximum lag for Ljung-Box test. Higher values test more lags
-        but reduce power.
+        but reduce power. Also the largest autoregressive order tried in the
+        test of the mean, where it is capped at ``n // 10``.
     significance : float, default=0.05
-        Significance level for all tests [T3]
+        Significance level of each of the three tests [T3]
     halt_on_autocorr : bool, default=False
         If True, HALT on significant autocorrelation; otherwise WARN
     halt_on_normality : bool, default=False
         If True, HALT on non-normality; otherwise WARN
+    halt_on_bias : bool, default=True
+        If True, HALT on a mean that differs significantly from zero;
+        otherwise WARN. Keyword-only.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
@@ -1661,6 +1805,33 @@ def gate_residual_diagnostics(
         - WARN: Some tests fail but not configured to HALT
         - HALT: Tests fail and configured to HALT
         - SKIP: Insufficient data (n < 30)
+
+        ``details["tests"]["mean_zero"]`` holds ``statistic``, ``p_value``,
+        ``mean``, ``std``, ``ar_order`` (the number of lags AIC chose),
+        ``degrees_of_freedom`` and ``method``.
+
+    Notes
+    -----
+    **The three tests are not corrected for one another.** Each runs at
+    ``significance``, so the chance that at least one rejects on residuals that
+    are fine is larger: at most three times ``significance``. On Gaussian white
+    noise of 200 rows at the default 0.05 the gate was WARN or HALT in 14.3% of
+    20,000 series, and HALT (the test of the mean) in 5.5%.
+
+    **Size of the test of the mean.** On zero-mean AR(1) residuals of 200 rows
+    (20,000 series per coefficient) the test rejected at the 5% level in 5.5%
+    of series at coefficient 0, 6.0% at 0.6 and 7.2% at 0.9; at 500 rows in
+    5.0%, 5.3% and 6.1%. Close to a unit root and in short samples it rejects
+    too often: 12.8% at coefficient 0.9 with 50 rows. The script and its output
+    are in ``docs/audits/evidence_2.6.0/gates/`` (``residual_mean_test.py``).
+
+    .. versionchanged:: 2.6.0
+       The test of the mean allows autocorrelated residuals. Through 2.5.0 it
+       was the one-sample t test, which assumes independent residuals: on the
+       zero-mean AR(1) residuals of 200 rows above it rejected, and the gate
+       HALTed, in 32.5% of series at coefficient 0.6 and 65.7% at 0.9.
+       Residuals for which AIC chooses no lag get the same statistic and
+       p-value as before.
 
     Knowledge Tiers
     ---------------
@@ -1689,9 +1860,11 @@ def gate_residual_diagnostics(
     """
     from scipy import stats
 
-    residuals = np.asarray(residuals)
+    residuals = np.asarray(residuals, dtype=np.float64)
 
     require_finite(residuals=residuals)
+    if residuals.ndim != 1:
+        raise ValueError(f"residuals must be one-dimensional, got shape {residuals.shape}")
 
     n = len(residuals)
 
@@ -1739,16 +1912,19 @@ def gate_residual_diagnostics(
     if jb_pval < significance:
         failing_tests.append("jarque_bera")
 
-    # 3. Mean-zero t-test
-    ttest_stat, ttest_pval = stats.ttest_1samp(residuals, 0)
+    # 3. Mean-zero t-test, with the residuals' own lags as regressors
+    mean_test = _mean_zero_test(residuals, max_order=min(max_lag, n // 10))
     test_results["mean_zero"] = {
-        "statistic": float(ttest_stat),
-        "p_value": float(ttest_pval),
+        "statistic": mean_test["statistic"],
+        "p_value": mean_test["p_value"],
         "mean": float(np.mean(residuals)),
         "std": float(np.std(residuals, ddof=1)),
-        "significant": ttest_pval < significance,
+        "ar_order": mean_test["ar_order"],
+        "degrees_of_freedom": mean_test["degrees_of_freedom"],
+        "method": mean_test["method"],
+        "significant": mean_test["p_value"] < significance,
     }
-    if ttest_pval < significance:
+    if mean_test["p_value"] < significance:
         failing_tests.append("mean_zero")
 
     # === Determine gate status ===
@@ -1775,8 +1951,7 @@ def gate_residual_diagnostics(
         halt_reasons.append("autocorrelation")
     if "jarque_bera" in failing_tests and halt_on_normality:
         halt_reasons.append("non-normality")
-    if "mean_zero" in failing_tests:
-        # Mean-zero always warrants attention (biased predictions)
+    if "mean_zero" in failing_tests and halt_on_bias:
         halt_reasons.append("bias")
 
     if halt_reasons:

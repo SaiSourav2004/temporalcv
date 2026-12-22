@@ -9,6 +9,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`gate_residual_diagnostics` no longer HALTs autocorrelated residuals whose mean is zero**
+  ([#132](https://github.com/brandon-behring/temporalcv/issues/132); audit of 2026-12-08, C05
+  CVG-10). Its test of a zero mean was the one-sample t test, which assumes independent
+  residuals, and a rejection is a HALT with the default flags. The residuals are now regressed on
+  a constant and their own lags (the order by AIC, at most `min(max_lag, n // 10)`), and the test
+  is the t test of the intercept. When AIC chooses no lag it is the one-sample t test, with the
+  same statistic and p-value as before.
+  - HALT rate on zero-mean AR(1) residuals of 200 rows, 20,000 series per coefficient, level 5%
+    (`docs/audits/evidence_2.6.0/gates/residual_mean_test.py`):
+
+    | Coefficient | 2.5.0 | Now |
+    |---|---|---|
+    | 0.0 | 4.9% | 5.5% |
+    | 0.3 | 14.7% | 5.5% |
+    | 0.6 | 32.5% | 6.0% |
+    | 0.9 | 65.7% | 7.2% |
+
+    With 500 rows: 5.0%, 5.1%, 5.3% and 6.1%. With 50 rows the test is still oversized: 6.6%, 8.8%,
+    7.8% and 12.8% (2.5.0: 5.0%, 15.0%, 32.8% and 68.4%).
+  - A mean that is 3 standard errors from zero is HALTed in 84%, 83%, 81% and 72% of series of
+    200 rows.
+  - Four other tests of the mean were measured on the same design
+    (`mean_test_candidates.py`). At coefficient 0.9 with 200 rows, `newey_west_se` rejected in
+    34.7% of series, `newey_west_se(prewhiten=True)` in 10.4%, the self-normalized statistic in
+    9.4%, and the test adopted in 7.4%.
+  - New keyword `halt_on_bias` (default `True`): with `False` a rejected mean is a WARN, as
+    `halt_on_autocorr` and `halt_on_normality` do for the other two tests.
+  - `details["tests"]["mean_zero"]` gains `ar_order`, `degrees_of_freedom` and `method`.
+  - Constant residuals: all zeros give a p-value of 1 (it was NaN); another constant gives 0, as
+    before. Residuals in two columns raise `ValueError` naming `residuals` (they raised
+    `TypeError` from a conversion).
+  - The three tests are not corrected for one another, and the docstring says so: on Gaussian
+    white noise of 200 rows the gate is WARN or HALT in 14.3% of series (14.0% in 2.5.0).
 - **The conformance checks check under `python -O`**
   ([#137](https://github.com/brandon-behring/temporalcv/issues/137); audit of 2026-12-08, 03
   CODE-08). `check_temporal_splitter`, `check_temporal_estimator`, `check_bootstrap_strategy` and
