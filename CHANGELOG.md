@@ -192,6 +192,27 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Fixed
 
+- **The quadratic spectral kernel weighs every lag**
+  ([#89](https://github.com/brandon-behring/temporalcv/issues/89); audit of 2026-12-08).
+  `long_run_covariance`, `newey_west_se` and `newey_west_covariance` with
+  `kernel="quadratic_spectral"` stopped the sum at the bandwidth. The QS kernel is not zero
+  beyond it, and the truncated weights are not of positive type, so the estimate could be
+  negative and differed from R's. Each lag `j` of the sample now has the weight
+  `QS(j / (bandwidth + 1))`, as in R's `sandwich::kernHAC(bw = bandwidth + 1)`, and the
+  estimate is positive semi-definite. The sum is formed by a fast Fourier transform, in
+  `O(k n log n)` operations. Against sandwich 3.1.3 (`docs/audits/evidence_2.6.0/hac_qs/`):
+  - On the audit's series (n = 200) at bandwidth 4, `Omega` moves from 2.394359714445 to
+    2.405144665459, R's value. Every QS value compared, 45 of them, is within 4.5e-14 of R's.
+  - On the series 1, −1, … of 40 values at bandwidth 1 it moves from −0.3395 (which raised)
+    to 0.0155. Of 10,000 series of an AR(1) with φ = −0.7, n = 40, at bandwidth 3, 1,101
+    (11.01%) gave a negative estimate, and none do now.
+  - `newey_west_se` on the reference inputs of the tests moves from 0.144220, 0.143751 and
+    0.127516 to 0.144003, 0.143182 and 0.125144 at bandwidths 3, 4 and 8. The values
+    captured from dml_ts, which also truncated the sum, are no longer reference values for
+    QS above bandwidth 0.
+
+  Bartlett and Parzen weights are zero beyond the bandwidth, and their results do not change.
+  A bandwidth of 0 still gives weight 0 to every nonzero lag (R's QS at `bw = 1` does not).
 - **`dm_test` at a horizon above 1 rejected a true hypothesis too often**
   ([#123](https://github.com/brandon-behring/temporalcv/issues/123); audit of 2026-12-08, C04
   STAT-07, 16 E1). The variance weighted the autocovariances of the loss differential by

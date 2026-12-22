@@ -1,0 +1,88 @@
+sha256 of the hac.py that was imported: 366054b2f7f16fa1
+R sandwich 3.1.3
+
+Omega of one series: long_run_covariance against lrvar() * n
+audit: n = 200; at bandwidth 1 R kept 200 weights
+  quadratic_spectral, bandwidth 1                          temporalcv  1.821229807864  R  1.821229807864  rel 0.0e+00
+  quadratic_spectral, bandwidth 3                          temporalcv  2.367108574486  R  2.367108574486  rel 7.5e-16
+  quadratic_spectral, bandwidth 4                          temporalcv  2.405144665459  R  2.405144665459  rel 1.8e-16
+  quadratic_spectral, bandwidth 8                          temporalcv  2.156223148511  R  2.156223148511  rel 0.0e+00
+  bartlett, bandwidth 1                                    temporalcv  1.603052834833  R  1.603052834833  rel 2.8e-16
+  bartlett, bandwidth 3                                    temporalcv  2.082777691423  R  2.082777691423  rel 0.0e+00
+  bartlett, bandwidth 4                                    temporalcv  2.167650188523  R  2.167650188523  rel 0.0e+00
+  bartlett, bandwidth 8                                    temporalcv  2.074606052263  R  2.074606052263  rel 2.1e-16
+  parzen, bandwidth 1                                      temporalcv  1.346098619610  R  1.346098619610  rel 1.6e-16
+  parzen, bandwidth 3                                      temporalcv  1.922448892101  R  1.922448892101  rel 3.5e-16
+  parzen, bandwidth 4                                      temporalcv  2.091133983960  R  2.091133983960  rel 0.0e+00
+  parzen, bandwidth 8                                      temporalcv  2.310313046459  R  2.310313046459  rel 0.0e+00
+hand: n = 8; at bandwidth 1 R kept 8 weights
+  quadratic_spectral, bandwidth 1                          temporalcv  0.189308735818  R  0.189308735818  rel 1.8e-15
+  quadratic_spectral, bandwidth 3                          temporalcv  0.018993620750  R  0.018993620750  rel 4.6e-15
+  quadratic_spectral, bandwidth 4                          temporalcv  0.011526347198  R  0.011526347198  rel 1.8e-14
+  bartlett, bandwidth 1                                    temporalcv  0.851074218750  R  0.851074218750  rel 5.2e-16
+  bartlett, bandwidth 3                                    temporalcv  0.483730468750  R  0.483730468750  rel 3.4e-16
+  bartlett, bandwidth 4                                    temporalcv  0.264750000000  R  0.264750000000  rel 6.3e-16
+  parzen, bandwidth 1                                      temporalcv  1.546083984375  R  1.546083984375  rel 5.7e-16
+  parzen, bandwidth 3                                      temporalcv  0.238474121094  R  0.238474121094  rel 2.3e-16
+  parzen, bandwidth 4                                      temporalcv  0.095884062500  R  0.095884062500  rel 2.9e-16
+alternating12: n = 12; at bandwidth 1 R kept 12 weights
+  quadratic_spectral, bandwidth 1                          temporalcv  0.051269720225  R  0.051269720225  rel 8.5e-15
+  quadratic_spectral, bandwidth 3                          temporalcv  0.044208817588  R  0.044208817588  rel 4.1e-15
+  quadratic_spectral, bandwidth 4                          temporalcv  0.041189091424  R  0.041189091424  rel 2.4e-15
+  quadratic_spectral, bandwidth 8                          temporalcv  0.044725614188  R  0.044725614188  rel 5.4e-15
+  bartlett, bandwidth 1                                    temporalcv  0.083333333333  R  0.083333333333  rel 3.3e-16
+  bartlett, bandwidth 3                                    temporalcv  0.083333333333  R  0.083333333333  rel 1.0e-15
+  bartlett, bandwidth 4                                    temporalcv  0.200000000000  R  0.200000000000  rel 5.6e-16
+  bartlett, bandwidth 8                                    temporalcv  0.111111111111  R  0.111111111111  rel 2.7e-15
+  parzen, bandwidth 1                                      temporalcv  0.541666666667  R  0.541666666667  rel 4.1e-16
+  parzen, bandwidth 3                                      temporalcv  0.052083333333  R  0.052083333333  rel 1.3e-16
+  parzen, bandwidth 4                                      temporalcv  0.054666666667  R  0.054666666667  rel 1.3e-15
+  parzen, bandwidth 8                                      temporalcv  0.044810242341  R  0.044810242341  rel 3.1e-16
+alternating40: n = 40; at bandwidth 1 R kept 40 weights
+  quadratic_spectral, bandwidth 1                          temporalcv  0.015527825134  R  0.015527825134  rel 1.7e-14
+  quadratic_spectral, bandwidth 3                          temporalcv  0.013126195023  R  0.013126195023  rel 4.5e-14
+  quadratic_spectral, bandwidth 4                          temporalcv  0.012887508339  R  0.012887508339  rel 2.4e-14
+  quadratic_spectral, bandwidth 8                          temporalcv  0.012549872205  R  0.012549872205  rel 1.1e-15
+  bartlett, bandwidth 1                                    temporalcv  0.025000000000  R  0.025000000000  rel 6.9e-16
+  bartlett, bandwidth 3                                    temporalcv  0.025000000000  R  0.025000000000  rel 6.9e-16
+  bartlett, bandwidth 4                                    temporalcv  0.200000000000  R  0.200000000000  rel 5.6e-16
+  bartlett, bandwidth 8                                    temporalcv  0.111111111111  R  0.111111111111  rel 2.1e-15
+  parzen, bandwidth 1                                      temporalcv  0.512500000000  R  0.512500000000  rel 0.0e+00
+  parzen, bandwidth 3                                      temporalcv  0.015625000000  R  0.015625000000  rel 4.4e-15
+  parzen, bandwidth 4                                      temporalcv  0.022000000000  R  0.022000000000  rel 5.5e-15
+  parzen, bandwidth 8                                      temporalcv  0.014403292181  R  0.014403292181  rel 2.4e-14
+
+Reference inputs of tests/test_hac.py (n = 120), QS
+bandwidth 3: R kept 120 weights
+  newey_west_se(e).se                                      temporalcv  0.144002904415  R  0.144002904415  rel 3.9e-16
+  newey_west_covariance(e, X)[0, 0]                        temporalcv  0.021753345617  R  0.021753345617  rel 3.2e-16
+  newey_west_covariance(e, X)[0, 1]                        temporalcv  0.006796201362  R  0.006796201362  rel 1.3e-16
+  newey_west_covariance(e, X)[0, 2]                        temporalcv  0.001137166451  R  0.001137166451  rel 3.8e-16
+  newey_west_covariance(e, X)[1, 1]                        temporalcv  0.009636503786  R  0.009636503786  rel 9.0e-16
+  newey_west_covariance(e, X)[1, 2]                        temporalcv -0.001800028231  R -0.001800028231  rel 4.8e-16
+  newey_west_covariance(e, X)[2, 2]                        temporalcv  0.009772063013  R  0.009772063013  rel 8.9e-16
+  long_run_covariance(two columns)[0, 0]                   temporalcv  2.488420377605  R  2.488420377605  rel 3.6e-16
+  long_run_covariance(two columns)[0, 1]                   temporalcv  0.869245018241  R  0.869245018241  rel 7.7e-16
+  long_run_covariance(two columns)[1, 1]                   temporalcv  1.193890855797  R  1.193890855797  rel 5.6e-16
+bandwidth 4: R kept 120 weights
+  newey_west_se(e).se                                      temporalcv  0.143182210737  R  0.143182210737  rel 5.8e-16
+  newey_west_covariance(e, X)[0, 0]                        temporalcv  0.021797745021  R  0.021797745021  rel 4.8e-16
+  newey_west_covariance(e, X)[0, 1]                        temporalcv  0.006502589639  R  0.006502589639  rel 4.0e-16
+  newey_west_covariance(e, X)[0, 2]                        temporalcv  0.001366756270  R  0.001366756270  rel 1.6e-16
+  newey_west_covariance(e, X)[1, 1]                        temporalcv  0.008793951639  R  0.008793951639  rel 2.6e-15
+  newey_west_covariance(e, X)[1, 2]                        temporalcv -0.001949644150  R -0.001949644150  rel 1.4e-15
+  newey_west_covariance(e, X)[2, 2]                        temporalcv  0.009502856296  R  0.009502856296  rel 3.7e-16
+  long_run_covariance(two columns)[0, 0]                   temporalcv  2.460137456576  R  2.460137456576  rel 3.6e-16
+  long_run_covariance(two columns)[0, 1]                   temporalcv  0.835852119086  R  0.835852119086  rel 0.0e+00
+  long_run_covariance(two columns)[1, 1]                   temporalcv  1.084974479280  R  1.084974479280  rel 1.2e-15
+bandwidth 8: R kept 120 weights
+  newey_west_se(e).se                                      temporalcv  0.125143898221  R  0.125143898221  rel 4.4e-16
+  newey_west_covariance(e, X)[0, 0]                        temporalcv  0.017910495415  R  0.017910495415  rel 3.9e-16
+  newey_west_covariance(e, X)[0, 1]                        temporalcv  0.005623021604  R  0.005623021604  rel 1.5e-16
+  newey_west_covariance(e, X)[0, 2]                        temporalcv -0.000097843177  R -0.000097843177  rel 3.2e-14
+  newey_west_covariance(e, X)[1, 1]                        temporalcv  0.008915025680  R  0.008915025680  rel 9.7e-16
+  newey_west_covariance(e, X)[1, 2]                        temporalcv -0.002738195567  R -0.002738195567  rel 9.5e-16
+  newey_west_covariance(e, X)[2, 2]                        temporalcv  0.009957978129  R  0.009957978129  rel 3.5e-16
+  long_run_covariance(two columns)[0, 0]                   temporalcv  1.879319431443  R  1.879319431443  rel 5.9e-16
+  long_run_covariance(two columns)[0, 1]                   temporalcv  0.721753927080  R  0.721753927080  rel 6.2e-16
+  long_run_covariance(two columns)[1, 1]                   temporalcv  1.084935070659  R  1.084935070659  rel 2.0e-16

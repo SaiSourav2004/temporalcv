@@ -39,12 +39,14 @@ Deviations from dml_ts (deliberate, documented)
    garbage: ``np.linalg.inv`` does not reliably raise on float-singular
    input, and dml_ts's pseudo-inverse fallback fired only for exact
    singularity).
-4. A NEGATIVE long-run variance estimate raises in BOTH modes (possible
-   with the quadratic-spectral kernel in small samples), as does any
+4. A NEGATIVE long-run variance estimate raises in BOTH modes, as does any
    negative sandwich diagonal — instead of dml_ts's silent
    ``max(0, .)`` clamp (mean-mode, yielding a lying ``se = 0``) or silent
-   ``sqrt(negative) = NaN`` (sandwich mode). A non-finite estimate
-   (float64 overflow from huge inputs) also raises in all paths.
+   ``sqrt(negative) = NaN`` (sandwich mode). Every kernel here gives a
+   positive semi-definite estimate in exact arithmetic (deviation 8), so a
+   negative one comes from rounding, where the estimate is zero within it.
+   A non-finite estimate (float64 overflow from huge inputs) also raises in
+   all paths.
 5. A matrix passed where a single series is required raises (dml_ts
    ``ravel()``-ed, silently concatenating columns into one series).
 6. ``optimal_bandwidth(method="andrews", kernel="bartlett")`` uses the
@@ -56,12 +58,20 @@ Deviations from dml_ts (deliberate, documented)
    dml_ts. ``rho`` is estimated by the lag-1 sample autocorrelation.
 7. ``bandwidth=None`` is not accepted (dml_ts silently mapped it to
    "andrews"); pass an int or an explicit method string.
+8. The quadratic-spectral kernel weighs every lag of the sample with
+   ``QS(j / (bandwidth + 1))``, as Andrews (1991) and R's ``sandwich``
+   (``kernHAC`` with ``bw = bandwidth + 1``) do. dml_ts, and temporalcv
+   through 2.5.0, stopped the sum at the bandwidth: such weights are not of
+   positive semi-definite type, and the estimate was negative in 11% of
+   samples of an AR(1) with phi = -0.7, n = 40 and bandwidth 3 (#89).
 
 Knowledge Tiers
 ---------------
 [T1] Newey-West long-run variance / sandwich covariance and the Bartlett
      kernel's PSD guarantee (exact arithmetic; floating point can leave
-     eigenvalues negative at round-off scale): Newey & West (1987).
+     eigenvalues negative at round-off scale): Newey & West (1987). The
+     Parzen and full-sum QS kernels are PSD for the same reason: their
+     spectral windows are nonnegative (Andrews 1991).
 [T1] Kernel choice and asymptotic optimality of QS: Andrews (1991).
 [T2] Automatic bandwidth m = floor(T^(1/3)): a common heuristic at the
      Bartlett-optimal T^(1/3) growth rate (ported from dml_ts). Newey &
@@ -140,9 +150,11 @@ class HACResult:
         Full sandwich covariance matrix ``(k, k)`` in regression mode;
         ``None`` in mean-mode.
     bandwidth : int
-        Lag-truncation bandwidth actually used (after auto-selection and
-        clamping to one less than the working sample length — the whitened
-        length ``n - 1`` when ``prewhiten=True``).
+        Bandwidth actually used (after auto-selection and clamping to one
+        less than the working sample length — the whitened length ``n - 1``
+        when ``prewhiten=True``). Lag j has weight ``w(j / (bandwidth + 1))``;
+        Bartlett and Parzen weigh no lag beyond the bandwidth, and the
+        quadratic-spectral kernel weighs every lag.
     kernel : str
         Kernel name used.
     n_samples : int
@@ -234,16 +246,18 @@ def parzen_kernel(lag: int, bandwidth: int) -> float:
 
 def quadratic_spectral_kernel(lag: int, bandwidth: int) -> float:
     """
-    Quadratic spectral (QS) kernel weight.
+    Quadratic spectral (QS) kernel weight, ``QS(lag / (bandwidth + 1))``.
 
-    Asymptotically MSE-optimal (Andrews 1991). The weight sequence as
-    truncated at the bandwidth here is not of positive semi-definite type
-    (unlike Bartlett/Parzen), so in small samples the resulting estimate
-    may fail PSD-ness — a negative variance estimate raises rather than
-    being silently clamped or propagated as ``sqrt(negative) = NaN``.
-    (The weights actually used, ``lag <= bandwidth``, are all positive;
-    the kernel function itself only goes negative beyond ~1.2x the
-    bandwidth, a region these estimators never evaluate.)
+    Asymptotically MSE-optimal (Andrews 1991). Its support is unbounded: the
+    estimators here weigh every lag of the sample with it, as R's ``sandwich``
+    does (``kernHAC`` with ``bw = bandwidth + 1``), and the estimate is then
+    positive semi-definite, since the kernel's spectral window is nonnegative.
+    Through 2.5.0 the sum stopped at the bandwidth, which is not of positive
+    semi-definite type. Where ``lag / (bandwidth + 1)`` is above about 1.19
+    some weights are negative; there every weight is at most about
+    ``0.21 * ((bandwidth + 1) / lag)**2`` in size. ``bandwidth <= 0`` gives
+    weight 0 to every nonzero lag, as for the other kernels (R's QS at
+    ``bw = 1`` does not).
     """
     if lag == 0:
         return 1.0
@@ -251,6 +265,38 @@ def quadratic_spectral_kernel(lag: int, bandwidth: int) -> float:
         return 0.0
     x = 6 * np.pi * lag / (5 * (bandwidth + 1))
     return float(3 * (np.sin(x) / x - np.cos(x)) / x**2)
+
+
+def _quadratic_spectral_sum(u: np.ndarray, bandwidth: int) -> np.ndarray:
+    """
+    ``sum_{s,t} QS(|s - t| / (bandwidth + 1)) * u_s u_t'`` over every pair of rows.
+
+    That is ``n * (Gamma_0 + sum_{j=1}^{n-1} w_j (Gamma_j + Gamma_j'))``, with the
+    biased (``1/n``) autocovariances of the rows of ``u``: ``U' T U``, with ``T`` the
+    symmetric Toeplitz matrix of the weights. ``T U`` is formed by the fast Fourier
+    transform of a circulant of size ``2n`` that contains ``T``, in
+    ``O(k n log n)`` operations, not the ``O(k**2 n**2)`` of a sum over lags.
+
+    Examples
+    --------
+    Three values, bandwidth 1: the weights of lags 1 and 2 are ``QS(1/2)`` and ``QS(1)``.
+
+    >>> import numpy as np
+    >>> u = np.array([[1.0], [-2.0], [0.5]])
+    >>> w1, w2 = quadratic_spectral_kernel(1, 1), quadratic_spectral_kernel(2, 1)
+    >>> direct = 5.25 + 2 * w1 * (-2.0 - 1.0) + 2 * w2 * 0.5
+    >>> bool(np.isclose(_quadratic_spectral_sum(u, 1)[0, 0], direct, rtol=1e-14, atol=0))
+    True
+    """
+    n = u.shape[0]
+    lags = np.arange(1, n)
+    x = 6 * np.pi * lags / (5 * (bandwidth + 1))
+    weights = np.concatenate([[1.0], 3 * (np.sin(x) / x - np.cos(x)) / x**2])
+    circulant = np.concatenate([weights, [0.0], weights[:0:-1]])
+    spectrum = np.fft.rfft(circulant)
+    weighted = np.fft.irfft(spectrum[:, None] * np.fft.rfft(u, n=2 * n, axis=0), n=2 * n, axis=0)
+    total = u.T @ weighted[:n]
+    return np.asarray((total + total.T) / 2.0)
 
 
 _KERNELS: dict[str, Callable[[int, int], float]] = {
@@ -408,9 +454,9 @@ def long_run_covariance(
     """
     Kernel-weighted long-run covariance of a score series — panel-ready.
 
-    Computes ``Omega = Gamma_0 + sum_j w(j) * (Gamma_j + Gamma_j')`` where
-    ``Gamma_j = U[j:]' U[:-j] / n`` are the (biased, 1/n) autocovariance
-    matrices of the column-demeaned scores.
+    Computes ``Omega = Gamma_0 + sum_j w(j) * (Gamma_j + Gamma_j')`` over
+    ``j = 1, ..., n - 1``, where ``Gamma_j = U[j:]' U[:-j] / n`` are the
+    (biased, 1/n) autocovariance matrices of the column-demeaned scores.
 
     Parameters
     ----------
@@ -418,13 +464,17 @@ def long_run_covariance(
         Score series, shape ``(n,)`` or ``(n, k)``. A 1-D series is treated
         as ``(n, 1)``.
     bandwidth : int | {"auto", "newey_west", "andrews"}, default "newey_west"
-        Lag truncation. ``"andrews"`` requires ``k == 1`` (its AR(1) plug-in
+        The kernel's scale: lag j has weight ``w(j / (bandwidth + 1))``.
+        Bartlett and Parzen weigh no lag beyond it; the quadratic-spectral
+        kernel weighs every lag. A bandwidth of n or more is taken as
+        ``n - 1``. ``"andrews"`` requires ``k == 1`` (its AR(1) plug-in
         is defined for a single series); for matrices, compute a bandwidth
         explicitly on a chosen series and pass the int.
     kernel : {"bartlett", "parzen", "quadratic_spectral"}
-        Kernel weights. Bartlett/Parzen guarantee a PSD estimate; QS may
-        not be PSD in small samples (no silent clamping is applied here —
-        validate with :func:`temporalcv.psd` if PSD-ness is required).
+        Kernel weights. Each gives a positive semi-definite estimate in exact
+        arithmetic; rounding can leave an eigenvalue of a singular estimate
+        slightly below zero (nothing is clamped here — validate with
+        :func:`temporalcv.psd` if that matters).
 
     Returns
     -------
@@ -468,13 +518,16 @@ def long_run_covariance(
     kernel_func = _get_kernel(kernel)
 
     u = u - u.mean(axis=0)
-    omega = (u.T @ u) / n
-    for j in range(1, bw + 1):
-        if j >= n:
-            break
-        gamma_j = (u[j:].T @ u[:-j]) / n
-        weight = kernel_func(j, bw)
-        omega = omega + weight * (gamma_j + gamma_j.T)
+    if kernel == "quadratic_spectral" and bw > 0:
+        omega = _quadratic_spectral_sum(u, bw) / n
+    else:
+        omega = (u.T @ u) / n
+        for j in range(1, bw + 1):
+            if j >= n:
+                break
+            gamma_j = (u[j:].T @ u[:-j]) / n
+            weight = kernel_func(j, bw)
+            omega = omega + weight * (gamma_j + gamma_j.T)
     out = np.asarray((omega + omega.T) / 2.0, dtype=np.float64)
     if not np.all(np.isfinite(out)):
         raise ValueError(
@@ -483,13 +536,12 @@ def long_run_covariance(
     return out
 
 
-def _scalar_long_run_variance(
-    residuals: np.ndarray, bandwidth: int, kernel_func: Callable[[int, int], float]
-) -> float:
+def _scalar_long_run_variance(residuals: np.ndarray, bandwidth: int, kernel: str) -> float:
     """Scalar long-run variance — identical math to the (1, 1) core.
 
     Fail-loud deviation #4 from dml_ts: a non-finite estimate (float64
-    overflow) or a negative estimate (QS kernel, small samples) RAISES.
+    overflow) or a negative estimate (only through rounding, since every
+    kernel's estimate is nonnegative in exact arithmetic) RAISES.
     dml_ts clamped with ``max(0, .)``, which silently turned both cases
     into a lying ``se = 0`` (infinite t-statistics downstream) — and
     ``max(0.0, nan)`` is nan-poisoned to 0.0 by Python comparison
@@ -497,21 +549,26 @@ def _scalar_long_run_variance(
     """
     n = residuals.size
     e = residuals - residuals.mean()
-    omega = float(np.sum(e**2) / n)
-    for j in range(1, bandwidth + 1):
-        if j >= n:
-            break
-        gamma_j = float(np.sum(e[j:] * e[:-j]) / n)
-        omega += 2 * kernel_func(j, bandwidth) * gamma_j
+    if kernel == "quadratic_spectral" and bandwidth > 0:
+        omega = float(_quadratic_spectral_sum(e.reshape(-1, 1), bandwidth)[0, 0] / n)
+    else:
+        kernel_func = _get_kernel(kernel)
+        omega = float(np.sum(e**2) / n)
+        for j in range(1, bandwidth + 1):
+            if j >= n:
+                break
+            gamma_j = float(np.sum(e[j:] * e[:-j]) / n)
+            omega += 2 * kernel_func(j, bandwidth) * gamma_j
     if not np.isfinite(omega):
         raise ValueError(
             "long-run variance is non-finite — residual magnitudes likely overflowed float64"
         )
     if omega < 0:
         raise ValueError(
-            f"long-run variance estimate is negative ({omega:.3e}) — the kernel's "
-            f"truncated weight sequence failed PSD-ness in this sample; use "
-            f"'bartlett' or 'parzen', or a smaller bandwidth"
+            f"long-run variance estimate is negative ({omega:.3e}). Every kernel "
+            f"here gives a nonnegative estimate in exact arithmetic, so this one is "
+            f"zero within the rounding of its sum, and its square root is no "
+            f"standard error"
         )
     return omega
 
@@ -574,7 +631,8 @@ def newey_west_se(
     X : ArrayLike, optional
         Design matrix ``(n, k)``; switches to the sandwich estimator.
     bandwidth : int | {"auto", "newey_west", "andrews"}, default "auto"
-        Lag truncation; strings auto-select (``"auto"`` == ``"newey_west"``,
+        The kernel's scale (see :func:`long_run_covariance`); strings
+        auto-select (``"auto"`` == ``"newey_west"``,
         the ``floor(T**(1/3))`` rule). With ``prewhiten=True``, auto
         selection runs on the WHITENED series (Andrews & Monahan 1992).
     kernel : {"bartlett", "parzen", "quadratic_spectral"}
@@ -615,7 +673,7 @@ def newey_west_se(
     if X is not None:
         return newey_west_covariance(e, X, bandwidth=bandwidth, kernel=kernel, prewhiten=prewhiten)
 
-    kernel_func = _get_kernel(kernel)
+    _get_kernel(kernel)  # an unknown kernel raises before any work
     ar_coef: float | None = None
     if prewhiten:
         work, ar_coef = _prewhiten(e)
@@ -623,7 +681,7 @@ def newey_west_se(
         work = e
     bw = _resolve_bandwidth(bandwidth, work, kernel, work.size)
 
-    omega = _scalar_long_run_variance(work, bw, kernel_func)
+    omega = _scalar_long_run_variance(work, bw, kernel)
     if ar_coef is not None:
         omega = omega / (1.0 - ar_coef) ** 2
 
@@ -686,8 +744,9 @@ def newey_west_covariance(
     ValueError
         On invalid inputs, length mismatch, n < max(2, k), singular ``X'X``
         (rank-deficient design — dml_ts silently used a pseudo-inverse
-        here), or a negative leading variance (possible with the QS kernel
-        in small samples — dml_ts silently returned NaN).
+        here), or a negative diagonal element (only through rounding,
+        since every kernel's estimate is positive semi-definite in exact
+        arithmetic — dml_ts silently returned NaN).
     """
     e = _as_series(residuals, "residuals")
     if X is None:
@@ -736,13 +795,16 @@ def newey_west_covariance(
     xtx_inv = np.linalg.inv(xtx)
 
     u = e.reshape(-1, 1) * x
-    omega = u.T @ u
-    for j in range(1, bw + 1):
-        if j >= n:
-            break
-        weight = kernel_func(j, bw)
-        gamma_j = u[j:].T @ u[:-j]
-        omega += weight * (gamma_j + gamma_j.T)
+    if kernel == "quadratic_spectral" and bw > 0:
+        omega = _quadratic_spectral_sum(u, bw)
+    else:
+        omega = u.T @ u
+        for j in range(1, bw + 1):
+            if j >= n:
+                break
+            weight = kernel_func(j, bw)
+            gamma_j = u[j:].T @ u[:-j]
+            omega += weight * (gamma_j + gamma_j.T)
 
     if not np.all(np.isfinite(omega)):
         raise ValueError(
@@ -758,8 +820,9 @@ def newey_west_covariance(
         worst = int(np.argmin(diag))
         raise ValueError(
             f"sandwich covariance has a negative diagonal (index {worst}: "
-            f"{diag[worst]:.3e}) — the '{kernel}' kernel can fail PSD-ness in "
-            f"small samples; use 'bartlett' or 'parzen', or a smaller bandwidth"
+            f"{diag[worst]:.3e}). Every kernel here gives a positive semi-definite "
+            f"estimate in exact arithmetic, so this variance is zero within the "
+            f"rounding of its sum, and its square root is no standard error"
         )
     leading = float(cov[0, 0])
 
