@@ -13,16 +13,22 @@ Four layers:
 3. **Semantics pins** — the dml_ts issue #7 lesson: ``se`` is the SE of the
    mean (sd/sqrt(n) scale, never sd/n).
 4. **Fail-loud validation + HACResult contract.**
+5. **The QS kernel against R's sandwich** (#89) — QS weighs every lag of the
+   sample, as R's ``kernHAC`` does, and its estimate is positive semi-definite.
+   dml_ts, and temporalcv through 2.5.0, stopped the sum at the bandwidth, so
+   layer 1 keeps QS only at bandwidth 0.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import FrozenInstanceError
+from decimal import Decimal, localcontext
 
 import numpy as np
 import pytest
 
+import temporalcv.hac as hac
 from temporalcv import (
     HACResult,
     bartlett_kernel,
@@ -33,6 +39,7 @@ from temporalcv import (
     parzen_kernel,
     quadratic_spectral_kernel,
 )
+from temporalcv.hac import _quadratic_spectral_sum
 
 # ---------------------------------------------------------------------------
 # Deterministic inputs shared with the golden capture (do not change)
@@ -50,7 +57,9 @@ def _reference_inputs() -> tuple[np.ndarray, np.ndarray]:
     return e, x
 
 
-# Captured from live dml_ts.dml.hac (2026-06-10, prewhiten=False paths).
+# Captured from live dml_ts.dml.hac (2026-06-10, prewhiten=False paths). QS above
+# bandwidth 0 is compared with R in TestQuadraticSpectralAgainstR: dml_ts stopped its
+# sum at the bandwidth (#89).
 MEAN_SE = {
     ("bartlett", 0): 0.10032791004187357,
     ("bartlett", 3): 0.13660142828892133,
@@ -61,9 +70,6 @@ MEAN_SE = {
     ("parzen", 8): 0.1404982764734066,
     ("parzen", "auto"): 0.13750385651955688,
     ("quadratic_spectral", 0): 0.10032791004187357,
-    ("quadratic_spectral", 3): 0.14422043055056347,
-    ("quadratic_spectral", 8): 0.12751612349020516,
-    ("quadratic_spectral", "auto"): 0.14375098129562086,
 }
 
 SANDWICH = {
@@ -73,21 +79,42 @@ SANDWICH = {
     ("parzen", 3): (0.01810821319967461, 0.010437935525936424, 0.0010653429708289378),
     ("parzen", 8): (0.021121158880964965, 0.009157022511774679, 0.0010909094585914957),
     ("parzen", "auto"): (0.019677177388756302, 0.010260844445381405, 0.0011308363407253692),
-    ("quadratic_spectral", 3): (
-        0.021822718583634368,
-        0.009997620908121358,
-        0.0012571326770125118,
-    ),
-    ("quadratic_spectral", 8): (
-        0.018571876348847084,
-        0.00855421042876355,
-        0.0004372936079772233,
-    ),
-    ("quadratic_spectral", "auto"): (
-        0.021950242535339025,
-        0.008988800930481938,
-        0.0012255750094552129,
-    ),
+}
+
+# R's sandwich 3.1.3 on the same inputs (docs/audits/evidence_2.6.0/hac_qs/qs_reference.R):
+# kernHAC(bw = bandwidth + 1, prewhite = FALSE, adjust = FALSE) for the sandwich and the
+# standard error of the mean, lrvar(x, prewhite = FALSE, adjust = FALSE) * n for Omega.
+QS_SE_R = {3: 0.1440029044152929, 4: 0.14318221073675189, 8: 0.12514389822130648}
+
+QS_SANDWICH_R = {
+    3: [
+        [0.021753345617201807, 0.0067962013621424948, 0.0011371664509267757],
+        [0.0067962013621424948, 0.0096365037860730828, -0.0018000282314252279],
+        [0.0011371664509267757, -0.0018000282314252279, 0.009772063012771403],
+    ],
+    4: [
+        [0.021797745020747644, 0.0065025896385567904, 0.0013667562698806647],
+        [0.0065025896385567904, 0.0087939516388059434, -0.0019496441497546286],
+        [0.0013667562698806647, -0.0019496441497546286, 0.0095028562956168041],
+    ],
+    8: [
+        [0.017910495415303984, 0.0056230216040240857, -9.7843176800394696e-05],
+        [0.0056230216040240857, 0.0089150256799293056, -0.0027381955665902926],
+        [-9.7843176800394696e-05, -0.0027381955665902926, 0.0099579781285550565],
+    ],
+}
+
+# Omega of the scores [e, e * x[:, 1]] at bandwidth 4.
+QS_TWO_COLUMNS_R = [
+    [2.4601374565756364, 0.8358521190859084],
+    [0.8358521190859084, 1.0849744792801452],
+]
+
+# Omega at bandwidth 1 of short series; through 2.5.0 both alternating ones were negative.
+QS_OMEGA_R = {
+    "hand": (np.array([1.0, -2.0, 3.0, 0.5, -1.0, 2.0, -0.3, 0.7]), 0.18930873581784471),
+    "alternating 12": (np.array([(-1.0) ** t for t in range(12)]), 0.051269720225478349),
+    "alternating 40": (np.array([(-1.0) ** t for t in range(40)]), 0.015527825133677172),
 }
 
 BANDWIDTHS = {
@@ -491,19 +518,27 @@ class TestFailLoudOnNumericGarbage:
         with pytest.raises(ValueError, match="overflow"):
             newey_west_covariance(e, x, bandwidth=3)
 
-    def test_qs_negative_scalar_variance_raises(self) -> None:
-        # Alternating series + QS: the truncated weight sequence fails
-        # PSD-ness (raw omega < 0). dml_ts clamped this to se=0.0 silently.
+    @staticmethod
+    def _weight_two(lag: int, _bandwidth: int) -> float:
+        """A kernel that is not of positive type: weight 2 at every lag."""
+        return 2.0 if lag else 1.0
+
+    def test_negative_scalar_variance_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Every kernel here gives a nonnegative estimate in exact arithmetic (QS
+        # truncated at the bandwidth did not, through 2.5.0, and dml_ts clamped its
+        # negative estimate to se=0.0 silently), so one that does not stands in.
+        monkeypatch.setitem(hac._KERNELS, "parzen", self._weight_two)
         e = np.array([(-1.0) ** t for t in range(12)])
         with pytest.raises(ValueError, match="negative"):
-            newey_west_se(e, bandwidth=1, kernel="quadratic_spectral")
+            newey_west_se(e, bandwidth=1, kernel="parzen")
 
-    def test_qs_negative_sandwich_diagonal_raises(self) -> None:
-        # Exercises the documented deviation #4 raise branch (previously
-        # untested). dml_ts returned se=NaN with only a RuntimeWarning.
+    def test_negative_sandwich_diagonal_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The documented deviation #4 raise branch. dml_ts returned se=NaN with
+        # only a RuntimeWarning.
+        monkeypatch.setitem(hac._KERNELS, "parzen", self._weight_two)
         e = np.array([(-1.0) ** t for t in range(12)])
         with pytest.raises(ValueError, match="negative diagonal"):
-            newey_west_covariance(e, np.ones((12, 1)), bandwidth=1, kernel="quadratic_spectral")
+            newey_west_covariance(e, np.ones((12, 1)), bandwidth=1, kernel="parzen")
 
     def test_long_run_covariance_shift_invariant(self) -> None:
         # Demeaning pin by property: Omega must be invariant to adding a
@@ -516,6 +551,130 @@ class TestFailLoudOnNumericGarbage:
             long_run_covariance(e + 100.0, bandwidth=5),
             rtol=1e-8,
         )
+
+
+class TestQuadraticSpectralAgainstR:
+    """QS weighs every lag of the sample, as R's sandwich does (#89)."""
+
+    @pytest.mark.parametrize("bandwidth", [3, 4, 8, "auto"])
+    def test_mean_mode_se(self, bandwidth: int | str) -> None:
+        e, _ = _reference_inputs()
+        result = newey_west_se(e, bandwidth=bandwidth, kernel="quadratic_spectral")  # type: ignore[arg-type]
+        assert result.bandwidth == (4 if bandwidth == "auto" else bandwidth)
+        assert result.se == pytest.approx(QS_SE_R[result.bandwidth], rel=1e-12, abs=0)
+
+    @pytest.mark.parametrize("bandwidth", [3, 4, 8, "auto"])
+    def test_sandwich_covariance(self, bandwidth: int | str) -> None:
+        e, x = _reference_inputs()
+        result = newey_west_covariance(
+            e,
+            x,
+            bandwidth=bandwidth,  # type: ignore[arg-type]
+            kernel="quadratic_spectral",
+        )
+        assert result.bandwidth == (4 if bandwidth == "auto" else bandwidth)
+        assert result.covariance is not None
+        np.testing.assert_allclose(
+            result.covariance, QS_SANDWICH_R[result.bandwidth], rtol=1e-12, atol=0
+        )
+
+    def test_long_run_covariance_of_two_columns(self) -> None:
+        e, x = _reference_inputs()
+        scores = np.column_stack([e, e * x[:, 1]])
+        omega = long_run_covariance(scores, bandwidth=4, kernel="quadratic_spectral")
+        np.testing.assert_allclose(omega, QS_TWO_COLUMNS_R, rtol=1e-12, atol=0)
+
+    @pytest.mark.parametrize("name", sorted(QS_OMEGA_R))
+    def test_short_series(self, name: str) -> None:
+        values, expected = QS_OMEGA_R[name]
+        omega = long_run_covariance(values, bandwidth=1, kernel="quadratic_spectral")
+        assert omega[0, 0] == pytest.approx(expected, rel=1e-12, abs=0)
+        se = newey_west_se(values, bandwidth=1, kernel="quadratic_spectral").se
+        assert se == pytest.approx(np.sqrt(expected / values.size), rel=1e-12, abs=0)
+
+    @pytest.mark.parametrize("n", [2, 7, 64, 129])
+    def test_fourier_sum_is_the_sum_over_every_pair(self, n: int) -> None:
+        rng = np.random.default_rng(n)
+        u = rng.standard_normal((n, 2))
+        weights = np.array([quadratic_spectral_kernel(j, 3) for j in range(n)])
+        toeplitz = weights[np.abs(np.subtract.outer(np.arange(n), np.arange(n)))]
+        direct = u.T @ toeplitz @ u
+        size = np.abs(u).T @ np.abs(toeplitz) @ np.abs(u)
+        assert np.all(np.abs(_quadratic_spectral_sum(u, 3) - direct) <= 1e-12 * size)
+
+    def test_positive_semi_definite(self) -> None:
+        # Negatively dependent scores, where the truncated sum of 2.5.0 was negative: sizes
+        # of alternating sign, an AR(1) with a negative coefficient, and columns that are
+        # nearly collinear.
+        rng = np.random.default_rng(89)
+        for trial in range(300):
+            n, k = int(rng.integers(10, 200)), int(rng.integers(1, 4))
+            signs = np.where(np.arange(n) % 2, -1.0, 1.0)[:, None]
+            if trial % 3 == 0:
+                scores = np.abs(rng.standard_normal((n, k))) * signs
+            elif trial % 3 == 1:
+                shocks, phi = rng.standard_normal((n, k)), -rng.uniform(0.5, 0.95)
+                scores = np.zeros((n, k))
+                for t in range(n):
+                    scores[t] = shocks[t] + (phi * scores[t - 1] if t else 0.0)
+            else:
+                base = np.abs(rng.standard_normal((n, 1))) * signs
+                scores = base + 1e-6 * rng.standard_normal((n, k))
+            bandwidth = int(rng.integers(1, n))
+            eigenvalues = np.linalg.eigvalsh(
+                long_run_covariance(scores, bandwidth=bandwidth, kernel="quadratic_spectral")
+            )
+            assert eigenvalues[0] >= -1e-12 * np.max(np.abs(eigenvalues))
+
+    @staticmethod
+    def _weight(j: int, bandwidth: int) -> Decimal:
+        """``3 (sin x - x cos x) / x**3`` from its series, in 60 digits, an independent reference."""
+        pi = Decimal("3.14159265358979323846264338327950288419716939937510582097494459")
+        with localcontext() as context:
+            context.prec = 60
+            x = 6 * pi * j / (5 * (bandwidth + 1))
+            total, k, power, factorial = Decimal(0), 0, Decimal(1), Decimal(6)
+            while True:
+                term = 3 * (-1) ** k * power * (2 * k + 2) / factorial
+                total += term
+                if k > 3 and abs(term) < Decimal(10) ** -58:
+                    return +total
+                k += 1
+                power *= x * x
+                factorial *= (2 * k + 2) * (2 * k + 3)
+
+    @pytest.mark.parametrize("bandwidth", [1, 3, 10, 1000, 100_000, 262_143, 10**7])
+    def test_weights_against_a_series_in_sixty_digits(self, bandwidth: int) -> None:
+        # Below x = 1, sin(x) / x - cos(x) cancels: at bandwidth 100,000 the weight of lag 1
+        # was 1.000000388, above its bound of 1.
+        lags = sorted({1, 2, 3, bandwidth // 7 + 1, bandwidth // 4 + 1, bandwidth, 2 * bandwidth})
+        for j in lags:
+            weight, exact = quadratic_spectral_kernel(j, bandwidth), self._weight(j, bandwidth)
+            assert weight <= 1.0
+            assert abs(Decimal(weight) - exact) <= Decimal("1e-15") * max(abs(exact), 1)
+            if 6 * np.pi * j / (5 * (bandwidth + 1)) < 1.0:  # the series: to the last bit
+                assert abs(Decimal(weight) - exact) <= Decimal(np.spacing(weight))
+
+    def test_a_long_series_whose_variance_is_nearly_zero(self) -> None:
+        # Bandwidth 262,143 and n = 262,146: the lag-1 weight, above 1, made Omega -4.47e-12.
+        n, bandwidth = 262_146, 262_143
+        u = np.r_[1.0, -1.0, np.zeros(n - 4), -1.0, 1.0]
+        w = [self._weight(j, bandwidth) for j in (1, n - 3, n - 2, n - 1)]
+        exact = (4 - 4 * w[0] + 2 * w[1] - 4 * w[2] + 2 * w[3]) / n
+        omega = long_run_covariance(u, bandwidth=bandwidth, kernel="quadratic_spectral")[0, 0]
+        assert omega > 0.0
+        assert abs(Decimal(omega) - exact) <= Decimal("1e-3") * exact
+
+    def test_scores_near_the_largest_float(self) -> None:
+        # The sum is halved before its two triangles are added, and does not overflow.
+        scores = np.array([7e153, 0.0, 0.0, -7e153])
+        omega = long_run_covariance(scores, bandwidth=1, kernel="quadratic_spectral")
+        direct = sum(
+            quadratic_spectral_kernel(abs(s - t), 1) * scores[s] * scores[t]
+            for s in range(4)
+            for t in range(4)
+        )
+        assert omega[0, 0] == pytest.approx(direct / 4, rel=1e-12, abs=0)
 
 
 class TestHACResultContract:

@@ -1,0 +1,5 @@
+sha256 of the hac.py that was imported: 9e2ad361af955dad
+1. alternating series of 40, bandwidth 1: long_run_covariance = -0.3395149236
+2. two columns, n = 10, bandwidth 4: an eigenvalue below zero in 742 of 2000; smallest ratio -1.000e+00
+3. AR(1) phi = -0.7, n = 40, bandwidth 3: negative in 1101 of 10000 (11.01%); newey_west_se raised in 1101
+4. 3000 draws: an eigenvalue below zero in 246; smallest ratio -1.000e+00
