@@ -34,6 +34,7 @@ Some features require additional packages:
 |---------|-----------------|
 | FRED data | `pip install temporalcv[fred]` |
 | Changepoint detection | `pip install temporalcv[changepoint]` |
+| SPA, Reality Check, Phillips–Perron, GARCH volatility | `pip install temporalcv[arch]` |
 | Model comparison | `pip install temporalcv[compare]` |
 | All extras | `pip install temporalcv[all]` |
 

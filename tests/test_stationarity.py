@@ -8,6 +8,8 @@ Test categories:
 4. Joint interpretation: check_stationarity logic
 """
 
+import importlib.util
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -192,6 +194,13 @@ class TestKPSSTest:
             kpss_test(short)
 
 
+requires_arch = pytest.mark.skipif(
+    importlib.util.find_spec("arch") is None,
+    reason="arch is not installed (pip install 'temporalcv[arch]')",
+)
+
+
+@requires_arch
 class TestPPTest:
     """Tests for pp_test function."""
 
@@ -203,7 +212,10 @@ class TestPPTest:
         result = pp_test(series)
 
         assert result.test_name == "PP"
-        assert result.lags_used == 0
+        # arch's default bandwidth, 12 * (n / 100) ** (1 / 4) rounded up
+        assert result.lags_used == 12
+        assert result.regression == "c"
+        assert set(result.critical_values) == {"1%", "5%", "10%"}
         assert isinstance(result.statistic, float)
         assert isinstance(result.pvalue, float)
 
@@ -224,6 +236,36 @@ class TestPPTest:
         result = pp_test(random_walk)
 
         assert not result.is_stationary
+
+    def test_the_bandwidth_is_passed_on(self) -> None:
+        """An explicit bandwidth is used and reported, and it changes the statistic."""
+        rng = np.random.default_rng(3)
+        series = np.cumsum(rng.normal(0, 1, 150))
+
+        narrow = pp_test(series, bandwidth=0)
+        wide = pp_test(series, bandwidth=8)
+
+        assert (narrow.lags_used, wide.lags_used) == (0, 8)
+        assert narrow.statistic != wide.statistic
+
+    @pytest.mark.parametrize("bandwidth", [-1, 2.5, True, "auto"])
+    def test_a_bandwidth_that_is_not_a_count_raises(self, bandwidth: object) -> None:
+        series = np.random.default_rng(0).normal(0, 1, 60)
+
+        with pytest.raises(ValueError, match="bandwidth must be a non-negative integer or None"):
+            pp_test(series, bandwidth=bandwidth)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    def test_a_value_that_is_not_finite_raises(self, bad: float) -> None:
+        series = np.random.default_rng(0).normal(0, 1, 60)
+        series[10] = bad
+
+        with pytest.raises(ValueError, match="series contains"):
+            pp_test(series)
+
+
+class TestPPTestInputChecks:
+    """The checks that run before arch is imported, so they need no arch."""
 
     def test_pp_short_series_raises(self) -> None:
         """PP should raise for series shorter than 20."""

@@ -194,7 +194,8 @@ class EWMAVolatility:
 class GARCHVolatility:
     """GARCH(1,1) volatility estimator.
 
-    Requires the `arch` package as an optional dependency.
+    Requires the `arch` package, which the ``arch`` extra brings
+    (``pip install 'temporalcv[arch]'``).
 
     Parameters
     ----------
@@ -214,7 +215,8 @@ class GARCHVolatility:
             from arch import arch_model  # noqa: F401
         except ImportError:
             raise ImportError(
-                "GARCH estimation requires the 'arch' package. Install with: pip install arch"
+                "GARCH estimation requires the 'arch' package. "
+                "Install with: pip install 'temporalcv[arch]'"
             ) from None
         self.p = p
         self.q = q

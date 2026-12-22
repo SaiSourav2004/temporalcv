@@ -529,9 +529,10 @@ The two are not equal:
 | Value on the series above, `m = 3` | 0.012220 | 0.012187 |
 | Default number of lags | `floor(4 · (n/100)^(2/9))`, at least 1 | the `"newey_west"` rule of `optimal_bandwidth` |
 
-`dm_test`, `cw_test`, `reality_check_test`, `spa_test` and `compute_dm_influence` keep using
-the first estimator internally through 2.x, and raise no warning. Release 3.0.0 moves them
-to the second.
+`dm_test`, `cw_test` and `compute_dm_influence` keep using the first estimator internally
+through 2.x, and raise no warning. Release 3.0.0 moves them to the second.
+`reality_check_test` and `spa_test` used it through 2.5.0; they are delegated to arch now and
+use neither.
 
 ---
 
@@ -565,6 +566,107 @@ def compute_self_normalized_variance(d: np.ndarray) -> float
 - ✓ Cannot be negative
 - ✓ Less size distortion under strong autocorrelation
 - ✗ Lower power than a well-chosen HAC bandwidth
+
+---
+
+## Many Models Against One Benchmark
+
+`reality_check_test` (White 2000) and `spa_test` (Hansen 2005) test whether any of several
+models beats a benchmark, with a p-value that accounts for the search over models. Both need
+arch: `pip install "temporalcv[arch]"`. Without it they raise `ImportError` naming the extra.
+
+| | `reality_check_test` | `spa_test` |
+|---|---|---|
+| Statistic | `max_k √n · mean(d_k)`, in the units of the loss | `max_k √n · mean(d_k) / ω_k`, studentized |
+| Bootstrap | every model recentred at zero | a model that is clearly worse keeps its negative mean, so it seldom sets the maximum |
+| Weakness | one poor or noisy model can hide a better one | none of that kind |
+| Computed by | `arch.bootstrap.SPA(studentize=False)`, upper p-value | `arch.bootstrap.SPA` |
+
+`d_k` is the benchmark's loss minus the loss of model `k`, and `ω_k²` is the long-run variance
+that the stationary bootstrap implies for it.
+
+### `spa_test` and `SPATestResult`
+
+```python
+import numpy as np
+from temporalcv import spa_test
+
+rng = np.random.default_rng(0)
+benchmark_errors = rng.normal(0.0, 1.0, 300)
+model_errors = {
+    "better": rng.normal(0.0, 0.8, 300),
+    "equal": rng.normal(0.0, 1.0, 300),
+    "poor": rng.normal(0.0, 1.5, 300),
+}
+
+result = spa_test(benchmark_errors, model_errors, n_bootstrap=2000, random_state=0)
+print(result.best_model)            # better
+print(result.pvalue < 0.05)         # True
+print(result.pvalue_lower <= result.pvalue <= result.pvalue_upper)  # True
+```
+
+| Field | Meaning |
+|---|---|
+| `pvalue` | The consistent p-value, the one Hansen recommends. Equal to `pvalue_consistent` |
+| `pvalue_lower` | Every model that is worse than the benchmark in sample keeps its negative mean in the bootstrap. Liberal |
+| `pvalue_upper` | Every model is recentred at zero. Conservative |
+| `statistic`, `individual_statistics` | The largest studentized mean loss differential, and each model's |
+| `best_model` | The model with the lowest mean loss |
+| `mean_losses` | Mean loss of each model, and of the benchmark under the key `"benchmark"` |
+| `block_size`, `n_bootstrap`, `n` | What was used |
+
+**Options.**
+- `loss`: `"squared"` or `"absolute"`.
+- `block_size`: the mean block length of the stationary bootstrap. The default is
+  `max(floor(√n), h)`. A block shorter than `h` raises `ValueError`: the loss differential of an
+  `h`-step forecast is autocorrelated up to lag `h − 1`.
+- `random_state`: an integer seed.
+
+**Refused with `ValueError`:** fewer than 30 observations; a model whose loss differential is
+constant up to the rounding error of the losses (for example a copy of the benchmark); a model
+named `"benchmark"`; errors that are missing or infinite; a model whose loss differential varies
+by less than 1e-100 of the largest loss in the data.
+
+**Two conventions are arch's and differ from Hansen's paper.** arch estimates the standard error
+again in each bootstrap draw, and it does not floor the statistic at zero.
+
+**Units.** Multiplying every error by a power of two changes no p-value and not the studentized
+statistic; another constant changes them only by its rounding. The largest absolute error must be
+at most 1e150, and at least 1e-140 with squared loss or 1e-280 with absolute loss; outside that
+range the functions raise `ValueError` and ask for another unit.
+
+**Losses with few distinct values.** With 0/1 losses, or any loss differential that takes fewer
+than 20 distinct values or is one value in at least 90% of the periods, a bootstrap draw can equal
+the observed statistic exactly. arch counts such a tie as not exceeding it, so the p-value leaves
+the ties out, and the functions warn. The two conditions are a heuristic. The effect is
+largest when few observations differ: with a differential of −1, 0 or 1 whose mean is 0,
+multiplying the errors by 0.1 (which breaks the ties by rounding) moves the p-value by 0.14 when
+10 of 500 observations are not zero, and by 0.03 when 250 are.
+
+**arch 9.0 or later** is required at the call; an older arch raises `ImportError`.
+
+### `reality_check_test` and `RealityCheckResult`
+
+The same arguments and checks as `spa_test`. The result has one `pvalue`; `statistic` and
+`individual_statistics` are `√n` times the mean loss differentials, not studentized.
+
+```python
+import numpy as np
+from temporalcv import reality_check_test
+
+rng = np.random.default_rng(0)
+benchmark_errors = rng.normal(0.0, 1.0, 300)
+model_errors = {"better": rng.normal(0.0, 0.8, 300), "equal": rng.normal(0.0, 1.0, 300)}
+
+result = reality_check_test(benchmark_errors, model_errors, n_bootstrap=2000, random_state=0)
+print(result.best_model, result.pvalue < 0.05)   # better True
+```
+
+### What changed in 2.6.0
+
+Through 2.5.0 both functions were computed in-house and were wrong (the numbers are in the
+changelog): the main p-value of `spa_test` could not reject, both statistics were `√n` too
+large, and `reality_check_test` was studentized. Results for a given seed differ from 2.5.0.
 
 ---
 

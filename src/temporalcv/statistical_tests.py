@@ -72,14 +72,16 @@ References
 
 from __future__ import annotations
 
+import math
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, cast
 
 import numpy as np
 from scipy import stats
 
-from temporalcv._integer import floor_cuberoot
+from temporalcv._optional import arch_scale, import_arch
 from temporalcv._serialization import _jsonify, result_to_dict
 from temporalcv._typing import ArrayLike, as_array
 from temporalcv._validation import as_vector
@@ -3171,7 +3173,7 @@ def forecast_encompassing_bidirectional(
 
 
 # =============================================================================
-# Reality Check and SPA Tests (White 2000, Hansen 2005)
+# Reality Check and SPA Tests (White 2000, Hansen 2005), delegated to arch
 # =============================================================================
 
 
@@ -3186,19 +3188,21 @@ class RealityCheckResult:
     Attributes
     ----------
     statistic : float
-        V_RC = max standardized loss differential across models
+        V_RC = max over the models of sqrt(n) times the mean loss differential
+        (benchmark loss minus model loss). It is not studentized, so it is in the
+        units of the loss.
     pvalue : float
         Bootstrap p-value
     best_model : str
         Name of model with lowest mean loss
     individual_statistics : dict
-        Per-model standardized loss differentials
+        Per-model sqrt(n) times the mean loss differential
     mean_losses : dict
-        Mean loss for each model
+        Mean loss for each model, and for the benchmark under the key "benchmark"
     n_bootstrap : int
         Number of bootstrap replications
     block_size : int
-        Block size used for stationary bootstrap
+        Mean block length used for the stationary bootstrap
     n : int
         Number of observations
 
@@ -3225,7 +3229,13 @@ class RealityCheckResult:
 
     @property
     def significant_models(self) -> list[str]:
-        """Return models that beat the benchmark (positive test statistics)."""
+        """
+        Return the models whose mean loss is below the benchmark's.
+
+        Despite its name this is no statement of significance: a model is listed
+        when its mean loss differential is positive, however small. Whether any
+        model beats the benchmark is what ``pvalue`` answers.
+        """
         return [model for model, stat in self.individual_statistics.items() if stat > 0]
 
 
@@ -3234,38 +3244,53 @@ class SPATestResult:
     """
     Result from Hansen's Superior Predictive Ability test.
 
-    Improved version of Reality Check that is less sensitive to poor models.
+    The three p-values differ in which models are recentred at zero in the
+    bootstrap, and they are ordered:
+    ``pvalue_lower <= pvalue_consistent <= pvalue_upper``. No model is removed: a
+    model that is not recentred keeps its negative mean loss differential, so it
+    seldom sets the maximum, but it can.
 
     Attributes
     ----------
     statistic : float
-        T_SPA = max studentized loss differential
+        T_SPA = max over the models of the studentized mean loss differential,
+        sqrt(n) * mean(d_k) / omega_k. It is not floored at zero.
     pvalue : float
-        Main SPA p-value
+        The consistent p-value, the one Hansen (2005) recommends. Equal to
+        ``pvalue_consistent``.
     pvalue_consistent : float
-        Conservative p-value (Reality Check-like)
+        Consistent p-value: a model keeps its negative mean when its mean loss
+        differential is below -sqrt((omega_k^2 / n) * 2 log log n); every other
+        model is recentred at zero.
     pvalue_lower : float
-        Lower bound p-value
+        Lower p-value: every model that is worse than the benchmark in sample
+        keeps its negative mean. Liberal.
     best_model : str
         Name of model with lowest mean loss
     individual_statistics : dict
-        Per-model studentized loss differentials
+        Per-model studentized mean loss differentials
     mean_losses : dict
-        Mean loss for each model
+        Mean loss for each model, and for the benchmark under the key "benchmark"
     n_bootstrap : int
         Number of bootstrap replications
     block_size : int
-        Block size used
+        Mean block length used for the stationary bootstrap
     n : int
         Number of observations
+    pvalue_upper : float
+        Upper p-value: every model is recentred at zero, as in the Reality Check,
+        but with a studentized statistic. Conservative.
 
     Notes
     -----
     [T1] Hansen, P.R. (2005). A Test for Superior Predictive Ability.
     Journal of Business & Economic Statistics, 23(4), 365-380.
+
+    ``SCHEMA_VERSION`` 2 adds ``pvalue_upper``. It is the last field, so that the
+    ten fields of version 1 keep their positions.
     """
 
-    SCHEMA_VERSION: ClassVar[int] = 1
+    SCHEMA_VERSION: ClassVar[int] = 2
 
     statistic: float
     pvalue: float
@@ -3277,54 +3302,488 @@ class SPATestResult:
     n_bootstrap: int
     block_size: int
     n: int
+    pvalue_upper: float
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable mapping of this result."""
         return result_to_dict(self)
 
 
-def _stationary_bootstrap_indices(
-    n: int,
+@dataclass(frozen=True, slots=True)
+class _SnoopingInputs:
+    """
+    The checked inputs of the two data-snooping tests: losses, names and resampling.
+
+    The losses are those of the errors after division by a power of two near the
+    largest absolute error, so the largest loss is between 1 and 4 whatever the units
+    of the errors. ``loss_unit`` is the power of two that restores the units.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> benchmark = np.array([4.0, 1.0, 4.0, 1.0])
+    >>> inputs = _SnoopingInputs.from_losses(
+    ...     ("a", "b"), benchmark, np.array([[1.0, 4.0], [1.0, 4.0], [1.0, 9.0], [1.0, 1.0]])
+    ... )
+    >>> inputs.best_model, inputs.mean_losses
+    ('a', {'benchmark': 2.5, 'a': 1.0, 'b': 4.5})
+    """
+
+    names: tuple[str, ...]
+    benchmark_loss: np.ndarray
+    model_losses: np.ndarray  # shape (n, k), one column for each name
+    # Benchmark minus model, shape (n, k): positive when the model is better
+    loss_differentials: np.ndarray
+    loss: str
+    loss_unit: float
+    block_size: int
+    n_bootstrap: int
+    mean_losses: dict[str, float]  # in the units of the errors; the benchmark under "benchmark"
+    best_model: str
+
+    @classmethod
+    def from_losses(
+        cls,
+        names: tuple[str, ...],
+        benchmark_loss: np.ndarray,
+        model_losses: np.ndarray,
+        *,
+        loss: str = "squared",
+        loss_unit: float = 1.0,
+        block_size: int = 1,
+        n_bootstrap: int = 1,
+        mean_losses: dict[str, float] | None = None,
+        best_model: str | None = None,
+    ) -> _SnoopingInputs:
+        """
+        Build the inputs from losses, computing the loss differentials once.
+
+        ``mean_losses`` and ``best_model`` are taken from the same losses unless given.
+        ``_snooping_inputs`` gives them, computed from the errors themselves.
+        """
+        if mean_losses is None:
+            mean_losses = {"benchmark": loss_unit * float(np.mean(benchmark_loss))}
+            means = loss_unit * model_losses.mean(axis=0)
+            mean_losses.update({name: float(m) for name, m in zip(names, means)})
+        return cls(
+            names=names,
+            benchmark_loss=benchmark_loss,
+            model_losses=model_losses,
+            loss_differentials=benchmark_loss[:, None] - model_losses,
+            loss=loss,
+            loss_unit=loss_unit,
+            block_size=block_size,
+            n_bootstrap=n_bootstrap,
+            mean_losses=mean_losses,
+            best_model=_best_model(names, model_losses) if best_model is None else best_model,
+        )
+
+    @property
+    def n(self) -> int:
+        """Number of observations."""
+        return int(self.benchmark_loss.shape[0])
+
+    @property
+    def spreads(self) -> np.ndarray:
+        """Mean absolute deviation of each model's loss differential."""
+        d = self.loss_differentials
+        return cast(np.ndarray, np.abs(d - d.mean(axis=0)).mean(axis=0))
+
+    @property
+    def scale(self) -> float:
+        """
+        A power of two near the smallest spread of the loss differentials.
+
+        arch bounds every standard error from below by machine epsilon, an absolute
+        number. For losses of the order of 1e-16 that bound replaces the standard
+        error, and the p-values are wrong. Dividing every loss differential by this
+        scale puts the smallest mean absolute deviation between 1 and 2, where the
+        bound cannot act. A division by a power of two is exact, so the p-values of
+        losses on an ordinary scale are the same with and without it.
+        """
+        return arch_scale(float(self.spreads.min()))
+
+
+def _best_model(names: tuple[str, ...], model_losses: np.ndarray) -> str:
+    """
+    Return the name of the model with the lowest total loss; the first one on a tie.
+
+    Two models are compared by the sum of their loss differences period by period,
+    and ``math.fsum`` rounds that sum once. A loss that both models share in one
+    period cancels there, however large it is; the two totals themselves can round
+    to one number in that case. No third model and no benchmark enters a comparison.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> shared = 2.0**62
+    >>> losses = np.array([[shared, shared], [4.0, 1.0], [4.0, 1.0]])
+    >>> bool(losses[:, 0].sum() == losses[:, 1].sum()), _best_model(("a", "b"), losses)
+    (True, 'b')
+    """
+    best = 0
+    for k in range(1, model_losses.shape[1]):
+        if math.fsum(model_losses[:, k] - model_losses[:, best]) < 0.0:
+            best = k
+    return names[best]
+
+
+def _is_integer(value: object) -> bool:
+    """Whether ``value`` is an integer and not a bool."""
+    return isinstance(value, (int, np.integer)) and not isinstance(value, bool)
+
+
+def _snooping_block_size(block_size: int | None, h: int, n: int) -> int:
+    """
+    Return the mean block length of the stationary bootstrap, after checking it.
+
+    The default is ``max(floor(sqrt(n)), h)``. The loss differential of an
+    ``h``-step forecast is autocorrelated up to lag ``h - 1`` even when the
+    forecasts are optimal, so a mean block shorter than ``h`` is refused.
+    """
+    if not _is_integer(h) or not 1 <= h <= n:
+        raise ValueError(
+            f"h must be an integer from 1 to the number of observations ({n}), got {h!r}"
+        )
+    if block_size is None:
+        return max(math.isqrt(n), int(h))
+    if not _is_integer(block_size) or not h <= block_size <= n:
+        raise ValueError(
+            f"block_size must be an integer from h = {h} to the number of observations "
+            f"({n}), got {block_size!r}. The loss differential of an h-step forecast is "
+            "autocorrelated up to lag h - 1, and the mean block has to cover it."
+        )
+    return int(block_size)
+
+
+def _snooping_inputs(
+    benchmark_errors: ArrayLike,
+    model_errors_dict: dict[str, np.ndarray],
+    h: int,
+    loss: str,
     n_bootstrap: int,
-    mean_block_size: float,
-    rng: np.random.Generator,
-) -> np.ndarray:
+    block_size: int | None,
+    test: str,
+) -> _SnoopingInputs:
     """
-    Generate stationary bootstrap indices.
+    Check the inputs of ``reality_check_test`` and ``spa_test``, and compute the losses.
 
-    Uses geometric distribution for random block lengths (Politis & Romano 1994).
-
-    Parameters
-    ----------
-    n : int
-        Length of series
-    n_bootstrap : int
-        Number of bootstrap samples
-    mean_block_size : float
-        Expected block length
-    rng : np.random.Generator
-        Random number generator
-
-    Returns
-    -------
-    np.ndarray, shape (n_bootstrap, n)
-        Bootstrap indices for each sample
+    Raises ``ValueError`` for fewer than 30 observations, no model, a model named
+    "benchmark", errors that are not finite, differ in length or are too large or small
+    to report, a model whose loss differential is constant or is dwarfed by the largest
+    loss, or a ``block_size``, ``h`` or ``n_bootstrap`` out of range; ``TypeError`` if
+    ``model_errors_dict`` is not a mapping. Warns when bootstrap draws can tie with the
+    statistic.
     """
-    p = 1.0 / mean_block_size  # Probability of starting new block
-    indices = np.zeros((n_bootstrap, n), dtype=np.int64)
+    _check_option("loss", loss, _LOSSES)
+    benchmark = as_vector(benchmark_errors, "benchmark_errors", allow_empty=True)
+    n = len(benchmark)
+    if n < 30:
+        raise ValueError(f"Need at least 30 observations for {test} test, got {n}")
+    if not isinstance(model_errors_dict, Mapping):
+        raise TypeError(
+            "model_errors_dict must map each model's name to its errors, "
+            f"got {type(model_errors_dict).__name__}"
+        )
+    if not model_errors_dict:
+        raise ValueError("Need at least one model in model_errors_dict")
+    if "benchmark" in model_errors_dict:
+        raise ValueError(
+            'model_errors_dict has a model named "benchmark". That key of mean_losses is '
+            "taken by the benchmark; rename the model."
+        )
+    if not _is_integer(n_bootstrap) or n_bootstrap < 1:
+        raise ValueError(f"n_bootstrap must be a positive integer, got {n_bootstrap!r}")
 
-    for b in range(n_bootstrap):
-        idx = rng.integers(0, n)  # Random starting point
-        for t in range(n):
-            indices[b, t] = idx
-            if rng.random() < p:
-                # Start new block
-                idx = rng.integers(0, n)
-            else:
-                # Continue block (with wrap-around)
-                idx = (idx + 1) % n
+    # Names and columns from one pass: a mapping may iterate in another order than items().
+    names, columns = [], []
+    for name, errors in model_errors_dict.items():
+        column = as_vector(errors, f"model_errors_dict[{name!r}]", allow_empty=True)
+        if len(column) != n:
+            raise ValueError(f"Model {name} has {len(column)} errors, expected {n}")
+        names.append(name)
+        columns.append(column)
+    model_errors = np.column_stack(columns)
+    _require_usable_errors(benchmark, model_errors, loss)
 
-    return cast(np.ndarray, indices)
+    transform = np.square if loss == "squared" else np.abs
+    # What is reported is plain arithmetic on the errors as given: within the bounds
+    # checked above no square overflows.
+    mean_losses = {"benchmark": float(np.mean(transform(benchmark)))}
+    raw_means = transform(model_errors).mean(axis=0)
+    mean_losses.update({name: float(m) for name, m in zip(names, raw_means)})
+    # The models are ranked on their own scale, which the benchmark's size cannot hide.
+    own_unit = arch_scale(float(np.abs(model_errors).max()))
+    best_model = _best_model(tuple(names), transform(model_errors / own_unit))
+
+    # For the tests, the errors are divided by a power of two near the largest of them
+    # before the loss is taken, so that no square overflows and none loses its digits to
+    # underflow.
+    unit = arch_scale(max(float(np.abs(benchmark).max()), float(np.abs(model_errors).max())))
+    inputs = _SnoopingInputs.from_losses(
+        tuple(names),
+        transform(benchmark / unit),
+        transform(model_errors / unit),
+        loss=loss,
+        loss_unit=unit * unit if loss == "squared" else unit,
+        block_size=_snooping_block_size(block_size, h, n),
+        n_bootstrap=int(n_bootstrap),
+        mean_losses=mean_losses,
+        best_model=best_model,
+    )
+    _require_varying_differentials(inputs)
+    _require_resolvable_spreads(inputs)
+    _warn_about_ties(inputs)
+    return inputs
+
+
+# The largest absolute error the two tests accept, and for each loss the smallest one
+# (when it is not zero). Outside these bounds a mean loss cannot be returned with all
+# its digits. The computation itself does not depend on the size of the errors.
+_LARGEST_ERROR = 1e150
+_SMALLEST_ERROR = {"squared": 1e-140, "absolute": 1e-280}
+
+
+def _require_usable_errors(benchmark: np.ndarray, model_errors: np.ndarray, loss: str) -> None:
+    """
+    Raise ``ValueError`` for errors that are infinite, or too large or small to report.
+
+    The tests do not depend on a common scale of the errors, so the message says to
+    divide or multiply all of them by one constant.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _require_usable_errors(np.array([1.0, -2.0]), np.array([[0.5], [1.5]]), "squared")
+    >>> _require_usable_errors(np.array([1e200, 1.0]), np.array([[0.5], [1.5]]), "squared")
+    Traceback (most recent call last):
+        ...
+    ValueError: The largest absolute error is 1e+200, above 1e+150. Divide all errors by one constant.
+    """
+    if not (np.isfinite(benchmark).all() and np.isfinite(model_errors).all()):
+        raise ValueError(
+            "benchmark_errors and model_errors_dict must hold finite values; found an infinity."
+        )
+    largest = max(float(np.abs(benchmark).max()), float(np.abs(model_errors).max()))
+    if largest > _LARGEST_ERROR:
+        raise ValueError(
+            f"The largest absolute error is {largest!r}, above {_LARGEST_ERROR:g}. "
+            "Divide all errors by one constant."
+        )
+    if 0.0 < largest < _SMALLEST_ERROR[loss]:
+        raise ValueError(
+            f"The largest absolute error is {largest!r}, below {_SMALLEST_ERROR[loss]:g}: "
+            "the mean losses would have too few digits left. Multiply all errors by one "
+            "constant."
+        )
+
+
+def _require_varying_differentials(inputs: _SnoopingInputs) -> None:
+    """
+    Raise ``ValueError`` naming each model whose loss differential does not vary.
+
+    A model identical to the benchmark has a differential of zero in every period.
+    Its variance is zero, a studentized statistic does not exist, and the p-values
+    of the other models are not reliable while it is included.
+
+    "Does not vary" means one of two things.
+
+    - Within the rounding error of the losses. A squared loss is known to half a
+      unit in its last place, so a differential is known to
+      ``eps / 2 * (benchmark loss + model loss)`` in each period. Four times that is
+      allowed. If one number lies within that distance of the differential in every
+      period, the differential is that number plus rounding. An absolute loss is
+      exact, so for it this means: equal in every period.
+    - Too little for the variance to be computed: a range below 64 units in the
+      last place of the largest differential.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> loss = np.arange(1.0, 41.0)
+    >>> _require_varying_differentials(_SnoopingInputs.from_losses(("m",), loss, loss[:, None]))
+    Traceback (most recent call last):
+        ...
+    ValueError: The loss differential of ['m'] is constant up to the rounding error of the \
+losses, for example because the model is identical to the benchmark. Its variance is 0 and \
+its test statistic does not exist. Remove these models before testing.
+    """
+    d = inputs.loss_differentials
+    eps = np.finfo(float).eps
+    slack = np.zeros_like(d)
+    if inputs.loss == "squared":
+        slack = 2 * eps * (inputs.benchmark_loss[:, None] + inputs.model_losses)
+    within_rounding = (d - slack).max(axis=0) <= (d + slack).min(axis=0)
+    unresolved = np.ptp(d, axis=0) <= 64 * eps * np.abs(d).max(axis=0)
+    constant = within_rounding | unresolved
+    if constant.any():
+        names = [name for name, flag in zip(inputs.names, constant) if flag]
+        raise ValueError(
+            f"The loss differential of {names} is constant up to the rounding error of the "
+            "losses, for example because the model is identical to the benchmark. Its "
+            "variance is 0 and its test statistic does not exist. Remove these models "
+            "before testing."
+        )
+
+
+# A loss differential has to vary by at least this share of the largest loss.
+_SMALLEST_RELATIVE_SPREAD = 1e-100
+
+
+def _require_resolvable_spreads(inputs: _SnoopingInputs) -> None:
+    """
+    Raise ``ValueError`` when a loss differential is dwarfed by the largest loss.
+
+    Each loss differential is divided by the smallest spread among the models before
+    its variance is taken, and the variance needs squares. A model whose spread (the
+    mean absolute deviation of its loss differential) is below 1e-100 of the largest
+    loss in the data leaves no room for both: either another model's losses are that
+    many times larger, or one observation is. The limit is far inside the range of
+    the arithmetic, so that long series and sums of squares stay finite.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(0)
+    >>> benchmark, model = rng.standard_normal(40) ** 2, rng.standard_normal(40) ** 2
+    >>> _require_resolvable_spreads(_SnoopingInputs.from_losses(("m",), benchmark, model[:, None]))
+    >>> both = np.column_stack([model, 1e120 * model])
+    >>> _require_resolvable_spreads(_SnoopingInputs.from_losses(("m", "huge"), benchmark, both))
+    Traceback (most recent call last):
+        ...
+    ValueError: The loss differentials of ['m'] vary by less than 1e-100 of the largest loss \
+in the data, which is a loss of 'huge'. The arithmetic cannot hold both. Test the models with \
+the small and with the large losses apart, or remove the observation that dwarfs the others.
+    """
+    largest_by_column = np.r_[inputs.benchmark_loss.max(), inputs.model_losses.max(axis=0)]
+    largest = float(largest_by_column.max())
+    too_small = ~(inputs.spreads >= _SMALLEST_RELATIVE_SPREAD * largest)
+    if too_small.any():
+        names = [name for name, flag in zip(inputs.names, too_small) if flag]
+        holder = ("the benchmark", *(repr(name) for name in inputs.names))[
+            int(np.argmax(largest_by_column))
+        ]
+        raise ValueError(
+            f"The loss differentials of {names} vary by less than "
+            f"{_SMALLEST_RELATIVE_SPREAD:g} of the largest loss in the data, which is a loss "
+            f"of {holder}. The arithmetic cannot hold both. Test the models with the small "
+            "and with the large losses apart, or remove the observation that dwarfs the "
+            "others."
+        )
+
+
+# A loss differential with fewer distinct values than this, or with one value in at least
+# this share of the periods, can produce bootstrap draws that tie with the statistic.
+_MIN_DISTINCT_DIFFERENTIALS = 20
+_LARGEST_SHARE_OF_ONE_VALUE = 0.9
+
+
+def _warn_about_ties(inputs: _SnoopingInputs) -> None:
+    """
+    Warn when bootstrap draws can equal the observed statistic exactly.
+
+    That happens when a loss differential takes few distinct values, as with 0/1
+    losses, or is one value (usually 0) in most periods: the bootstrap means then
+    lie on a grid. arch counts a tie as "not larger", so the p-value leaves the ties
+    out, and rounding in the data (other units, say) can move draws across the tie.
+    With a differential of -1, 0 or 1 whose mean is 0, multiplying the errors by 0.1
+    moved the p-value by 0.14 when 10 of 500 observations were not zero, and by 0.03
+    when 250 were (``docs/audits/evidence_2.6.0/arch_delegation/units_and_ties.py``).
+
+    The two conditions are a heuristic. They do not find every data set with ties.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import warnings
+    >>> hits = (np.arange(40) % 2).astype(float)
+    >>> inputs = _SnoopingInputs.from_losses(("m",), hits, hits[::-1].copy()[:, None])
+    >>> with warnings.catch_warnings(record=True) as caught:
+    ...     warnings.simplefilter("always")
+    ...     _warn_about_ties(inputs)
+    >>> str(caught[0].message)[:74]
+    "Bootstrap draws can equal the observed statistic exactly for 'm' (2 distin"
+    """
+    found = []
+    for k, name in enumerate(inputs.names):
+        counts = np.unique(inputs.loss_differentials[:, k], return_counts=True)[1]
+        share = float(counts.max()) / inputs.n
+        if counts.size < _MIN_DISTINCT_DIFFERENTIALS or share >= _LARGEST_SHARE_OF_ONE_VALUE:
+            found.append(
+                f"{name!r} ({counts.size} distinct values of the loss differential, the most "
+                f"frequent in {share:.0%} of the periods)"
+            )
+    if found:
+        warnings.warn(
+            f"Bootstrap draws can equal the observed statistic exactly for {', '.join(found)}. "
+            "Such ties are counted as not exceeding it, so the p-value leaves them out and "
+            "can change with the rounding of the data.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
+def _stationary_bootstrap_variance(x: np.ndarray, block_size: int) -> np.ndarray:
+    """
+    Long-run variance of each column of ``x`` that the stationary bootstrap implies.
+
+    The variance of sqrt(n) times the sample mean under the stationary bootstrap
+    with mean block length ``block_size`` is R(0) + 2 * sum_i w(i) R(i), where R is
+    the sample autocovariance and
+    w(i) = (1 - i/n) (1 - p)^i + (i/n) (1 - p)^(n - i), with p = 1 / block_size
+    (Politis & Romano 1994; Hansen 2005, p. 372). This is the estimate arch uses to
+    studentize the SPA statistic.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> x = np.array([[1.0], [3.0], [2.0], [5.0], [4.0]])
+    >>> # With blocks of one row the bootstrap is i.i.d., and the variance is R(0).
+    >>> bool(np.isclose(_stationary_bootstrap_variance(x, 1)[0], x.var()))
+    True
+    """
+    n = x.shape[0]
+    # Centred twice, as arch does: the second pass removes the rounding error of the
+    # first, which matters when the spread is small next to the level.
+    centred = x - x.mean(axis=0)
+    centred = centred - centred.mean(axis=0)
+    # Autocovariances R(0..n-1) of every column from one padded FFT (no wrap-around).
+    spectrum = np.fft.rfft(centred, n=2 * n, axis=0)
+    autocov = np.fft.irfft(spectrum.real**2 + spectrum.imag**2, n=2 * n, axis=0)[:n] / n
+    lags = np.arange(n, dtype=float)
+    keep = 1.0 - 1.0 / block_size
+    weights = (1.0 - lags / n) * keep**lags + (lags / n) * keep ** (n - lags)
+    variance = autocov[0] + 2.0 * (weights[1:] @ autocov[1:])
+    return cast(np.ndarray, np.maximum(variance, 0.0))
+
+
+def _arch_spa_pvalues(
+    inputs: _SnoopingInputs,
+    *,
+    studentize: bool,
+    random_state: int | None,
+    needed_by: str,
+) -> dict[str, float]:
+    """
+    Run ``arch.bootstrap.SPA`` on the loss differentials and return its three p-values.
+
+    arch uses the benchmark's and the models' losses only through their difference.
+    It is given a benchmark of zeros and the negated loss differentials, divided by
+    ``inputs.scale`` (see there). A loss that the benchmark and a model share in one
+    period has then cancelled before the division, which could overflow on it.
+    """
+    bootstrap = import_arch("bootstrap", needed_by=needed_by)
+    test = bootstrap.SPA(
+        np.zeros(inputs.n),
+        -(inputs.loss_differentials / inputs.scale),
+        block_size=inputs.block_size,
+        reps=inputs.n_bootstrap,
+        bootstrap="stationary",
+        studentize=studentize,
+        seed=random_state,
+    )
+    test.compute()
+    return {kind: float(value) for kind, value in test.pvalues.items()}
 
 
 def reality_check_test(
@@ -3342,23 +3801,31 @@ def reality_check_test(
     Tests H₀: No model has superior predictive ability over benchmark.
 
     When comparing k models against a benchmark, conducting k pairwise tests
-    inflates Type I error. The Reality Check properly controls family-wise
-    error rate by using bootstrap to account for model correlation.
+    inflates Type I error. The Reality Check controls the family-wise error rate
+    by bootstrapping the maximum over the models, which accounts for their
+    correlation.
+
+    The bootstrap is that of ``arch.bootstrap.SPA(studentize=False)``, whose upper
+    p-value is White's. The function needs the ``arch`` extra
+    (``pip install 'temporalcv[arch]'``).
 
     Parameters
     ----------
     benchmark_errors : np.ndarray
         Forecast errors from benchmark model (y - ŷ_benchmark)
     model_errors_dict : dict
-        Dictionary mapping model names to error arrays
+        Dictionary mapping model names to error arrays. No model may be named
+        "benchmark".
     h : int, default=1
-        Forecast horizon (for HAC variance)
+        Forecast horizon. It sets the smallest block length: the loss differential
+        of an h-step forecast is autocorrelated up to lag h - 1.
     loss : str, default="squared"
         Loss function: "squared" or "absolute"
     n_bootstrap : int, default=1000
         Number of bootstrap replications
     block_size : int, optional
-        Block size for stationary bootstrap. Default: floor(n^(1/3)), computed exactly
+        Mean block length of the stationary bootstrap, from ``h`` to the number
+        of observations. Default: ``max(floor(sqrt(n)), h)``.
     random_state : int, optional
         Random seed for reproducibility
 
@@ -3367,15 +3834,49 @@ def reality_check_test(
     RealityCheckResult
         Test statistic, p-value, and best model
 
+    Raises
+    ------
+    ImportError
+        If arch is not installed, or is older than 9.0.
+    ValueError
+        For fewer than 30 observations, no model, a model named "benchmark",
+        errors that are missing, infinite or of another length, a model whose
+        loss differential is constant, or an option out of range. Also for
+        sizes the arithmetic cannot hold: a largest absolute error above 1e150,
+        or below 1e-140 with squared loss (1e-280 with absolute loss), and a
+        model whose loss differential varies by less than 1e-100 of the
+        largest loss in the data.
+    TypeError
+        If ``model_errors_dict`` is not a mapping.
+
+    Warns
+    -----
+    UserWarning
+        If a loss differential takes fewer than 20 distinct values, or is one
+        value in at least 90% of the periods: bootstrap draws can then tie with
+        the statistic, and the p-value can change with the rounding of the data.
+
     Notes
     -----
     [T1] The test statistic is:
-        V_RC = max_{i=1,...,k} { √n × (L̄_benchmark - L̄_i) / σ̂_i }
+        V_RC = max_{k=1,...,m} √n × (L̄_benchmark - L̄_k)
 
-    P-value is computed via stationary bootstrap (Politis & Romano 1994).
+    It is not studentized (White 2000). The p-value is the share of stationary
+    bootstrap draws (Politis & Romano 1994) in which the maximum of the recentred
+    mean loss differentials exceeds the observed maximum.
 
     A significant result (p < α) means at least one model beats the benchmark
-    after accounting for data snooping bias.
+    after accounting for data snooping bias. One model with a large variance can
+    hide a better one, because the statistic is not studentized; ``spa_test``
+    does not have that weakness.
+
+    The default block length is arch's, floor(sqrt(n)); through 2.5.0 it was
+    floor(n^(1/3)). See the notes of ``spa_test`` for the rejection rates
+    that decided between the two.
+
+    Until 2.5.0 the statistic was studentized and re-studentized in each draw,
+    so the p-value was not White's: 0.2324 where White's is 0.544 on one data
+    set of 500 observations with 41 models (audit of 2026-12-08, 16 E5).
 
     Examples
     --------
@@ -3403,87 +3904,27 @@ def reality_check_test(
     [T1] Politis, D.N. & Romano, J.P. (1994). The Stationary Bootstrap.
          JASA, 89(428), 1303-1313.
     """
-    _check_option("loss", loss, _LOSSES)
-
-    benchmark_errors = np.asarray(benchmark_errors)
-    n = len(benchmark_errors)
-
-    if n < 30:
-        raise ValueError(f"Need at least 30 observations for RC test, got {n}")
-    if not model_errors_dict:
-        raise ValueError("Need at least one model in model_errors_dict")
-
-    rng = np.random.default_rng(random_state)
-
-    # Compute losses
-    if loss == "squared":
-        benchmark_loss: np.ndarray = benchmark_errors**2
-        model_losses: dict[str, np.ndarray] = {
-            name: np.asarray(errors) ** 2 for name, errors in model_errors_dict.items()
-        }
-    else:  # absolute
-        benchmark_loss = np.abs(benchmark_errors)
-        model_losses = {
-            name: np.abs(np.asarray(errors)) for name, errors in model_errors_dict.items()
-        }
-
-    # Compute loss differentials: d_i = L_benchmark - L_i (positive = model i better)
-    loss_diffs = {}
-    for name, m_loss in model_losses.items():
-        if len(m_loss) != n:
-            raise ValueError(f"Model {name} has {len(m_loss)} errors, expected {n}")
-        loss_diffs[name] = benchmark_loss - m_loss
-
-    # Compute observed statistics
-    mean_losses = {"benchmark": float(np.mean(benchmark_loss))}
-    individual_stats = {}
-    for name, diff in loss_diffs.items():
-        mean_losses[name] = float(np.mean(model_losses[name]))
-        mean_diff = np.mean(diff)
-        # HAC standard error
-        var_diff = _dm_hac_variance(diff, bandwidth=h - 1 if h > 1 else None)
-        se_diff = np.sqrt(var_diff) if var_diff > 0 else 1e-10
-        individual_stats[name] = float(np.sqrt(n) * mean_diff / se_diff)
-
-    # Observed test statistic: max across models
-    v_rc = max(individual_stats.values())
-    best_model = max(individual_stats, key=lambda k: individual_stats[k])
-
-    # Block size for stationary bootstrap
-    if block_size is None:
-        block_size = max(1, floor_cuberoot(n))
-
-    # Bootstrap p-value
-    bootstrap_indices = _stationary_bootstrap_indices(n, n_bootstrap, float(block_size), rng)
-
-    bootstrap_stats = []
-    for b in range(n_bootstrap):
-        idx = bootstrap_indices[b]
-        # Resample loss differentials
-        max_stat = -np.inf
-        for _name, diff in loss_diffs.items():
-            diff_boot = diff[idx]
-            # Center at zero under H0
-            diff_centered = diff_boot - np.mean(diff)
-            mean_boot = np.mean(diff_centered)
-            var_boot = _dm_hac_variance(diff_centered, bandwidth=h - 1 if h > 1 else None)
-            se_boot = np.sqrt(var_boot) if var_boot > 0 else 1e-10
-            stat_boot = np.sqrt(n) * mean_boot / se_boot
-            max_stat = max(max_stat, stat_boot)
-        bootstrap_stats.append(max_stat)
-
-    bootstrap_stats_arr = np.array(bootstrap_stats)
-    pvalue = float(np.mean(bootstrap_stats_arr >= v_rc))
+    inputs = _snooping_inputs(
+        benchmark_errors, model_errors_dict, h, loss, n_bootstrap, block_size, "RC"
+    )
+    pvalues = _arch_spa_pvalues(
+        inputs, studentize=False, random_state=random_state, needed_by="reality_check_test"
+    )
+    # In the units of the loss: the differentials were computed on rescaled errors. The
+    # unit is restored last, so that a statistic at the edge of the range does not
+    # underflow on the way.
+    scaled_means = inputs.loss_unit * (np.sqrt(inputs.n) * inputs.loss_differentials.mean(axis=0))
+    individual_stats = {name: float(v) for name, v in zip(inputs.names, scaled_means)}
 
     return RealityCheckResult(
-        statistic=v_rc,
-        pvalue=pvalue,
-        best_model=best_model,
+        statistic=float(scaled_means.max()),
+        pvalue=pvalues["upper"],
+        best_model=inputs.best_model,
         individual_statistics=individual_stats,
-        mean_losses=mean_losses,
-        n_bootstrap=n_bootstrap,
-        block_size=block_size,
-        n=n,
+        mean_losses=inputs.mean_losses,
+        n_bootstrap=inputs.n_bootstrap,
+        block_size=inputs.block_size,
+        n=inputs.n,
     )
 
 
@@ -3503,38 +3944,98 @@ def spa_test(
     1. Uses studentization (divides by model-specific standard errors)
     2. Recenters null distribution to remove influence of poor models
 
+    The bootstrap is that of ``arch.bootstrap.SPA``, so the function needs the
+    ``arch`` extra (``pip install 'temporalcv[arch]'``).
+
     Parameters
     ----------
     benchmark_errors : np.ndarray
         Forecast errors from benchmark model
     model_errors_dict : dict
-        Dictionary mapping model names to error arrays
+        Dictionary mapping model names to error arrays. No model may be named
+        "benchmark".
     h : int, default=1
-        Forecast horizon
+        Forecast horizon. It sets the smallest block length: the loss differential
+        of an h-step forecast is autocorrelated up to lag h - 1.
     loss : str, default="squared"
         Loss function: "squared" or "absolute"
     n_bootstrap : int, default=1000
         Number of bootstrap replications
     block_size : int, optional
-        Block size for stationary bootstrap
+        Mean block length of the stationary bootstrap, from ``h`` to the number
+        of observations. Default: ``max(floor(sqrt(n)), h)``. The same length sets
+        the kernel of the variance that studentizes the statistic.
     random_state : int, optional
         Random seed
 
     Returns
     -------
     SPATestResult
-        Test statistic and three p-values (main, consistent, lower)
+        Test statistic and three p-values (consistent, lower, upper)
+
+    Raises
+    ------
+    ImportError
+        If arch is not installed, or is older than 9.0.
+    ValueError
+        For fewer than 30 observations, no model, a model named "benchmark",
+        errors that are missing, infinite or of another length, a model whose
+        loss differential is constant, or an option out of range. Also for
+        sizes the arithmetic cannot hold: a largest absolute error above 1e150,
+        or below 1e-140 with squared loss (1e-280 with absolute loss), and a
+        model whose loss differential varies by less than 1e-100 of the
+        largest loss in the data.
+    TypeError
+        If ``model_errors_dict`` is not a mapping.
+
+    Warns
+    -----
+    UserWarning
+        If a loss differential takes fewer than 20 distinct values, or is one
+        value in at least 90% of the periods: bootstrap draws can then tie with
+        the statistic, and the p-value can change with the rounding of the data.
 
     Notes
     -----
-    [T1] The SPA test is more powerful than Reality Check because:
-    - Studentization accounts for different model variances
-    - Recentering removes influence of clearly inferior models
+    [T1] The statistic is T_SPA = max_k √n d̄_k / ω̂_k, where d̄_k is the mean loss
+    differential of model k and ω̂_k² is the long-run variance that the stationary
+    bootstrap implies (Hansen 2005, p. 372).
 
-    Three p-values allow sensitivity analysis:
-    - pvalue: Main SPA p-value (recommended)
-    - pvalue_consistent: Conservative, similar to Reality Check
-    - pvalue_lower: Liberal lower bound
+    Three p-values allow sensitivity analysis, and
+    ``pvalue_lower <= pvalue_consistent <= pvalue_upper``:
+    - pvalue (= pvalue_consistent): the one Hansen recommends
+    - pvalue_lower: liberal; a model that is worse in sample keeps its negative
+      mean in the bootstrap, so it seldom sets the maximum
+    - pvalue_upper: conservative; every model is recentred at zero, like the
+      Reality Check
+
+    Two conventions are arch's and differ from the 2005 paper. arch estimates the
+    standard error again in each bootstrap draw (Hansen uses the one of the
+    sample), and it does not floor the statistic at zero. In the audit of
+    2026-12-08 (16 E5) the first convention moved the consistent p-value by less
+    than 0.01 on three data sets, and under a null with 20 models it rejected at
+    5.4% where the fixed standard error rejected at 8.8% (500 data sets).
+
+    The default block length is arch's, floor(sqrt(n)); through 2.5.0 it was
+    floor(n^(1/3)). With 5 models on the null and AR(1) errors of coefficient 0,
+    0.5, 0.8 and 0.9, at 100 and at 500 observations, the consistent p-value
+    rejected at a nominal 5% in 6.0% to 7.0% of 2,000 data sets with
+    floor(sqrt(n)), and in 5.6% to 13.3% with floor(n^(1/3)); the 13.3% is at
+    coefficient 0.9 with 100 observations
+    (``docs/audits/evidence_2.6.0/arch_delegation/block_length_rule.py``).
+
+    Until 2.5.0 the main p-value added the observed statistic to the bootstrap
+    draws: it stayed near 0.5 for a model that was clearly better, and rejected
+    in none of 500 simulated data sets. The statistic was also sqrt(n) too large.
+
+    The result does not depend on the units of the errors: multiplying every
+    error by a power of two changes nothing, and by another constant only what
+    its rounding changes. arch alone does depend on the units for losses of the
+    order of 1e-16 or less, where its lower bound on the standard error (machine
+    epsilon) acts, so the errors and the loss differentials are divided by powers
+    of two before they reach arch. One exception is warned about: a loss
+    differential with few distinct values, as with 0/1 losses, or with one value
+    in most periods, for which bootstrap draws can tie with the observed statistic.
 
     Examples
     --------
@@ -3547,121 +4048,48 @@ def spa_test(
     ...     "RF": rng.normal(0.0, 1.1, n),
     ... }
     >>> result = spa_test(persistence_errors, models, n_bootstrap=200, random_state=0)
-    >>> 0.0 <= result.pvalue <= 1.0
+    >>> result.pvalue_lower <= result.pvalue <= result.pvalue_upper
     True
-    >>> result.best_model in models
-    True
+    >>> result.best_model
+    'ARIMA'
 
     References
     ----------
     [T1] Hansen, P.R. (2005). A Test for Superior Predictive Ability.
          Journal of Business & Economic Statistics, 23(4), 365-380.
+    [T1] Politis, D.N. & Romano, J.P. (1994). The Stationary Bootstrap.
+         JASA, 89(428), 1303-1313.
     """
-    _check_option("loss", loss, _LOSSES)
-
-    benchmark_errors = np.asarray(benchmark_errors)
-    n = len(benchmark_errors)
-
-    if n < 30:
-        raise ValueError(f"Need at least 30 observations for SPA test, got {n}")
-    if not model_errors_dict:
-        raise ValueError("Need at least one model in model_errors_dict")
-
-    rng = np.random.default_rng(random_state)
-
-    # Compute losses
-    if loss == "squared":
-        benchmark_loss: np.ndarray = benchmark_errors**2
-        model_losses: dict[str, np.ndarray] = {
-            name: np.asarray(errors) ** 2 for name, errors in model_errors_dict.items()
-        }
-    else:
-        benchmark_loss = np.abs(benchmark_errors)
-        model_losses = {
-            name: np.abs(np.asarray(errors)) for name, errors in model_errors_dict.items()
-        }
-
-    # Loss differentials
-    loss_diffs = {}
-    for name, m_loss in model_losses.items():
-        if len(m_loss) != n:
-            raise ValueError(f"Model {name} has {len(m_loss)} errors, expected {n}")
-        loss_diffs[name] = benchmark_loss - m_loss
-
-    # Compute observed statistics with studentization
-    mean_losses = {"benchmark": float(np.mean(benchmark_loss))}
-    mean_diffs = {}
-    se_diffs = {}
-    individual_stats = {}
-
-    for name, diff in loss_diffs.items():
-        mean_losses[name] = float(np.mean(model_losses[name]))
-        mean_diffs[name] = np.mean(diff)
-        var_diff = _dm_hac_variance(diff, bandwidth=h - 1 if h > 1 else None)
-        se_diffs[name] = np.sqrt(var_diff) if var_diff > 0 else 1e-10
-        individual_stats[name] = float(np.sqrt(n) * mean_diffs[name] / se_diffs[name])
-
-    # Observed test statistic
-    t_spa = max(individual_stats.values())
-    best_model = max(individual_stats, key=lambda k: individual_stats[k])
-
-    # Block size
-    if block_size is None:
-        block_size = max(1, floor_cuberoot(n))
-
-    # Bootstrap
-    bootstrap_indices = _stationary_bootstrap_indices(n, n_bootstrap, float(block_size), rng)
-
-    # For SPA: compute three different null distributions
-    boot_stats_consistent = []  # Like RC
-    boot_stats_spa = []  # Main SPA (recenter at max(0, d̄))
-    boot_stats_lower = []  # Lower bound
-
-    for b in range(n_bootstrap):
-        idx = bootstrap_indices[b]
-
-        # Resample and compute studentized statistics
-        stats_b = {}
-        for name, diff in loss_diffs.items():
-            diff_boot = diff[idx]
-            mean_boot = np.mean(diff_boot) - mean_diffs[name]  # Center at zero
-            # Use original standard error for studentization
-            stats_b[name] = np.sqrt(n) * mean_boot / se_diffs[name]
-
-        # Consistent: max of raw (like RC)
-        boot_stats_consistent.append(max(stats_b.values()))
-
-        # SPA: recenter using max(0, d̄)
-        spa_stats_b = {}
-        for name in stats_b:
-            # Recenter: subtract max(0, √n * d̄ / σ̂)
-            recenter = max(0.0, np.sqrt(n) * mean_diffs[name] / se_diffs[name])
-            spa_stats_b[name] = stats_b[name] + recenter
-        boot_stats_spa.append(max(spa_stats_b.values()))
-
-        # Lower: use min recentering
-        min_d = min(mean_diffs.values())
-        lower_stats_b = {}
-        for name in stats_b:
-            recenter = np.sqrt(n) * min_d / se_diffs[name]
-            lower_stats_b[name] = stats_b[name] - recenter
-        boot_stats_lower.append(max(lower_stats_b.values()))
-
-    pvalue_consistent = float(np.mean(np.array(boot_stats_consistent) >= t_spa))
-    pvalue = float(np.mean(np.array(boot_stats_spa) >= t_spa))
-    pvalue_lower = float(np.mean(np.array(boot_stats_lower) >= t_spa))
+    inputs = _snooping_inputs(
+        benchmark_errors, model_errors_dict, h, loss, n_bootstrap, block_size, "SPA"
+    )
+    pvalues = _arch_spa_pvalues(
+        inputs, studentize=True, random_state=random_state, needed_by="spa_test"
+    )
+    # On the scale that arch computes with: the statistic does not depend on it.
+    d = inputs.loss_differentials / inputs.scale
+    std_err = np.sqrt(_stationary_bootstrap_variance(d, inputs.block_size) / inputs.n)
+    if not (std_err > 0.0).all():
+        names = [name for name, se in zip(inputs.names, std_err) if not se > 0.0]
+        raise ValueError(
+            f"The long-run variance of the loss differential of {names} is 0 at block length "
+            f"{inputs.block_size}, so its studentized statistic does not exist."
+        )
+    studentized = d.mean(axis=0) / std_err
+    individual_stats = {name: float(v) for name, v in zip(inputs.names, studentized)}
 
     return SPATestResult(
-        statistic=t_spa,
-        pvalue=pvalue,
-        pvalue_consistent=pvalue_consistent,
-        pvalue_lower=pvalue_lower,
-        best_model=best_model,
+        statistic=float(studentized.max()),
+        pvalue=pvalues["consistent"],
+        pvalue_consistent=pvalues["consistent"],
+        pvalue_lower=pvalues["lower"],
+        pvalue_upper=pvalues["upper"],
+        best_model=inputs.best_model,
         individual_statistics=individual_stats,
-        mean_losses=mean_losses,
-        n_bootstrap=n_bootstrap,
-        block_size=block_size,
-        n=n,
+        mean_losses=inputs.mean_losses,
+        n_bootstrap=inputs.n_bootstrap,
+        block_size=inputs.block_size,
+        n=inputs.n,
     )
 
 
