@@ -475,8 +475,9 @@ their last digits, and where 2.5.0 lost products in the unit of the errors: belo
 of its least-squares routine, below the smallest float, or beyond the largest. For one data
 set the statistic was 12.757033 in the unit of the errors and 12.121949 with the errors
 multiplied by 1e-8; it is now 12.757033 in both. `mean_loss_diff` no longer includes the
-first `n_lags` periods, and the one-sided p-values follow its sign, also where it is below
-the smallest float and reported as 0.0.
+first `n_lags` periods, and the one-sided p-values follow the sign of the mean, also where
+it is below the smallest float, unless the mean is within its precision of zero: then both
+are 1.0.
 
 Rejection rates at the 5% level when the hypothesis holds (`n_lags=1`, squared loss, errors
 that are moving averages of order `h − 1`; 10,000 samples per cell;

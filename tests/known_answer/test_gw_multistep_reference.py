@@ -27,7 +27,13 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from temporalcv.statistical_tests import GWTestResult, _gw_products, _gw_wald, gw_test
+from temporalcv.statistical_tests import (
+    GWTestResult,
+    _gw_differential,
+    _gw_products,
+    _gw_wald,
+    gw_test,
+)
 
 Matrix = list[list[Fraction]]
 
@@ -529,6 +535,39 @@ class TestAPeriodWithinItsPrecisionIsZero:
         assert result.statistic == pytest.approx(expected, rel=1e-10)
         assert (strict.statistic, strict.pvalue) == (result.statistic, result.pvalue)
 
+    @pytest.mark.parametrize("loss", ["absolute", "squared"])
+    @pytest.mark.parametrize("base", [0, 2**52 - 32], ids=["subnormal", "straddling 2**-1022"])
+    def test_subnormal_errors_within_and_beyond_their_precision(self, loss: str, base: int) -> None:
+        """
+        Errors that are whole multiples k of 2**-1074, deep among the subnormal floats or on
+        both sides of 2**-1022, each known to 2**-1074. Pairs one multiple apart are within
+        the precision of their losses and count as zero; pairs twenty apart are beyond it.
+        The statistic is that of the exact differentials with the first set to zero, and
+        swapping the models changes nothing.
+        """
+        deltas = [20, -1, 20, 1, -20, 20, -20, 1, 20, -1, -20, 20]
+        k1 = [base + 30 + t % 5 for t in range(61)]
+        k2 = [k - deltas[t % 12] for t, k in enumerate(k1)]
+        e1, e2 = np.array(k1) * 2.0**-1074, np.array(k2) * 2.0**-1074
+        within = [abs(deltas[t % 12]) == 1 for t in range(61)]
+        exact = [
+            0 if w else (a - b if loss == "absolute" else a * a - b * b)
+            for w, a, b in zip(within, k1, k2)
+        ]
+        expected, fell_back = exact_statistic(exact, 2)
+
+        rounded = _gw_differential(e1, e2, loss)[-1]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, e2, loss=loss, horizon=2)
+            swapped = gw_test(e2, e1, loss=loss, horizon=2)
+
+        assert rounded.tolist() == within
+        assert not fell_back
+        assert result.q == swapped.q == 2
+        assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
+        assert swapped.statistic == pytest.approx(result.statistic, rel=1e-12, abs=0)
+
 
 class TestProductsThatVaryInFewerDirections:
     """A product that is a combination of the others adds no degree of freedom."""
@@ -640,6 +679,71 @@ class TestProductsThatVaryInFewerDirections:
         assert result.q == 2
         assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
 
+    def test_lag_covariances_of_zero_at_a_long_horizon(self) -> None:
+        """
+        71 absolute errors of zero but for 1 in every tenth period, the first raised by
+        2**-43, against zeros, at horizon 10: the nonzero products are ten periods apart,
+        so every lag covariance is zero and Omega is Gamma_0. The two columns of products
+        differ by 2**-43 in one period, a direction of small variance, whose rounding in the
+        change of coordinates a first bound put at 1.29 against eigenvalues of 1: both
+        directions were dropped, and the statistic was 0 (p = 1) instead of 7 (p = 0.0302).
+        """
+        e1 = np.zeros(71)
+        e1[::10] = 1.0
+        e1[0] += 2.0**-43
+        expected, fell_back = exact_statistic([Fraction(x) for x in e1], 10)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, np.zeros(71), loss="absolute", horizon=10)
+
+        assert (expected, fell_back) == (7.0, False)
+        assert result.q == 2
+        assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(7.0, df=2), rel=1e-9, abs=0)
+
+    def test_unit_weights_where_a_first_bound_left_their_sign_open(self) -> None:
+        """
+        Absolute errors of 1 + u * s (u = 2**-44, signs s of [1, 1, -1, -1] twice and
+        [1, -1] four times), then 1, 1 and 34 zeros, against zeros, at horizon 2. With unit
+        weights Omega is positive definite, its smallest eigenvalue 0.127 in the coordinates
+        used. A first bound on its rounding, 0.141, left the sign open, and Bartlett weights
+        gave p = 0.0161 instead of 0.0619.
+        """
+        u = 2.0**-44
+        signs = [1, 1, -1, -1] * 2 + [1, -1] * 4
+        d = [1 + u * x for x in signs] + [1.0, 1.0] + [0.0] * 34
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(np.array(d), np.zeros(len(d)), loss="absolute", horizon=2)
+
+        assert not fell_back
+        assert expected == pytest.approx(5.565217391, rel=1e-9)
+        assert result.q == 2
+        # Each column of products is divided by its root mean square, which rounds every
+        # product by up to half a unit in its last place. The smallest singular value of
+        # the products is 2.8e-14 of the largest, and that rounding moves the statistic
+        # by 8.2e-10 of its value: the exact statistic of the products so divided is
+        # 5.5652173958600475.
+        assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
+
+    def test_the_r_squared_of_nearly_collinear_products(self) -> None:
+        """
+        52 absolute errors of 1, the first raised by 2**-42, against zeros, at horizon 2:
+        the constant column reproduces the ones exactly, and the R-squared is 1. Taken as
+        the squared length of the mean in coordinates that the rounding had left not quite
+        orthonormal, it was 1.00015.
+        """
+        e1 = np.ones(52)
+        e1[0] += 2.0**-42
+
+        result = gw_test(e1, np.zeros(52), loss="absolute", horizon=2)
+
+        assert result.r_squared == pytest.approx(1.0, rel=0, abs=1e-12)
+        assert result.r_squared <= 1.0
+
     def test_a_sign_that_the_change_of_coordinates_cannot_resolve(self) -> None:
         """
         [1, 1, 1 + u, 1 - u] * 2 + [1] * 6 + [0] * 38 with u = 2**-19, at horizon 2: the
@@ -688,6 +792,38 @@ class TestTheDirectionIsThatOfThePeriodsTested:
             stats.chi2.sf(results["less"].statistic, df=1 + lags) / 2, rel=1e-12, abs=0
         )
         assert results["less"].pvalue < 1e-3
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ([-0.992, -0.891, -0.455, -0.992], [-0.891, -0.992, -0.891, -0.455]),
+            (
+                [2.0**-565, 2.0**-538, 2.0**-539, 2.0**-565],
+                [2.0**-538, 2.0**-539, 2.0**-565, 2.0**-538],
+            ),
+        ],
+        ids=["ordinary", "below 2**-1022 when squared"],
+    )
+    def test_a_mean_of_exactly_zero_has_no_direction(
+        self, first: list[float], second: list[float]
+    ) -> None:
+        """
+        Squared errors that are the same in both models in the periods tested, three
+        repeated twenty times in another order, after one period that is an instrument
+        only: the mean loss differential is exactly zero. Computed, it is a rounding,
+        -2.8e-17 in the first case, whose sign gave "less" half the p-value of the Wald
+        test, 3.4e-13 (1.1e-5 in the second case).
+        """
+        e1 = np.array(first[:1] + first[1:] * 20)
+        e2 = np.array(second[:1] + second[1:] * 20)
+
+        pvalues = [
+            gw_test(first, second, loss="squared", alternative=alternative).pvalue
+            for first, second in ((e1, e2), (e2, e1))
+            for alternative in ("less", "greater")
+        ]
+
+        assert pvalues == [1.0] * 4
 
     def test_a_mean_below_the_smallest_float_keeps_its_direction(self) -> None:
         """
@@ -782,6 +918,25 @@ class TestTheHorizonArgument:
 
 
 class TestTheResult:
+    @pytest.mark.parametrize(("horizon", "routine"), [(1, "lstsq"), (2, "eigh"), (2, "svd")])
+    def test_a_decomposition_that_does_not_converge_raises(
+        self, monkeypatch: pytest.MonkeyPatch, horizon: int, routine: str
+    ) -> None:
+        """
+        A decomposition that does not converge is a failure of the arithmetic. Through
+        2.5.0 one in the least-squares routine returned a p-value of 1.0, with a warning of
+        a singular instrument matrix.
+        """
+
+        def failing(*args: object, **kwargs: object) -> None:
+            raise np.linalg.LinAlgError(f"{routine} did not converge")
+
+        monkeypatch.setattr(np.linalg, routine, failing)
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        with pytest.raises(np.linalg.LinAlgError, match="a decomposition of the products"):
+            gw_test(e1, e2, horizon=horizon)
+
     def test_it_names_the_horizon(self) -> None:
         result, _ = run(CUBIC, 4)
 
