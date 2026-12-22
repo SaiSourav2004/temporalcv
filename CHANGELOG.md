@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`gate_temporal_boundary` raises `ValueError` for a horizon below 1 or a negative `extra_gap`**
+  ([#134](https://github.com/brandon-behring/temporalcv/issues/134); audit of 2026-12-08, 05
+  CVG-26). The gate added the two numbers and compared. In 2.5.0, for adjacent folds
+  (`train_end_idx=99, test_start_idx=100`), `horizon=5, extra_gap=-5`, `horizon=0` and `horizon=-3`
+  all returned PASS, and `test_start_idx=50, horizon=-100` returned PASS for a test block that
+  starts inside the training rows. They raise now, with the messages the splitters use
+  (`horizon must be >= 1, got 0`; `extra_gap must be >= 0, got -5`).
+  - A value that is not an integer raises as well: `horizon=2.5`, a string, a boolean, `None`.
+    NumPy integers are accepted. For NaN and infinity the message changes from
+    `horizon must be a finite number, got nan.` to `horizon must be an integer, got nan`.
+  - Valid input is judged as before. A test block that starts at or before `train_end_idx` is
+    still a HALT, not an error.
+
 ## [2.5.0] - 2026-12-21
 
 Numbers change in this release. Each entry gives the old and the new value on a stated case, and
