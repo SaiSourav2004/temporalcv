@@ -101,6 +101,14 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `ValueError`; a string, `True` or `False` raises `TypeError` naming `n_lags` (2.5.0 took
   `True` for 1). Errors that are infinite, or whose squares overflow, raise `ValueError`;
   2.5.0 returned `nan` with a p-value of 1.0 and a warning about a singular instrument matrix.
+- **`gw_test`: losses that differ only in their last digits are equal losses.** Where every
+  value of the loss differential is within the precision of the losses of zero (each error
+  taken as known to one unit in its last place, as in `dm_test`), the result is that of
+  identical errors, a statistic of 0 and a p-value of 1.0, with a warning. Release 2.5.0
+  computed the statistic from the rounding: of 2,000 pairs of 200 standard normal errors,
+  the second moved by up to two units in its last place, 23 were rejected at the 5% level.
+  A constant differential that is not zero is unchanged: its statistic is the number of
+  observations, written with rounding in its last digits or not.
 
 - **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
   names the extra. They have no in-house fallback: a fallback would be a second implementation

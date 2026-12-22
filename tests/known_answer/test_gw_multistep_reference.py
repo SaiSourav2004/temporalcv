@@ -324,6 +324,38 @@ class TestDifferentialsThatDoNotVary:
         assert result.n == 77
         assert result.statistic == pytest.approx(77 / k, rel=1e-10)
 
+    @pytest.mark.parametrize("horizon", [1, 3])
+    def test_losses_that_differ_in_their_last_digits_are_equal_losses(self, horizon: int) -> None:
+        """
+        Errors moved by up to two units in their last place: a differential of rounding.
+
+        Every value is within the precision of the losses of zero, so the result is that
+        of identical errors, with a warning that says why.
+        """
+        rng = np.random.default_rng(20261222)
+        e2 = rng.standard_normal(200)
+        e1 = e2 * (1 + 2.0**-52 * rng.integers(-2, 3, 200))
+
+        with pytest.warns(UserWarning, match="differ only in their last digits"):
+            result = gw_test(e1, e2, horizon=horizon)
+
+        assert np.any(e1 != e2)
+        assert (result.statistic, result.pvalue) == (0.0, 1.0)
+
+    @pytest.mark.parametrize("horizon", [1, 3, 5])
+    def test_a_constant_in_its_last_digits_is_that_constant(self, horizon: int) -> None:
+        """Errors of 0.1 moved by up to two units in their last place, against 0."""
+        rng = np.random.default_rng(20261222)
+        moved = np.full(200, 0.1) * (1 + 2.0**-52 * rng.integers(-2, 3, 200))
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # at h > 1, the Bartlett weights of a rank one matrix
+            result = gw_test(moved, np.zeros(200), horizon=horizon)
+            constant = gw_test(np.full(200, 0.1), np.zeros(200), horizon=horizon)
+
+        assert np.any(moved != 0.1)
+        assert result.statistic == pytest.approx(constant.statistic, rel=1e-9)
+
 
 class TestTheHorizonArgument:
     def test_it_is_keyword_only(self) -> None:

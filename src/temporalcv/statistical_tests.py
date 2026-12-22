@@ -2284,10 +2284,38 @@ def gw_test(
     # statistic does not depend on the unit. Positive = model 1 has higher loss (worse).
     differential = _scaled_loss_differential(errors_1, errors_2, loss)
     d = differential.values
-    d_bar = differential.in_loss_units(_centred(d).mean)
+    centring = _centred(d)
+    d_bar = differential.in_loss_units(centring.mean)
 
     # Degrees of freedom
     q = 1 + n_lags
+
+    # Losses equal up to their precision in every period are equal losses: the statistic
+    # is that of identical errors, 0. Computed, it would be one of the rounding.
+    magnitude = np.abs(d)
+    if float(magnitude.max(initial=0.0)) <= differential.uncertainty_max and bool(
+        np.all(magnitude <= differential.uncertainty())
+    ):
+        if np.any(d != 0.0):
+            warnings.warn(
+                "GW test: the losses differ only in their last digits, within the precision "
+                "of the losses, so the loss differential is taken as zero. Returning "
+                "statistic=0.0 and pvalue=1.0, as for identical errors.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return GWTestResult(
+            statistic=0.0,
+            pvalue=1.0,
+            r_squared=0.0,
+            n=n_effective,
+            n_lags=n_lags,
+            q=q,
+            loss=loss,
+            alternative=alternative,
+            mean_loss_diff=d_bar,
+            horizon=horizon,
+        )
 
     # Z_t = h_t * d_t. The loss differential is not demeaned (Giacomini and White,
     # Corollary 2): the constant in h_t carries the unconditional moment E[d_t] = 0, and
