@@ -197,9 +197,10 @@ Low-frequency macroeconomic forecasting. Demonstrates:
 ### 14: Energy Load
 **File**: [`examples/14_energy_load.py`](../../examples/14_energy_load.py)
 
-Multi-step ahead load forecasting. Demonstrates:
-- Calendar effects (hour, day, month)
-- Multi-step gap enforcement
+Day-ahead (24-hour) load forecasting. Demonstrates:
+- Calendar effects (hour, day of week, weekend, business hours)
+- Load features lagged by 24 hours or more, known when the forecast is made
+- A 24-hour gap between training and test rows (`horizon=24`), which changes no feature
 - Energy-specific feature patterns
 
 **Domain**: Utilities, grid operations.
@@ -281,17 +282,20 @@ cw_result = cw_test(
 ### 19: Missing Gap Failure
 **File**: [`examples/19_failure_missing_gap.py`](../../examples/19_failure_missing_gap.py)
 
-**Problem**: For h-step forecasting, you need a gap of at least h between train and test.
+**Problem**: For h-step forecasting, you need a gap of at least h between train and test, and
+features lagged by at least h. The gap separates training rows from test rows and changes no
+feature: a lag shorter than h leaks whatever the gap.
 
 ```python
 # WRONG - no gap for 5-step ahead forecast
 cv = WalkForwardCV(n_splits=5)  # test[0] is train[-1]+1
 
-# CORRECT - gap enforces separation
+# CORRECT - gap enforces separation; the features are y_lag5 and longer
 cv = WalkForwardCV(n_splits=5, horizon=5)  # test[0] is train[-1]+6: five rows are left out
 ```
 
-**Gate that catches it**: `gate_temporal_boundary()` validates gap.
+**Gates that catch it**: `gate_temporal_boundary()` validates the gap. In the example,
+`gate_suspicious_improvement()` with `actuals` and `horizon` HALTs the lags that are too short.
 
 ---
 

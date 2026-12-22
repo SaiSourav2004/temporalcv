@@ -384,6 +384,33 @@ For the three tests delegated to arch, the scripts and their outputs are in
     and write as before. `load_checkpoint(path, key=...)` warns and returns `None` for a file with
     another key or none. `list_checkpoints` names each dataset once, in sorted order.
 
+### Documentation
+
+- **Examples 14 and 19 lag their features by the forecast horizon**
+  ([#177](https://github.com/brandon-behring/temporalcv/issues/177)). Both said that the gap of
+  `WalkForwardCV` removes the leak of lagged features in a forecast made several steps ahead, and
+  both kept features that are not known at the forecast origin. The gap separates training rows
+  from test rows and changes no feature of a test row: the features must be lagged by at least
+  the horizon. The examples, `docs/tutorials/failure_cases.md` and
+  `docs/tutorials/examples_index.md` now say so.
+  - `14_energy_load.py` forecasts a day ahead (`horizon=24`) and used `load_lag1`, the previous
+    hour, and a 24-hour mean and standard deviation that ended at the previous hour. It drops
+    `load_lag1` and ends both windows at the origin (`shift(24)`), and its 14-day holdout leaves
+    24 hours out between training and test rows, as the walk-forward folds do. Best walk-forward
+    MAE: 47.89 MW, now 46.82 MW; the noise of the series is independent from hour to hour, so the
+    previous hour told the models little. The gate still gives WARN (31.7% better than
+    persistence a day back, was 30.1%). The example no longer explains the WARN by `load_lag1`; it
+    prints the gain on Saturdays and Mondays, where persistence a day back crosses the weekend
+    (48.4%), and on other days (19.2%).
+  - `19_failure_missing_gap.py` forecasts 4 steps ahead. Its correct approach set `horizon=4` and
+    kept `y_lag1` to `y_lag4`; it now uses `y_lag4` to `y_lag7`. Its MAE: 0.3893, now 0.6588. The
+    wrong approach (lags 1 to 4, `horizon=1`) has 0.3880, was 0.3887: lags up to 7 leave 493 rows,
+    where lags up to 4 left 496. The example now also runs the two backtests with one leak each:
+    lags 1 to 4 with the gap, 0.3887; lags 4 to 7 without it, 0.6591. `gate_suspicious_improvement`
+    HALTed both approaches; it HALTs lags 1 to 4, with the gap or without it, and passes lags 4 to
+    7. `gate_temporal_boundary` HALTs the folds of `horizon=1`. The baseline `y[t-4]` is measured
+    on the test rows, as the gate's `baseline_metric` requires: 0.7949, was 0.7694 on every row.
+
 ## [2.5.0] - 2026-12-21
 
 Numbers change in this release. Each entry gives the old and the new value on a stated case, and
