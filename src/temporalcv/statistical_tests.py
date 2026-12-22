@@ -249,13 +249,17 @@ class GWTestResult:
     n_lags : int
         Number of lagged loss differentials among the instruments
     q : int
-        Degrees of freedom (1 + n_lags)
+        Degrees of freedom: the number of products of instruments and loss
+        differential, 1 + n_lags, less those that are combinations of the others
+        in the sample (since 2.6.0; 1 + n_lags before)
     loss : str
         Loss function used ("squared" or "absolute")
     alternative : str
         Alternative hypothesis ("two-sided", "less", "greater")
     mean_loss_diff : float
-        Mean loss differential (positive = model 1 has higher loss)
+        Mean loss differential over the ``n`` periods tested (positive = model 1
+        has higher loss). Through 2.5.0 it included the first ``n_lags`` periods,
+        which are instruments only.
     horizon : int
         Forecast horizon the test was run for. The instruments are the loss
         differentials known ``horizon`` periods before each observation.
@@ -2112,6 +2116,24 @@ def dm_test(
 # =============================================================================
 
 
+def _columns_over_largest_power(x: np.ndarray) -> np.ndarray:
+    """
+    Each column of ``x`` divided by the power of two just above its largest magnitude.
+
+    Exact, but for values below ``2**-1022`` of the column's largest. A column of zeros
+    stays as it is.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _columns_over_largest_power(np.array([[3.0, 0.0], [-1.0, 0.0]])).tolist()
+    [[0.75, 0.0], [-0.25, 0.0]]
+    """
+    exponents = np.frexp(np.max(np.abs(x), axis=0))[1]
+    return np.asarray(np.ldexp(x, -exponents))
+
+
+@_underflow_ignored
 def _gw_products(d: np.ndarray, n_lags: int, horizon: int) -> np.ndarray:
     """
     Products of the instruments and the loss differential, for the Giacomini-White test.
@@ -2124,6 +2146,10 @@ def _gw_products(d: np.ndarray, n_lags: int, horizon: int) -> np.ndarray:
     Each column is then divided by its root mean square. That changes neither the
     R-squared of the regression of one on the columns nor the Wald statistic, and it
     makes both independent of the unit of ``d``. A column of zeros stays as it is.
+    Before the products are taken, the responses and each instrument, and then each
+    column of products, are divided by the power of two above their largest value: no
+    square of the root mean square overflows, and one that vanishes is below
+    ``2**-1022`` of the column's largest.
 
     Parameters
     ----------
@@ -2151,21 +2177,25 @@ def _gw_products(d: np.ndarray, n_lags: int, horizon: int) -> np.ndarray:
            [4., 8.]])
     """
     first = horizon + n_lags - 1
-    current = d[first:]
-    columns = [np.ones(current.size)]
-    columns += [d[first - horizon - k : d.size - horizon - k] for k in range(n_lags)]
-    products = current[:, np.newaxis] * np.column_stack(columns)
+    factors = [d[first:]] + [d[first - horizon - k : d.size - horizon - k] for k in range(n_lags)]
+    factors_array = _columns_over_largest_power(np.column_stack(factors))
+    current = factors_array[:, :1]
+    instruments = np.column_stack([np.ones(current.size), factors_array[:, 1:]])
+    products = _columns_over_largest_power(current * instruments)
     scale = np.sqrt(np.mean(products**2, axis=0))
     return np.asarray(products / np.where(scale > 0.0, scale, 1.0))
 
 
-def _uncentred_r_squared(products: np.ndarray) -> float:
+@_underflow_ignored
+def _uncentred_r_squared(products: np.ndarray) -> tuple[float, int]:
     """
-    Uncentered R-squared of the regression of a column of ones on ``products``.
+    Uncentered R-squared of the regression of a column of ones on ``products``, and the rank.
 
     ``1 - SSR / n``: the share of the ``n`` ones that the columns reproduce. At
     horizon 1 the Giacomini-White statistic is ``n`` times this number (Giacomini and
-    White, working paper of April 2003, Corollary 2).
+    White, working paper of April 2003, Corollary 2), with as many degrees of freedom
+    as the columns have independent directions: the rank that the least-squares
+    routine found.
 
     Parameters
     ----------
@@ -2174,8 +2204,10 @@ def _uncentred_r_squared(products: np.ndarray) -> float:
 
     Returns
     -------
-    float
+    r_squared : float
         Between 0 and 1.
+    rank : int
+        The rank of ``products``, at most ``q``.
 
     Examples
     --------
@@ -2184,18 +2216,19 @@ def _uncentred_r_squared(products: np.ndarray) -> float:
 
     >>> import numpy as np
     >>> _uncentred_r_squared(np.full((4, 1), 2.0))
-    1.0
+    (1.0, 1)
     >>> _uncentred_r_squared(np.array([[1.0], [-1.0], [1.0], [-1.0]]))
-    0.0
+    (0.0, 1)
     """
     ones = np.ones(products.shape[0])
-    beta = np.linalg.lstsq(products, ones, rcond=None)[0]
+    beta, _, rank, _ = np.linalg.lstsq(products, ones, rcond=None)
     residual = ones - products @ beta
     r_squared = 1.0 - float(np.sum(residual**2)) / products.shape[0]
-    return float(np.clip(r_squared, 0.0, 1.0))
+    return float(np.clip(r_squared, 0.0, 1.0)), int(rank)
 
 
-def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool]:
+@_underflow_ignored
+def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int]:
     """
     Wald statistic of Giacomini and White for forecasts ``horizon`` steps ahead.
 
@@ -2207,68 +2240,86 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool]:
     weights that tend to one. At ``horizon = 1`` this is ``n`` times the uncentered
     R-squared of the regression of one on the columns.
 
-    With unit weights ``Omega`` need not be positive definite. When its smallest
-    eigenvalue is not above the rounding error, the Bartlett weights ``1 - j / horizon``
-    are used, which cannot give a negative eigenvalue, and the second returned value is
-    ``True``. Directions in which the matrix is still zero (instruments that are
-    collinear) are left out of the quadratic form.
+    Directions in which the products do not vary at all, combinations of the columns
+    that are zero in every row (instruments that are collinear in the sample), are
+    left out first: they are the null space of ``Gamma_0``, a matrix of mean products
+    whose eigenvalues there are not above their rounding error. The statistic has one
+    degree of freedom for each direction kept.
+
+    With unit weights ``Omega`` need not be positive definite on the directions kept.
+    When its smallest eigenvalue there is not above the rounding error, the Bartlett
+    weights ``1 - j / horizon`` are used, which cannot give a negative eigenvalue, and
+    the second returned value is ``True``; a direction in which that matrix is zero is
+    left out as well.
 
     Parameters
     ----------
     products : np.ndarray
-        Shape ``(n, q)``, columns of root mean square one (see ``_gw_products``).
+        Shape ``(n, q)``, columns of root mean square one or zero (see ``_gw_products``).
     horizon : int
         The forecast horizon, at least 1.
 
     Returns
     -------
     statistic : float
-        Chi-squared with ``q`` degrees of freedom under the hypothesis, for large ``n``.
+        Chi-squared with ``rank`` degrees of freedom under the hypothesis, for large ``n``.
     used_bartlett_weights : bool
         Whether the unit weights gave a matrix that is not positive definite.
+    rank : int
+        The number of directions in the statistic, at most ``q``.
 
     Examples
     --------
     Rows (1, 1), (1, -1), (1, 1), (1, -1): the mean is (1, 0) and ``Gamma_0`` is the
-    identity, so at horizon 1 the statistic is 4 * 1.
+    identity, so at horizon 1 the statistic is 4 * 1, with two degrees of freedom.
 
     >>> import numpy as np
     >>> rows = np.array([[1.0, 1.0], [1.0, -1.0], [1.0, 1.0], [1.0, -1.0]])
     >>> _gw_wald(rows, 1)
-    (4.0, False)
+    (4.0, False, 2)
 
     At horizon 2, ``Gamma_1`` adds 3/4 twice to the first diagonal entry and takes
     3/4 twice from the second, which becomes negative: Bartlett weights (one half
     at lag 1) give a diagonal of 1.75 and 0.25, and the statistic 4 / 1.75.
 
-    >>> statistic, used_bartlett = _gw_wald(rows, 2)
-    >>> round(statistic * 1.75, 12), used_bartlett
-    (4.0, True)
+    >>> statistic, used_bartlett, rank = _gw_wald(rows, 2)
+    >>> round(statistic * 1.75, 12), used_bartlett, rank
+    (4.0, True, 2)
+
+    A second column of zeros is no direction: one degree of freedom.
+
+    >>> _gw_wald(np.column_stack([np.ones(4), np.zeros(4)]), 1)
+    (4.0, False, 1)
     """
     n, q = products.shape
+    eps = float(np.finfo(float).eps)
     zbar = products.mean(axis=0)
     # einsum and not a matrix product: for two or three columns the threads of the
     # linear algebra library cost more than the sums themselves.
     gammas = [np.einsum("ti,tj->ij", products[j:], products[: n - j]) / n for j in range(horizon)]
 
+    # The columns have root mean square one, so the diagonal of Gamma_0 is one or zero,
+    # and these bounds on the rounding error of an eigenvalue need no scale.
+    values, vectors = np.linalg.eigh(gammas[0])
+    basis = vectors[:, values > q * n * eps]
+    if basis.shape[1] == 0:
+        return 0.0, False, 0  # a loss differential of zero: nothing to weigh
+    rounding = q * (2 * horizon - 1) * n * eps
+
     def omega(weights: np.ndarray) -> np.ndarray:
         total = np.array(gammas[0], dtype=float)
         for j in range(1, horizon):
             total += weights[j] * (gammas[j] + gammas[j].T)
-        return total
+        return np.asarray(basis.T @ total @ basis)
 
-    # The columns have root mean square one, so the diagonal of Gamma_0 is one and this
-    # bound on the rounding error of an eigenvalue needs no scale.
-    rounding = q * (2 * horizon - 1) * n * float(np.finfo(float).eps)
-    eigenvalues, vectors = np.linalg.eigh(omega(np.ones(horizon)))
-    if eigenvalues[-1] <= rounding and not np.any(products):
-        return 0.0, False  # a loss differential of zero: nothing to weigh
+    eigenvalues, directions = np.linalg.eigh(omega(np.ones(horizon)))
     used_bartlett = horizon > 1 and bool(eigenvalues[0] <= rounding)
     if used_bartlett:
-        eigenvalues, vectors = np.linalg.eigh(omega(1.0 - np.arange(horizon) / horizon))
+        eigenvalues, directions = np.linalg.eigh(omega(1.0 - np.arange(horizon) / horizon))
     keep = eigenvalues > rounding
-    along = vectors.T @ zbar
-    return float(n * np.sum(along[keep] ** 2 / eigenvalues[keep])), used_bartlett
+    along = directions.T @ (basis.T @ zbar)
+    statistic = float(n * np.sum(along[keep] ** 2 / eigenvalues[keep]))
+    return statistic, used_bartlett, int(np.count_nonzero(keep))
 
 
 def gw_test(
@@ -2326,14 +2377,22 @@ def gw_test(
     Returns
     -------
     GWTestResult
-        Test results including statistic, p-value, R², and diagnostics
+        Test results including statistic, p-value, R², and diagnostics.
+
+        .. versionchanged:: 2.6.0
+           ``q`` counts the products that vary in the sample, and
+           ``mean_loss_diff`` and the direction of the one-sided alternatives
+           are those of the periods tested. Through 2.5.0 ``q`` was always
+           ``1 + n_lags``, and the mean included the first ``n_lags`` periods.
 
     Raises
     ------
     ValueError
         If inputs are invalid (not one-dimensional, different lengths, NaN,
-        a loss that is not finite, invalid ``n_lags`` or ``horizon``), or if
-        fewer than 50 observations have all their instruments
+        a loss that is not finite, invalid ``n_lags`` or ``horizon``), if
+        fewer than 50 observations have all their instruments, if
+        ``n - (horizon - 1)`` is below ``10 * (n_lags + 1)``, or if ``horizon``
+        is not below the number of observations that have all their instruments
     TypeError
         If ``n_lags`` or ``horizon`` is not a number
 
@@ -2341,7 +2400,10 @@ def gw_test(
     -----
     UserWarning
         At ``horizon > 1``, if the covariance with unit weights is not positive
-        definite and Bartlett weights are used instead.
+        definite and Bartlett weights are used instead. If some products of
+        instruments and loss differential are combinations of the others in the
+        sample, and the statistic has fewer degrees of freedom than ``1 + n_lags``.
+        If the losses differ only in their last digits in every period tested.
 
     Notes
     -----
@@ -2357,15 +2419,28 @@ def gw_test(
        Ω = Γ_0 + Σ_{j=1}^{h-1} (Γ_j + Γ_j'), Γ_j = (1/n) Σ_t Z_t Z_{t-j}'.
        Under H0 the products Z_t are correlated up to lag h - 1 and no further.
        Every lag has weight one: the paper asks for weights that tend to one.
-    6. P-value from χ²(q) where q = 1 + τ
+    6. P-value from χ²(q) where q = 1 + τ, less the products that are
+       combinations of the others in the sample
 
     At h = 1 the two forms are the same number.
 
-    With unit weights Ω need not be positive definite. The function then warns
-    and uses the Bartlett weights 1 - j/h for that call. Directions in which
-    even that matrix has no variance are left out of the statistic (an
-    eigenvalue below q × (2h - 1) × n × machine epsilon, for products scaled to
-    a mean square of one).
+    Products that are combinations of the others in the sample (instruments
+    that are collinear, or a lagged differential that is zero in every period
+    where the differential is not) are left out: the directions in which Γ_0
+    has no variance, an eigenvalue not above q × n × machine epsilon for
+    products scaled to a mean square of one. The statistic has one degree of
+    freedom for each direction kept, and the function warns when that is fewer
+    than q = 1 + τ. On the directions kept, Ω with unit weights need not be
+    positive definite. The function then warns and uses the Bartlett weights
+    1 - j/h for that call, and leaves out a direction in which even that matrix
+    has no variance (an eigenvalue not above q × (2h - 1) × n × machine
+    epsilon).
+
+    Each error is taken as known to one unit in its last place, as in
+    ``dm_test``. A period whose loss differential is within that precision of
+    zero counts as zero, as a response and as an instrument. Where every period
+    tested is such a period, the result is that of identical errors: a
+    statistic of 0 and a p-value of 1.0, with a warning.
 
     **Measured rejection rates** at the 5% level when the hypothesis holds, with
     ``n_lags=1`` and squared loss. The errors are moving averages of order
@@ -2389,7 +2464,12 @@ def gw_test(
 
     The statistic is a Wald test, so it has no direction. The ``"less"`` and
     ``"greater"`` alternatives are a heuristic: they halve the p-value when the
-    mean loss differential has the stated sign and return 1.0 otherwise.
+    mean loss differential of the periods tested has the stated sign and return
+    1.0 otherwise.
+
+    The test needs ten periods for each of the ``1 + n_lags`` coefficients
+    among the ``n - (horizon - 1)`` periods that the horizon leaves, and a
+    horizon below the number of periods tested.
 
     **Interpretation**:
 
@@ -2460,9 +2540,10 @@ def gw_test(
     _check_option("alternative", alternative, _ALTERNATIVES)
     _check_option("loss", loss, _LOSSES)
 
-    # Convert to numpy arrays
-    errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
-    errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
+    # Convert to numpy arrays. A wider type whose values fall below 2**-1022 underflows.
+    with np.errstate(under="ignore"):
+        errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
+        errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
 
     # Validate no NaN values
     if np.any(np.isnan(errors_1)):
@@ -2484,6 +2565,10 @@ def gw_test(
 
     n_original = len(errors_1)
 
+    horizon = _whole_number(horizon, "horizon")
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+
     # Validate n_lags
     n_lags = _whole_number(n_lags, "n_lags")
     if n_lags < 1:
@@ -2493,18 +2578,18 @@ def gw_test(
             f"n_lags must be <= 10 to avoid overfitting, got {n_lags}. "
             "For more lags, use custom regression."
         )
-    if n_lags >= n_original // 10:
+    # Ten periods for each coefficient of the regression, among the periods that the
+    # horizon leaves: the first horizon - 1 have no instrument at any lag.
+    if n_original - (horizon - 1) < 10 * (n_lags + 1):
         raise ValueError(
-            f"n_lags={n_lags} too large for n={n_original}. "
-            f"Need n >= 10 * n_lags to avoid overfitting."
+            f"n_lags={n_lags} too large for n={n_original} at horizon={horizon}. "
+            f"Need n - (horizon - 1) >= 10 * (n_lags + 1) = {10 * (n_lags + 1)} "
+            "to avoid overfitting."
         )
 
-    horizon = _whole_number(horizon, "horizon")
-    if horizon < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
-
     # The first horizon + n_lags - 1 periods have no full set of instruments.
-    n_effective = n_original - n_lags - (horizon - 1)
+    first = horizon + n_lags - 1
+    n_effective = n_original - first
 
     # Minimum sample size requirement
     if n_effective < 50:
@@ -2514,29 +2599,37 @@ def gw_test(
             f"Original n={n_original}, n_lags={n_lags}, horizon={horizon}. "
             f"Consider: (1) increasing sample size, (2) reducing n_lags."
         )
+    if horizon >= n_effective:
+        raise ValueError(
+            f"horizon={horizon} must be below the number of periods that have all their "
+            f"instruments, {n_effective}: the covariance sums the products of periods up "
+            "to horizon - 1 apart."
+        )
 
     # The loss differential in a unit in which no loss overflows or vanishes: the errors,
     # and then the differential, are divided by powers of two, which is exact. The
     # statistic does not depend on the unit. Positive = model 1 has higher loss (worse).
     differential = _scaled_loss_differential(errors_1, errors_2, loss)
+    # The mean over the periods tested: the moment of the constant instrument, and the
+    # direction of the one-sided alternatives.
+    d_bar = differential.in_loss_units(_centred(differential.values[first:]).mean)
+
+    # Losses equal up to their precision are equal losses. In a period where the
+    # differential is not above its uncertainty it is taken as zero, as a response and as
+    # an instrument: computed, it would be rounding.
     d = differential.values
-    centring = _centred(d)
-    d_bar = differential.in_loss_units(centring.mean)
-
-    # Degrees of freedom
-    q = 1 + n_lags
-
-    # Losses equal up to their precision in every period are equal losses: the statistic
-    # is that of identical errors, 0. Computed, it would be one of the rounding.
     magnitude = np.abs(d)
-    if float(magnitude.max(initial=0.0)) <= differential.uncertainty_max and bool(
-        np.all(magnitude <= differential.uncertainty())
-    ):
-        if np.any(d != 0.0):
+    if np.any((magnitude > 0.0) & (magnitude <= differential.uncertainty_max)):
+        d = np.where(magnitude <= differential.uncertainty(), 0.0, d)
+
+    q = 1 + n_lags
+    if not np.any(d[first:]):
+        # Every response is zero: the statistic is that of identical errors, 0.
+        if np.any(differential.values[first:]):
             warnings.warn(
                 "GW test: the losses differ only in their last digits, within the precision "
-                "of the losses, so the loss differential is taken as zero. Returning "
-                "statistic=0.0 and pvalue=1.0, as for identical errors.",
+                "of the losses, in every period tested, so the loss differential is taken as "
+                "zero. Returning statistic=0.0 and pvalue=1.0, as for identical errors.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2559,7 +2652,7 @@ def gw_test(
     products = _gw_products(d, n_lags, horizon)
 
     try:
-        r_squared = _uncentred_r_squared(products)
+        r_squared, rank = _uncentred_r_squared(products)
     except np.linalg.LinAlgError:
         warnings.warn(
             "GW test failed due to singular instrument matrix. "
@@ -2582,10 +2675,11 @@ def gw_test(
         )
 
     if horizon == 1:
-        # Corollary 2: n times the uncentered R-squared
+        # Corollary 2: n times the uncentered R-squared, on the directions the
+        # least-squares routine resolved
         gw_stat = n_effective * r_squared
     else:
-        gw_stat, used_bartlett_weights = _gw_wald(products, horizon)
+        gw_stat, used_bartlett_weights, rank = _gw_wald(products, horizon)
         if used_bartlett_weights:
             warnings.warn(
                 f"GW test: with unit weights to lag {horizon - 1} the covariance of the "
@@ -2596,27 +2690,28 @@ def gw_test(
                 UserWarning,
                 stacklevel=2,
             )
+    if rank < q:
+        freedom = "1 degree" if rank == 1 else f"{rank} degrees"
+        warnings.warn(
+            f"GW test: {q - rank} of the {q} products of instruments and loss differential "
+            "are combinations of the others in this sample (instruments that are collinear, "
+            "or zero in every period where the loss differential is not). The statistic has "
+            f"{freedom} of freedom, not {q}.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # Compute p-value from chi-squared distribution
+    base_pvalue = float(stats.chi2.sf(gw_stat, df=rank)) if rank else 1.0
     if alternative == "two-sided":
-        # Two-sided test: use chi-squared directly
-        pvalue = stats.chi2.sf(gw_stat, df=q)
-    else:
-        # One-sided tests: adjust based on direction
-        base_pvalue = stats.chi2.sf(gw_stat, df=q)
-
-        if alternative == "less":
-            # H1: Model 1 conditionally better (lower loss given past)
-            # Need mean_loss_diff < 0 for this direction to make sense
-            if d_bar >= 0:
-                # Wrong direction for alternative
-                pvalue = 1.0
-            else:
-                pvalue = base_pvalue / 2
-        else:  # greater
-            # H1: Model 2 conditionally better
-            # Need mean_loss_diff > 0
-            pvalue = 1.0 if d_bar <= 0 else base_pvalue / 2
+        pvalue = base_pvalue
+    elif alternative == "less":
+        # H1: Model 1 conditionally better (lower loss given past): a heuristic that
+        # needs a negative mean loss differential over the periods tested
+        pvalue = 1.0 if d_bar >= 0 else base_pvalue / 2
+    else:  # greater
+        # H1: Model 2 conditionally better: needs a positive mean
+        pvalue = 1.0 if d_bar <= 0 else base_pvalue / 2
 
     pvalue = float(np.clip(pvalue, 0.0, 1.0))
 
@@ -2626,7 +2721,7 @@ def gw_test(
         r_squared=r_squared,
         n=n_effective,
         n_lags=n_lags,
-        q=q,
+        q=rank,
         loss=loss,
         alternative=alternative,
         mean_loss_diff=d_bar,

@@ -39,7 +39,7 @@ SERIES = {"cubic": CUBIC, "quadratic": QUADRATIC, "alternating": ALTERNATING}
 
 
 def exact_mean_and_omega(
-    d: list[int], h: int, lags: int, weights: str
+    d: list[int] | list[Fraction], h: int, lags: int, weights: str
 ) -> tuple[int, list[Fraction], Matrix]:
     """Return n, the mean of the products and Omega, as exact fractions."""
     first = h + lags - 1
@@ -96,7 +96,7 @@ def solve(matrix: Matrix, rhs: list[Fraction]) -> list[Fraction]:
     return [m[i][q] for i in range(q)]
 
 
-def exact_statistic(d: list[int], h: int, lags: int = 1) -> tuple[float, bool]:
+def exact_statistic(d: list[int] | list[Fraction], h: int, lags: int = 1) -> tuple[float, bool]:
     """Return the statistic and whether the unit weights had to give way to Bartlett's."""
     n, mean, omega = exact_mean_and_omega(d, h, lags, "unit")
     fell_back = not is_positive_definite(omega)
@@ -233,9 +233,9 @@ class TestOneStepIsUnchanged:
         e1, e2 = self.sample()
         d = e1**2 - e2**2
 
-        wald, used_bartlett = _gw_wald(_gw_products(d, lags, 1), 1)
+        wald, used_bartlett, rank = _gw_wald(_gw_products(d, lags, 1), 1)
 
-        assert not used_bartlett
+        assert (used_bartlett, rank) == (False, 1 + lags)
         assert wald == pytest.approx(gw_test(e1, e2, n_lags=lags).statistic, rel=1e-11)
 
     def test_r_squared_is_not_the_statistic_over_n_at_a_longer_horizon(self) -> None:
@@ -304,24 +304,35 @@ class TestDifferentialsThatDoNotVary:
         assert [(r.statistic, r.pvalue) for r in results] == [(0.0, 1.0), (0.0, 1.0)]
 
     def test_a_constant_difference_at_one_step_is_n(self) -> None:
-        """Squared errors of 4 against 1: one column reproduces the ones exactly. As in 2.5.0."""
-        result = gw_test(np.full(80, 2.0), np.full(80, 1.0))
+        """
+        Squared errors of 4 against 1: one column reproduces the ones exactly, as in 2.5.0.
+
+        The two columns are the same, so the statistic has one degree of freedom: release
+        2.5.0 gave a p-value of 7.0e-18, from two.
+        """
+        with pytest.warns(UserWarning, match="1 of the 2 products"):
+            result = gw_test(np.full(80, 2.0), np.full(80, 1.0))
 
         assert result.statistic == pytest.approx(79.0, rel=1e-12)
+        assert result.q == 1
+        assert result.pvalue == pytest.approx(stats.chi2.sf(79.0, df=1), rel=1e-12)
 
     def test_a_constant_difference_at_three_steps(self) -> None:
         """
-        The two columns of products are the same, so the matrix has rank one.
+        The two columns of products are the same: one direction, one degree of freedom.
 
-        With Bartlett weights its one eigenvalue is 2 * k, where
-        k = 1 + 2 * ((2/3) * 76/77 + (1/3) * 75/77), and the statistic is 77 / k.
+        With unit weights its eigenvalue is 2 * k, where k = 1 + 2 * (76/77 + 75/77), and
+        the statistic is 77 / k. The matrix of both columns is singular, but it is positive
+        on the one direction in which the products vary: no Bartlett weights.
         """
-        k = 1 + 2 * ((2 / 3) * (76 / 77) + (1 / 3) * (75 / 77))
+        k = 1 + 2 * (76 / 77 + 75 / 77)
 
-        with pytest.warns(UserWarning, match="not positive definite"):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             result = gw_test(np.full(80, 2.0), np.full(80, 1.0), horizon=3)
 
-        assert result.n == 77
+        assert ["1 of the 2 products" in str(w.message) for w in caught] == [True]
+        assert (result.n, result.q) == (77, 1)
         assert result.statistic == pytest.approx(77 / k, rel=1e-10)
 
     @pytest.mark.parametrize("horizon", [1, 3])
@@ -355,6 +366,118 @@ class TestDifferentialsThatDoNotVary:
 
         assert np.any(moved != 0.1)
         assert result.statistic == pytest.approx(constant.statistic, rel=1e-9)
+
+
+class TestAPeriodWithinItsPrecisionIsZero:
+    def test_rounding_in_every_response_after_one_resolved_instrument(self) -> None:
+        """
+        Absolute errors of 2, then of 1 + eps, against 1: the first difference is 1, and the
+        others one unit in the last place, within the precision of the losses. At horizon 2
+        the first is only an instrument, and every response is rounding. Taken as it was
+        computed, the rounding gave a statistic of 33.7.
+        """
+        base = np.ones(102)
+        moved = np.full(102, np.nextafter(1.0, 2.0))
+        moved[0] = 2.0
+
+        with pytest.warns(UserWarning, match="differ only in their last digits"):
+            result = gw_test(moved, base, loss="absolute", horizon=2)
+
+        assert (result.statistic, result.pvalue) == (0.0, 1.0)
+
+    @pytest.mark.parametrize("exponent", [-332, -664])
+    def test_responses_far_smaller_than_an_instrument(self, exponent: int) -> None:
+        """
+        A differential of 1, then 101 values of c = 2**exponent (about 1e-100 and 1e-200),
+        at horizon 2: every response is c, and the first instrument is 1. The lagged
+        products are c and c**2, whose squares vanish for c = 2**-664: the column was taken
+        for zeros, and the statistic was 0.
+        """
+        c = Fraction(2) ** exponent
+        d = [Fraction(1)] + [c] * 101
+        expected, fell_back = exact_statistic(d, 2)
+        errors = np.array([float(x) for x in d])
+
+        result = gw_test(errors, np.zeros(102), loss="absolute", horizon=2)
+        with np.errstate(under="raise"):
+            strict = gw_test(errors, np.zeros(102), loss="absolute", horizon=2)
+
+        assert not fell_back
+        assert expected == pytest.approx(33.6667, rel=1e-4)
+        assert result.statistic == pytest.approx(expected, rel=1e-10)
+        assert (strict.statistic, strict.pvalue) == (result.statistic, result.pvalue)
+
+
+class TestProductsThatVaryInFewerDirections:
+    """A product that is a combination of the others adds no degree of freedom."""
+
+    @pytest.mark.parametrize("horizon", [1, 2])
+    def test_a_lagged_product_that_is_zero_in_every_row(self, horizon: int) -> None:
+        """
+        The differential [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1] five times: no two nonzero
+        values are one or two periods apart, so the lagged product is zero in every row.
+        The statistic, 5, has one degree of freedom: p = 0.0253. Release 2.5.0 compared it
+        with two (p = 0.0821).
+        """
+        d = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1] * 5
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with pytest.warns(UserWarning, match="1 of the 2 products"):
+            result = gw_test(e1, e2, loss="absolute", horizon=horizon)
+
+        assert result.q == 1
+        assert result.statistic == pytest.approx(5.0, rel=1e-12)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(5.0, df=1), rel=1e-12)
+
+    def test_unit_weights_where_they_are_positive_on_the_directions_that_vary(self) -> None:
+        """
+        Blocks [v, v, 0, 0] with signs v: at horizon 2 the lagged product is zero in every
+        row. On the constant column the sum with unit weights, gamma_0 + 2 * gamma_1, is
+        positive. The matrix of both columns is singular; the Bartlett weights that this
+        chose halved gamma_1, and gave a statistic too large by a third in large samples.
+        """
+        v = np.random.default_rng(5).choice([-1.0, 1.0], 100)
+        d = np.zeros(400)
+        d[0::4], d[1::4] = v, v
+        z = [Fraction(x) for x in d[2:]]  # the responses: horizon + n_lags - 1 = 2
+        n = len(z)
+        gamma_0 = sum((x * x for x in z), Fraction(0)) / n
+        gamma_1 = sum((z[t] * z[t - 1] for t in range(1, n)), Fraction(0)) / n
+        expected = float(sum(z, Fraction(0)) ** 2 / n / (gamma_0 + 2 * gamma_1))
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(np.maximum(d, 0.0), np.maximum(-d, 0.0), loss="absolute", horizon=2)
+
+        assert ["1 of the 2 products" in str(w.message) for w in caught] == [True]
+        assert result.q == 1
+        assert result.statistic == pytest.approx(expected, rel=1e-10)
+
+
+class TestTheDirectionIsThatOfThePeriodsTested:
+    @pytest.mark.parametrize(("horizon", "lags"), [(4, 1), (1, 4)])
+    def test_differentials_that_are_only_instruments_do_not_count(
+        self, horizon: int, lags: int
+    ) -> None:
+        """
+        Four differentials of 100, then 100 of -1: the four are instruments only, and every
+        period tested favours model 1. The mean of all 104 is 2.88: release 2.5.0 (n_lags=4)
+        reported it, and gave the small p-value, 2.6e-20, to "greater".
+        """
+        e1, e2 = errors_with_absolute_loss_differential([100] * 4 + [-1] * 100)
+        results = {
+            alternative: gw_test(
+                e1, e2, n_lags=lags, loss="absolute", alternative=alternative, horizon=horizon
+            )
+            for alternative in ("less", "greater")
+        }
+
+        assert [result.mean_loss_diff for result in results.values()] == [-1.0, -1.0]
+        assert results["greater"].pvalue == 1.0
+        assert results["less"].pvalue == pytest.approx(
+            stats.chi2.sf(results["less"].statistic, df=1 + lags) / 2, rel=1e-12
+        )
+        assert results["less"].pvalue < 1e-3
 
 
 class TestTheHorizonArgument:
@@ -399,6 +522,31 @@ class TestTheHorizonArgument:
         e1, e2 = TestOneStepIsUnchanged.sample()
 
         assert gw_test(e1, e2, n_lags=3, horizon=5).n == 200 - 3 - 4
+
+    def test_a_horizon_that_reaches_the_periods_tested_raises(self) -> None:
+        """
+        102 periods and one lag: 50 periods tested at horizon 52, and 51 at horizon 51. The
+        covariance sums products of periods up to horizon - 1 apart; at horizon 52 it ran
+        out of rows and raised a broadcasting error.
+        """
+        rng = np.random.default_rng(0)
+        e1, e2 = rng.standard_normal(102), rng.standard_normal(102)
+
+        for horizon, tested in ((52, 50), (51, 51)):
+            with pytest.raises(ValueError, match=f"horizon={horizon} must be below .*, {tested}:"):
+                gw_test(e1, e2, horizon=horizon)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert gw_test(e1, e2, horizon=50).n == 52
+
+    def test_ten_periods_for_each_coefficient_after_the_horizon(self) -> None:
+        """110 periods and ten lags at horizon 41: 60 periods tested for 11 coefficients."""
+        rng = np.random.default_rng(0)
+        e1, e2 = rng.standard_normal(110), rng.standard_normal(110)
+
+        with pytest.raises(ValueError, match=r"n_lags=10 too large for n=110 at horizon=41"):
+            gw_test(e1, e2, n_lags=10, horizon=41)
+        assert gw_test(e1, e2, n_lags=10).n == 100  # at horizon 1, as in 2.5.0
 
     def test_fifty_observations_with_instruments_are_needed(self) -> None:
         e1, e2 = errors_with_absolute_loss_differential(QUADRATIC)  # 60 periods

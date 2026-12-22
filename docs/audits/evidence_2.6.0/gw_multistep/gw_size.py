@@ -10,16 +10,21 @@ The design, the seed and the order of the random draws are those of
 compared with its stored output line by line.
 
 Hypothesis true (``H0_flat``, ``H0_decay``)
-    The two error series are independent moving averages of order ``h - 1`` with weights
-    1 or ``0.8 ** j``, and ``d = e1**2 - e2**2``. Then ``E[d_s | F_{s-h}] = 0`` exactly.
+    The two error series are independent moving averages of order ``h - 1`` of standard
+    normal shocks, with weights 1 or ``0.8 ** j`` that are not normalized (at ``h = 4`` the
+    flat series has standard deviation 2), and ``d = e1**2 - e2**2``. Then
+    ``E[d_s | F_{s-h}] = 0`` exactly.
 
 Hypothesis false
-    ``H1_uncond``  the first series has standard deviation 0.85: a difference on average.
-    ``H1_cond``    both series have the same variance on average, and the first one's
-                   standard deviation is 1.25 or 0.75 in regimes of mean length 20,
-                   so that past differentials predict the next one. New in this script.
-    ``H1_strong``  the same with standard deviations 1.6 and 0.4 and regimes of mean
-                   length 50. New in this script.
+    ``H1_uncond``  the first series' shocks have standard deviation 0.85: a difference on
+                   average.
+    ``H1_cond``    the first series is multiplied by 1.25 or 0.75 in regimes of mean
+                   length 20, and divided by the root mean square of those multipliers
+                   over the sample, so that the two series have the same variance on
+                   average and past differentials predict the next one. New in this
+                   script.
+    ``H1_strong``  the same with multipliers 1.6 and 0.4 and regimes of mean length 50.
+                   New in this script.
 
 Columns
     ``as_one_step``  ``gw_test(e1, e2)``: the errors taken for one-step errors, which is
@@ -37,6 +42,7 @@ A p-value that is not finite stops the run.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import warnings
 from multiprocessing import Pool
 from pathlib import Path
@@ -47,6 +53,9 @@ from scipy import stats
 from temporalcv import statistical_tests
 from temporalcv.statistical_tests import gw_test
 
+# Release 2.5.0 has no horizon argument. Decided once, so that an error that a call raises
+# stops the run instead of being taken for a missing argument.
+HAS_HORIZON = "horizon" in inspect.signature(gw_test).parameters
 SEED = 20261209
 REPS = 10_000
 AUDIT_CELLS = (
@@ -150,24 +159,19 @@ def run_cell(args: tuple[str, int, int, int]) -> tuple[str, int, int, list[float
     design, n, h, seed = args
     rng = np.random.default_rng(seed)
     counts = np.zeros(4)
-    has_horizon = True
     for _ in range(REPS):
         e1, e2 = draw(rng, design, n, h)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             pvalues = [gw_test(e1, e2).pvalue]
-            try:
-                pvalues.append(gw_test(e1, e2, horizon=h).pvalue)
-            except TypeError:
-                has_horizon = False
-                pvalues.append(1.0)
+            pvalues.append(gw_test(e1, e2, horizon=h).pvalue if HAS_HORIZON else 1.0)
         pvalues.append(prototype_pvalue(e1**2 - e2**2, h))
         if not np.all(np.isfinite(pvalues)):
             raise ValueError(f"a p-value is not finite in {args}")
         counts[:3] += np.array(pvalues) < 0.05
         counts[3] += any("Bartlett" in str(w.message) for w in caught)
     rates = list(counts / REPS)
-    if not has_horizon:
+    if not HAS_HORIZON:
         rates[1] = rates[3] = float("nan")
     return design, n, h, rates
 

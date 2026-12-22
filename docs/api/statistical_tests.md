@@ -127,10 +127,10 @@ class GWTestResult:
     r_squared: float       # R² from auxiliary regression
     n: int                 # Observations that have all their instruments
     n_lags: int            # Number of lags (τ)
-    q: int                 # Degrees of freedom (1 + n_lags)
+    q: int                 # Degrees of freedom: 1 + n_lags, less collinear products
     loss: str              # Loss function ("squared" or "absolute")
     alternative: str       # Alternative hypothesis
-    mean_loss_diff: float  # Mean loss differential
+    mean_loss_diff: float  # Mean loss differential of the n periods tested
     horizon: int = 1       # Forecast horizon of the errors (new in 2.6.0)
 ```
 
@@ -422,8 +422,10 @@ def gw_test(
 **Returns**: `GWTestResult`
 
 **Raises**: `ValueError` if fewer than 50 observations have all their instruments (the first
-`horizon + n_lags − 1` periods have none), if `n_lags` or `horizon` is not a whole number in
-its range, or if a loss is not finite; `TypeError` if `n_lags` or `horizon` is not a number
+`horizon + n_lags − 1` periods have none), if `n − (horizon − 1)` is below `10 · (n_lags + 1)`,
+if `horizon` is not below the number of observations that have all their instruments, if
+`n_lags` or `horizon` is not a whole number in its range, or if a loss is not finite;
+`TypeError` if `n_lags` or `horizon` is not a number
 
 **Alternative hypotheses**:
 - `"two-sided"`: Conditional predictive ability differs
@@ -441,7 +443,17 @@ its range, or if a loss is not finite; `TypeError` if `n_lags` or `horizon` is n
 
 The constant is one of the instruments, so a difference in average loss alone also rejects.
 The statistic is a Wald test and has no direction: `"less"` and `"greater"` halve the p-value
-when the mean loss differential has the stated sign, as a heuristic.
+when the mean loss differential of the periods tested has the stated sign, as a heuristic.
+
+**Degrees of freedom.** A product of instruments and loss differential that is a combination
+of the others in the sample (instruments that are collinear, or a lagged differential that is
+zero in every period where the differential is not) is left out, with a warning: the
+statistic has one degree of freedom for each product that varies, and `q` says how many.
+
+**Precision.** Each error is taken as known to one unit in its last place, as in `dm_test`. A
+period whose loss differential is within that precision of zero counts as zero, as a response
+and as an instrument; where every period tested is such a period, the result is that of
+identical errors (statistic 0, p-value 1.0) with a warning.
 
 **Errors of multi-step forecasts.** For forecasts made `h` periods ahead, pass `horizon=h`.
 Two things then change, as in section 3.3 of Giacomini and White's working paper (April 2003):
@@ -451,10 +463,15 @@ Two things then change, as in section 3.3 of Giacomini and White's working paper
 - The products of instruments and loss differential are correlated up to lag `h − 1` when the
   hypothesis holds. The statistic is `n · Z̄′ Ω⁻¹ Z̄`, where `Ω` adds the autocovariances of the
   products up to that lag, each with weight one (the paper's equation (8)). With unit weights
-  `Ω` need not be positive definite: the function then warns and uses Bartlett weights
-  `1 − j/h` for that call.
+  `Ω` need not be positive definite on the products that vary: the function then warns and
+  uses Bartlett weights `1 − j/h` for that call.
 
-At `horizon=1` this is `n · R²`, and the numbers of 2.5.0 do not change.
+The test needs ten periods for each coefficient among the `n − (horizon − 1)` periods that the
+horizon leaves, and a horizon below the number of periods tested.
+
+At `horizon=1` this is `n · R²`, and the statistic and p-value of 2.5.0 do not change, except
+where products are collinear in the sample, or the losses differ only in their last digits.
+`mean_loss_diff` no longer includes the first `n_lags` periods.
 
 Rejection rates at the 5% level when the hypothesis holds (`n_lags=1`, squared loss, errors
 that are moving averages of order `h − 1`; 10,000 samples per cell;

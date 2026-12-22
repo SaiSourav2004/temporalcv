@@ -16,11 +16,18 @@ the acceptance line of #124 is "size 2–5% at h = 4 for n = 100 to 2,000 on E3'
   - The statistic is `n · Z̄′ Ω⁻¹ Z̄` with `Ω = Γ_0 + Σ_{j=1}^{h−1} (Γ_j + Γ_j′)` and
     `Γ_j = n⁻¹ Σ_t Z_t Z_{t−j}′`. The products are not centred, and every lag up to `h − 1`
     has the weight one: the paper asks for weights that tend to one as `n` grows.
-  - Where that `Ω` is not positive definite, the function warns and uses the Bartlett weights
-    `1 − j/h` for that call. Directions in which even that matrix has no variance are left out
-    of the statistic.
+  - Directions in which the products do not vary (products that are combinations of the
+    others in the sample) are left out first, and the statistic has one degree of freedom for
+    each direction kept. Where `Ω` is not positive definite on the directions kept, the
+    function warns and uses the Bartlett weights `1 − j/h` for that call.
   - At `h = 1` the two forms are the same number, and the function computes `n · R²` as in
     2.5.0.
+- **Also in this branch, at every horizon:** `GWTestResult.q` is the number of products that
+  vary (release 2.5.0 compared the statistic with χ²(1 + `n_lags`) even where a product was
+  zero in every period); a period whose loss differential is within the precision of the
+  losses of zero counts as zero; `mean_loss_diff` and the direction of the one-sided
+  alternatives are those of the periods tested; `n_lags` needs ten periods per coefficient
+  among those the horizon leaves, and `horizon` must be below the number of periods tested.
 
 ## 1. Rejection rates when the hypothesis holds
 
@@ -33,9 +40,9 @@ line. The second line of each output is the start of the SHA-256 of the
 PYTHONPATH=<source tree> python docs/audits/evidence_2.6.0/gw_multistep/gw_size.py
 ```
 
-Two independent moving averages of order `h − 1` with weights 1 (`H0_flat`) or `0.8 ** j`
-(`H0_decay`), squared loss, `n_lags=1`, 10,000 samples per cell (standard error 0.0022 at
-0.05). The column `as_one_step` is `gw_test(e1, e2)`, all that 2.5.0 offers; `horizon` is
+Two independent moving averages of order `h − 1` of standard normal shocks, with weights 1
+(`H0_flat`) or `0.8 ** j` (`H0_decay`) that are not normalized, squared loss, `n_lags=1`,
+10,000 samples per cell (standard error 0.0022 at 0.05). The column `as_one_step` is `gw_test(e1, e2)`, all that 2.5.0 offers; `horizon` is
 `gw_test(e1, e2, horizon=h)`.
 
 | h | n = 100 | n = 250 | n = 500 | n = 2,000 | `as_one_step` |
@@ -47,8 +54,10 @@ Two independent moving averages of order `h − 1` with weights 1 (`H0_flat`) or
 | 8 | 0.0121 | 0.0258 | 0.0347 | 0.0420 | 0.9959 to 1.0000 |
 | 12 | 0.0153 | 0.0147 | 0.0254 | 0.0416 | 0.9993 to 1.0000 |
 
-- At `h = 4` the rates are from 2.0% to 4.9% for n = 100 to 2,000, which meets the acceptance
-  line.
+- At `h = 4` the rates are from 0.0196 to 0.0494 for n = 100 to 2,000. One cell is below the
+  2% of the acceptance line: the flat design at n = 100, by four rejections in 10,000, which is
+  0.29 standard errors (0.0014 at 0.02). Every other cell is within 2% to 5%. The test is
+  conservative there, not liberal.
 - `gw_test(horizon=h)` equals the column `prototype` in every cell. That column is the audit's
   own computation of equation (8) (`proto_rect` in `e3_gw_size.py`), copied into the script; in
   the audit's 14 cells it also equals the audit's stored output.
@@ -65,11 +74,12 @@ Two independent moving averages of order `h − 1` with weights 1 (`H0_flat`) or
 
 The same script, with the hypothesis false (new in this record):
 
-- `H1_uncond`: the first model's errors have standard deviation 0.85, the second's 1: a
+- `H1_uncond`: the first model's shocks have standard deviation 0.85, the second's 1: a
   difference on average.
-- `H1_cond`: the same variance on average, with the first model's standard deviation 1.25 or
-  0.75 in regimes of mean length 20, so that past differentials predict the next one.
-- `H1_strong`: standard deviations 1.6 and 0.4 in regimes of mean length 50.
+- `H1_cond`: the first model's errors are multiplied by 1.25 or 0.75 in regimes of mean
+  length 20, and divided by the root mean square of those multipliers over the sample: the
+  same variance on average, and past differentials predict the next one.
+- `H1_strong`: multipliers 1.6 and 0.4 in regimes of mean length 50.
 
 | Design | h | n = 100 | n = 250 | n = 500 | n = 2,000 |
 |---|---|---|---|---|---|
@@ -103,8 +113,14 @@ ten of them are also written out as numbers.
 - **A warned fallback to Bartlett weights** where the unit weights do not give a positive
   definite matrix, as `dm_test` does since this release.
 - **`horizon` is keyword-only**, as ADR 0003 asks of new parameters.
-- **The one-sided alternatives are unchanged**: a heuristic that halves the p-value of the
-  Wald test when the mean loss differential has the stated sign.
+- **The one-sided alternatives are the same heuristic**: they halve the p-value of the Wald
+  test when the mean loss differential has the stated sign. The mean is now that of the
+  periods tested; 2.5.0 included the first `n_lags` periods, which are instruments only.
+- **Products that do not vary lose their degree of freedom.** A singular `Ω` on all the
+  products is not by itself a reason for Bartlett weights: the directions in which `Γ_0` is
+  zero are left out first, and the weights are chosen on the others.
+- **Not taken:** a guard on the cost of the lag covariances. Their computation is
+  `O(n · h · q²)`, the cost of the estimator; `dm_test` has the same order at a horizon.
 - **No warning for long horizons.** Where there are few observations for each step the test is
   conservative (section 1), not liberal.
 

@@ -105,9 +105,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `ValueError`; a string, `True` or `False` raises `TypeError` naming `n_lags` (2.5.0 took
   `True` for 1). Errors that are infinite, or whose squares overflow, raise `ValueError`;
   2.5.0 returned `nan` with a p-value of 1.0 and a warning about a singular instrument matrix.
-- **`gw_test`: losses that differ only in their last digits are equal losses.** Where every
-  value of the loss differential is within the precision of the losses of zero (each error
-  taken as known to one unit in its last place, as in `dm_test`), the result is that of
+- **`gw_test`: losses that differ only in their last digits are equal losses.** A period
+  whose loss differential is within the precision of the losses of zero (each error taken as
+  known to one unit in its last place, as in `dm_test`) counts as zero, as a response and as
+  an instrument. Where every period tested is such a period, the result is that of
   identical errors, a statistic of 0 and a p-value of 1.0, with a warning. Release 2.5.0
   computed the statistic from the rounding: of 2,000 pairs of 200 standard normal errors,
   the second moved by up to two units in its last place, 23 were rejected at the 5% level.
@@ -308,7 +309,26 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
   The test is conservative where there are few observations for each step of the horizon
   (0.012 at `h = 8` and 0.015 at `h = 12` with 100 observations), and it has less power than
-  at one step. Called without `horizon`, the function returns what 2.5.0 returned.
+  at one step. Called without `horizon`, the function returns the statistic and p-value of
+  2.5.0, except in the cases of the entries below. `n_lags` needs ten periods for each
+  coefficient among the `n − (horizon − 1)` periods that the horizon leaves (the rule of
+  2.5.0 at `h = 1`), and `horizon` must be below the number of periods tested.
+- **`gw_test`: products that vary in fewer directions than there are instruments.** Where a
+  product of instruments and loss differential is a combination of the others in the sample
+  (the instruments are collinear, or a lagged differential is zero in every period where the
+  differential is not), it is left out, the statistic has one degree of freedom fewer, and
+  the function warns; `GWTestResult.q` is the number of products that vary. Release 2.5.0
+  compared the statistic with χ²(1 + `n_lags`) in every case: for the differential
+  `[0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1]` repeated five times, whose lagged product is zero in
+  every period, the statistic 5 had a p-value of 0.0821 and now has 0.0253; for a constant
+  differential over 80 periods, 7.0e-18 and now 6.2e-19.
+- **`gw_test`: the mean and the direction are those of the periods tested.** The first
+  `n_lags` periods (at a horizon above 1, `horizon + n_lags − 1`) are instruments only.
+  Release 2.5.0 took `mean_loss_diff`, and the direction of the `"less"` and `"greater"`
+  alternatives, from every period: for four differentials of 100 and then 100 of −1, with
+  `n_lags=4`, it reported a mean of 2.88 and gave `"greater"` a p-value of 2.6e-20, though
+  every period tested favours model 1. The mean is now −1.0, and `"less"` has that p-value.
+  `mean_loss_diff` changes for any data, by the first `n_lags` periods.
 - **`gw_test` in small or large units.** For one data set 2.5.0 returned a statistic of
   12.757033 in the unit of the errors, and 12.121949 with the errors multiplied by 1e-8: the
   products of the second instrument, of the order of 1e-32, fell below the cutoff of its
