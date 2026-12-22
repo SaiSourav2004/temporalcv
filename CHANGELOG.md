@@ -269,10 +269,19 @@ For the three tests delegated to arch, the scripts and their outputs are in
   It also computes in double precision at least, keeping the digits of a wider type such as
   `np.longdouble`, on the values divided by a power of two near the largest: four float32
   values of ±1e-23 gave 0.0, and give 1.25e-47, and `[1e154, -1e154] * 2` gave `inf`, and
-  gives 1.25e307. `cw_test(variance_method="self_normalized")` calls
+  gives 1.25e307. A result beyond the range of floats overflows or underflows as NumPy's
+  settings say: `[1e200, -1e200] * 2` in `np.longdouble` gave `inf` without a warning, and
+  `np.errstate(over="raise")` now turns it into an error, as for doubles. Values that vanish
+  on the way to a result that does not are ignored under any setting.
+  `cw_test(variance_method="self_normalized")` calls
   it: for 40 errors of 1 + k·2**-52 (k from 0 to 9) against zeros, with equal predictions,
   its statistic was 1.042e16, and 6.145e15 in reverse order; it is 1.871e16 for both, the
-  value of exact arithmetic.
+  value of exact arithmetic. For an adjusted differential that does not vary (30 restricted
+  errors of 0.3, unrestricted errors of 0, each model's predictions the negatives of its
+  errors) it was −1.096e16 with a p-value of 0.001, from the rounding of the mean: the
+  self-normalizer is now 0, and the test warns of a zero variance and returns `nan` with a
+  p-value of 1.0. The HAC variance of `cw_test` still removes the mean in one pass
+  ([#179](https://github.com/brandon-behring/temporalcv/issues/179)).
 - **`compute_dm_influence` on loss differences that agree in most digits.** Its scores and
   flags are computed from the differences less their mean removed in two passes, as in
   `dm_test`. For 43 absolute errors of 1, the first nine raised by 9·2**-52, against zeros,
@@ -280,8 +289,12 @@ For the three tests delegated to arch, the scripts and their outputs are in
   all 43 blocks. The nine lie √(34/9) = 1.944 standard deviations from the mean, and nothing
   is flagged. A block's score is now the sum of its centred values over the number of the
   other values, times √n: the difference of the two means that it was, without their
-  cancellation. Where that sum is within its rounding of zero it is computed in exact
-  arithmetic, so that blocks whose sums are equal score exactly zero.
+  cancellation. The sum is compensated (the rounding of each addition is added back), and
+  where it is within the error of the mean of two passes, the values are centred again on a
+  mean computed to twice the precision of a float. Where one mean is within the precision of
+  every block's sum (the uncertainty of its losses, each error taken as known to one unit in
+  its last place as in `dm_test`, and the rounding of the sum), the blocks' losses are equal
+  up to their precision, and every score is zero.
 - **The R reference of `dm_test` was not R's output**
   ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
   committed CSV held rounded numbers that R does not return for the script's data, and the

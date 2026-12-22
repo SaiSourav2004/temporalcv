@@ -663,7 +663,9 @@ def compute_self_normalized_variance(d: np.ndarray) -> float
 - Uses partial sums: `S_k = cumsum(d - mean(d))`
 - Formula: `V_n = (1/n²) * sum(S_k²)`
 - The mean is removed in two passes, after `d` is divided by a power of two near its largest
-  value, in double precision at least: a wider type, such as `np.longdouble`, keeps its digits
+  value, in double precision at least: a wider type, such as `np.longdouble`, keeps its digits.
+  A result beyond the range of floats overflows or underflows as `np.errstate` says; values
+  that vanish on the way are ignored
 - `V_n` is of the order of the long-run variance, not of the variance of the mean. The test
   statistic is `sqrt(n) * mean(d) / sqrt(V_n)`, compared with the critical values 5.321, 6.738
   and 9.988 (two-sided, at 10%, 5% and 1%)
