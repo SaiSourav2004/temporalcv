@@ -8,6 +8,8 @@ Knowledge Tier: [T2] - Influence functions with HAC adjustment
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -145,6 +147,36 @@ class TestTheObservationScoresUseTheVarianceOfDMTest:
 
         expected = compute_dm_influence(errors1, errors2, h=2).observation_influence
         np.testing.assert_allclose(scores, expected, rtol=1e-10)
+
+
+class TestLossDifferencesThatAgreeInMostDigits:
+    """
+    43 absolute errors of 1, the first nine raised by 9 * eps, against zeros.
+
+    Less their mean, the nine are 9 * eps * 34/43 and the others -9 * eps * 9/43, so the
+    nine lie sqrt(34/9) = 1.944 standard deviations from the mean, under the threshold of
+    2. A mean computed in one pass is off by rounding of the order of eps: release 2.5.0
+    put the nine at 2.185 standard deviations and flagged them, and flagged all 43 blocks.
+    """
+
+    @pytest.fixture
+    def diagnostic(self) -> InfluenceDiagnostic:
+        errors = np.ones(43)
+        errors[:9] += 9 * 2.0**-52
+        return compute_dm_influence(errors, np.zeros(43), loss="absolute")
+
+    def test_the_observation_scores(self, diagnostic: InfluenceDiagnostic) -> None:
+        scores = diagnostic.observation_influence
+
+        assert np.max(np.abs(scores)) / np.std(scores) == pytest.approx(math.sqrt(34 / 9))
+        assert diagnostic.n_high_influence_obs == 0
+
+    def test_the_block_scores(self, diagnostic: InfluenceDiagnostic) -> None:
+        """At h = 1 a block is one row, whose score is its centred value times sqrt(n)/42."""
+        blocks = diagnostic.block_influence
+
+        assert np.max(np.abs(blocks)) / np.std(blocks) == pytest.approx(math.sqrt(34 / 9))
+        assert diagnostic.n_high_influence_blocks == 0
 
 
 class TestTheInfluenceFunctionChecksWhatDMTestChecks:

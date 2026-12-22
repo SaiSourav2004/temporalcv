@@ -26,6 +26,7 @@ from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 from temporalcv._validation import check_option
 from temporalcv.statistical_tests import (
+    _centred,
     _dm_variance_of_mean,
     _scaled_loss_differential,
     _underflow_ignored,
@@ -159,7 +160,10 @@ def compute_dm_influence(
        from the mean, which does not depend on that factor: the flags are those of
        2.5.0, except where its variance was zero and nothing was flagged, and
        except for an observation exactly at the threshold, which rounding can put
-       on either side. Errors whose loss is not finite raise ``ValueError``.
+       on either side. The mean is removed in two passes, as in ``dm_test``: where
+       the loss differences agree in most digits, the rounding of the mean of one
+       pass decided the flags of 2.5.0. Errors whose loss is not finite raise
+       ``ValueError``.
 
     Example
     -------
@@ -203,9 +207,12 @@ def compute_dm_influence(
     # ==========================================================================
     # Observation-level influence (HAC-adjusted)
     # ==========================================================================
+    # The values centred in two passes, as in dm_test: with the mean of one pass the
+    # centred values are rounding where the loss differential hardly varies.
+    centring = _centred(scaled)
+    centred = centring.values
     # The variance of the mean that dm_test uses at this horizon
-    centred = scaled - np.mean(scaled)
-    var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1), differential)
+    var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1), differential, centring)
 
     # Influence function: ψ_i = (d_i - d̄) / √(n * V)
     # This measures how much each observation "pulls" the mean
@@ -241,26 +248,16 @@ def compute_dm_influence(
     block_indices: list[tuple[int, int]] = []
     block_influence_list: list[float] = []
 
-    # Compute full DM statistic (mean of d)
-    full_dm = np.mean(scaled)
-
     for b in range(n_blocks):
         start = b * block_size
         end = min((b + 1) * block_size, n)
         block_indices.append((start, end))
 
-        # Leave-block-out: compute DM without this block
-        mask: np.ndarray = np.ones(n, dtype=bool)
-        mask[start:end] = False
-        d_without = scaled[mask]
-
-        if len(d_without) > 0:
-            dm_without = np.mean(d_without)
-            # Influence = (full - leave_out) * sqrt(n)
-            # Positive influence means removing block decreases DM stat
-            influence_b = (full_dm - dm_without) * np.sqrt(n)
-        else:
-            influence_b = 0.0
+        # Leave-block-out: the mean of all n values less the mean of the others, times
+        # sqrt(n). That difference is the sum of the block's centred values over the number
+        # of the others, which keeps it accurate where the two means nearly cancel.
+        # Positive influence means removing block decreases DM stat
+        influence_b = float(np.sum(centred[start:end])) / (n - (end - start)) * np.sqrt(n)
 
         block_influence_list.append(influence_b)
 

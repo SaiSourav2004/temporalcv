@@ -169,6 +169,9 @@ def install(source: Path, names: tuple[str, ...], target: Path = HERE) -> None:
     """
     staging = Path(tempfile.mkdtemp(prefix=".install.", dir=target))
     try:
+        # mkdtemp asks for 0o700 and the umask may take the owner's search bit, without
+        # which no file can be made inside. The files themselves keep the umask.
+        staging.chmod(0o700)
         for name in names:
             copy = staging / name
             with (source / name).open("rb") as original, copy.open("xb") as new:

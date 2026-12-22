@@ -11,7 +11,8 @@ study (E1: three designs, n = 50, 100, 200 and 1,000, h = 2, 4 and 8) and counts
 
 - the samples whose sum ``dm_test`` did not take as positive (they use Bartlett weights),
   and among them those whose sum is positive (the threshold, not the sign, sent them to
-  Bartlett weights). The decision is ``dm_test``'s own, exact arithmetic included;
+  Bartlett weights). The decision is ``dm_test``'s own, exact arithmetic included, and so
+  is the sign where the rounding of the sum leaves it open;
 - the samples whose sum is within ``R`` of ``T`` (they need exact arithmetic);
 - the smallest distance of any sum from ``T``, in units of ``R``.
 
@@ -67,6 +68,26 @@ def sums_and_bounds(d: np.ndarray, h: int) -> tuple[float, float, float, float, 
     return unit, bartlett, thresholds[0], thresholds[1], rounding
 
 
+def is_positive(d: np.ndarray, h: int, unit: float, rounding: float) -> bool:
+    """
+    Whether the sum with unit weights is positive: from ``unit`` where its sign is beyond
+    the rounding bound, and otherwise from the exact sums.
+
+    Examples
+    --------
+    A sum that cancels: in floating point it is 0, exactly it is positive.
+
+    >>> d = np.array([2.0**30 + 1, 1 - 2.0**30, 1, 2, 1, 0] + [1.0] * 26)
+    >>> unit, _, _, _, rounding = sums_and_bounds(d, 2)
+    >>> unit, is_positive(d, 2, unit, rounding)
+    (0.0, True)
+    """
+    if abs(unit) > rounding:
+        return unit > 0
+    differential = st._scaled_loss_differential(np.maximum(d, 0), np.maximum(-d, 0), "absolute")
+    return bool(st._exact_long_run_sums(differential.values, h)[0] > 0)
+
+
 def run_cell(job: tuple[str, int, int, int]) -> tuple[str, int, int, int, int, int, int, float]:
     dgp, n, h, seed = job
     audit = load_audit_script()
@@ -98,7 +119,8 @@ def run_cell(job: tuple[str, int, int, int]) -> tuple[str, int, int, int, int, i
         unit_taken = variance > 0 and not used_bartlett
         unit, bartlett, threshold_unit, threshold_bartlett, rounding = sums_and_bounds(d, h)
         not_above += not unit_taken
-        positive_not_above += unit > 0 and not unit_taken
+        # the sign, exactly where the rounding leaves it open: outside the count of calls
+        positive_not_above += not unit_taken and is_positive(d, h, unit, rounding)
         for value, threshold in ((unit, threshold_unit), (bartlett, threshold_bartlett)):
             near += abs(value - threshold) <= rounding
             closest = min(closest, abs(value - threshold) / rounding)

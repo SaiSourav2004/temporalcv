@@ -54,6 +54,22 @@ def test_the_permissions_of_a_replaced_file_are_kept(
     assert (target / "b.txt").stat().st_mode & 0o777 == control.stat().st_mode & 0o777
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_a_umask_that_takes_the_owners_search_bit(
+    make_reference: ModuleType, tmp_path: Path
+) -> None:
+    """Under a umask of 0o177 the staging folder is made without it, and still takes files."""
+    source, target = folders(tmp_path, ("a.csv",))
+    previous = os.umask(0o177)
+    try:
+        make_reference.install(source, ("a.csv",), target)
+    finally:
+        os.umask(previous)
+
+    assert (target / "a.csv").read_text() == "new a.csv"
+    assert [path.name for path in target.iterdir()] == ["a.csv"]
+
+
 def test_a_failed_rename_leaves_no_copies(
     make_reference: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

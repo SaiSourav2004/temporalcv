@@ -292,7 +292,9 @@ per cell; `docs/audits/evidence_2.6.0/dm_multistep/sn_size.out`):
 | 29 | 30 | 1 | 0.1573 | 0.3855 |
 
 Below about 25 observations for each step, a rejection is weak evidence under either method.
-The statistic does not depend on the unit of the errors.
+Multiplying every error by a power of two changes no bit of the statistic, unless errors are below
+`2**-1022` (about 2.2e-308) before or after: such floats are known only to `2**-1074`, so a
+variation can be resolved in one unit and not in the other.
 
 **Example**:
 
@@ -600,6 +602,8 @@ def compute_self_normalized_variance(d: np.ndarray) -> float
 **Notes**:
 - Uses partial sums: `S_k = cumsum(d - mean(d))`
 - Formula: `V_n = (1/n²) * sum(S_k²)`
+- The mean is removed in two passes, and the arithmetic is in double precision whatever the
+  type of `d`
 - `V_n` is of the order of the long-run variance, not of the variance of the mean. The test
   statistic is `sqrt(n) * mean(d) / sqrt(V_n)`, compared with the critical values 5.321, 6.738
   and 9.988 (two-sided, at 10%, 5% and 1%)

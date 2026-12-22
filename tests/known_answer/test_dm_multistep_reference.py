@@ -288,7 +288,7 @@ class TestTheSignOfTheVarianceIsThatOfTheData:
 
         assert 32 * exact_long_run(wide, 2) == 2
         expected = exact_statistic(wide, 2, weights="bartlett")
-        assert result.statistic == pytest.approx(expected, rel=1e-12)
+        assert result.statistic == pytest.approx(expected, rel=1e-12, abs=0)
 
     def test_a_zero_that_the_rounded_mean_made_positive_is_a_zero(self) -> None:
         """
@@ -348,7 +348,7 @@ class TestTheDecisionIsTheDatas:
         for first, second in ((e1, e2), (e1[::-1], e2[::-1])):
             with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
                 result = dm_test(first, second, h=2, loss="absolute")
-            assert result.statistic == pytest.approx(expected, rel=1e-9)
+            assert result.statistic == pytest.approx(expected, rel=1e-9, abs=0)
             assert result.mean_loss_diff == 1.0
 
         assert 32 * exact_long_run(d.tolist(), 2) == Fraction(5.38330078125)
@@ -413,7 +413,7 @@ class TestTheDecisionIsTheDatas:
         assert 32 * exact_long_run(d.tolist(), 31) == 2
         assert 32 * exact_long_run(moved, 31) == -6
         expected = exact_statistic(d.tolist(), 31, weights="bartlett")
-        assert result.statistic == pytest.approx(expected, rel=1e-9)
+        assert result.statistic == pytest.approx(expected, rel=1e-9, abs=0)
         assert result.mean_loss_diff == 10.0
 
     def test_a_mean_loss_among_the_subnormal_floats(self) -> None:
@@ -825,6 +825,54 @@ class TestTheUnitOfTheErrors:
             resolved = dm_test(e1 * 2.0**100, e2 * 2.0**100, loss=loss)
         assert resolved.pvalue < 1e-10
 
+    @pytest.mark.parametrize(("loss", "k"), [("absolute", 26), ("squared", 32)])
+    def test_the_precision_of_the_errors_has_no_jump_at_2_to_the_minus_1022(
+        self, loss: str, k: int
+    ) -> None:
+        """
+        Errors of b and b + k*q in turn against b - 100*q, with b = 2**-1022 and q = 2**-1074,
+        and the same errors less q and less 2q.
+
+        A float is known to eps * |e| at and above b, and to q below it; at b the two are
+        equal. Moving every error down by q changes the precision of the losses by little,
+        and the variation of the differential is resolved at all three positions.
+        """
+        q, b = 2.0**-1074, 2.0**-1022
+        results = []
+        for shift in (0, 1, 2):
+            e1 = np.tile([b, b + k * q], 20) - shift * q
+            e2 = np.full(40, b - 100 * q) - shift * q
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                results.append(dm_test(e1, e2, loss=loss))
+
+        assert all(result.pvalue < 1e-10 for result in results)
+        for result in results[1:]:
+            assert result.statistic == pytest.approx(results[0].statistic, rel=1e-9)
+
+    @pytest.mark.skipif(
+        np.finfo(np.longdouble).eps >= np.finfo(np.float64).eps,
+        reason="long double is double precision here",
+    )
+    @pytest.mark.parametrize("loss", ["absolute", "squared"])
+    def test_long_double_errors_below_the_normal_floats_under_strict_settings(
+        self, loss: str
+    ) -> None:
+        """Errors of 2**-1030 / 3 and twice that round when converted to double."""
+        small = np.longdouble(2.0**-1030) / 3
+        e1 = np.tile(np.array([small, 2 * small]), 20)
+        e2 = np.zeros(40, dtype=np.longdouble)
+        with warnings.catch_warnings(record=True) as default:
+            warnings.simplefilter("always")
+            expected = dm_test(e1, e2, loss=loss)
+        with warnings.catch_warnings(record=True) as strict, np.errstate(under="raise"):
+            warnings.simplefilter("always")
+            result = dm_test(e1, e2, loss=loss)
+
+        assert math.isfinite(expected.statistic)
+        assert (result.statistic, result.pvalue) == (expected.statistic, expected.pvalue)
+        assert [str(w.message) for w in strict] == [str(w.message) for w in default]
+
     @pytest.mark.parametrize(
         ("e1", "e2"),
         [
@@ -852,6 +900,64 @@ class TestTheUnitOfTheErrors:
 
         assert (result.statistic, result.pvalue) == (expected.statistic, expected.pvalue)
         assert [str(w.message) for w in strict] == [str(w.message) for w in default]
+
+
+class TestTheMeanIsRemovedInTwoPasses:
+    """
+    Values that agree in most digits: a mean computed in one pass is off by rounding of the
+    order of their variation. Through release 2.5.0 that rounding decided the
+    self-normalizer.
+    """
+
+    def test_the_self_normalized_statistic_in_both_orders(self) -> None:
+        """
+        40 absolute errors of 1 and 1 + 9 * eps in turn against zeros: release 2.5.0 gave
+        1.295e16, and 1.771e16 for the same errors in reverse order.
+        """
+        errors = np.tile([1.0, 1.0 + 9 * 2.0**-52], 20)
+        values = [Fraction(x) for x in errors]
+        mean = sum(values, Fraction(0)) / 40
+        partial, total = Fraction(0), Fraction(0)
+        for x in values:  # the squares of the partial sums are the same in reverse order
+            partial += x - mean
+            total += partial * partial
+        expected = math.sqrt(40) * float(mean) / math.sqrt(float(total / 40**2))
+
+        for series in (errors, errors[::-1]):
+            result = dm_test(
+                series, np.zeros(40), loss="absolute", variance_method="self_normalized"
+            )
+            assert result.statistic == pytest.approx(expected, rel=1e-12)
+        assert expected == pytest.approx(5.661e16, rel=1e-3)
+
+    def test_the_public_self_normalizer(self) -> None:
+        """
+        Less its mean, [1, 1 + 9 * eps] * 2 is 4.5 * eps * [-1, 1, -1, 1]: partial sums of
+        -4.5 * eps and 0 in turn, and (2 * 4.5**2 / 16) * eps**2. Release 2.5.0 gave 0.74 of it.
+        """
+        eps = 2.0**-52
+        series = np.array([1.0, 1.0 + 9 * eps] * 2)
+
+        result = statistical_tests.compute_self_normalized_variance(series)
+
+        # abs=0: the default absolute tolerance of 1e-12 would accept any such number
+        assert result == pytest.approx(2 * 4.5**2 / 16 * eps**2, rel=1e-12, abs=0)
+
+    def test_the_public_self_normalizer_of_single_precision_values(self) -> None:
+        """
+        In single precision the squares of partial sums of 1e-23 vanish: release 2.5.0
+        gave 0. The arithmetic is done in double precision, under any error setting.
+        """
+        values = np.array([1e-23, -1e-23, 1e-23, -1e-23], dtype=np.float32)
+        expected = float(values[0]) ** 2 / 8  # partial sums a, 0, a, 0 over n**2 = 16
+
+        assert statistical_tests.compute_self_normalized_variance(values) == pytest.approx(
+            expected, rel=1e-12, abs=0
+        )
+        with np.errstate(under="raise"):
+            assert statistical_tests.compute_self_normalized_variance(values) == pytest.approx(
+                expected, rel=1e-12, abs=0
+            )
 
 
 class TestTheHorizonIsAWholeNumber:
