@@ -23,7 +23,7 @@ These five examples demonstrate the most common ways time-series ML pipelines fa
 | 16 | Rolling Stats | `.rolling()` without `.shift()` | No gate reliably: shift first |
 | 17 | Threshold Leak | Quantile on full series | Regime validation |
 | 18 | Nested DM Test | DM bias for nested models | Statistical knowledge |
-| 19 | Missing Gap | No gap for h-step | `gate_temporal_boundary` |
+| 19 | Missing Gap | No gap for h-step; lags shorter than h | `gate_temporal_boundary`; `gate_suspicious_improvement` for the lags |
 | 20 | KFold Trap | Random CV on time series | Comparing with `WalkForwardCV` |
 
 ---
@@ -170,43 +170,64 @@ cw_result = cw_test(
 
 ### The Problem
 
-For h-step ahead forecasting, you need a gap of at least h between training and test data:
+A forecast made h steps ahead can use only what is known at its forecast origin, h steps
+before its target. Its backtest can leak in two ways, and the gap of a splitter fixes one.
+
+**The gap.** Each fold fits one model and forecasts its test rows with it. For h-step ahead
+forecasting, you need a gap of at least h between training and test data:
 
 ```python
 # WRONG - No gap for 5-step ahead forecast
 cv = WalkForwardCV(n_splits=5)
 # Train: [0, 1, ..., 99], Test: [100]
-# But we're predicting y[100] using info from t=95!
+# y[100] is forecast at t=95, but the model was trained on y[96] to y[99]!
 ```
 
-If you're forecasting 5 steps ahead, the last 5 training observations contain information about the target.
+**The features.** A feature of the row of `y[t]` must be known at the origin `t - h`. Five
+steps ahead, `y_lag1 = y[t-1]` comes four steps after the origin, whatever the gap: the gap
+separates training rows from test rows and changes no feature of a test row.
 
 ### Why It's Dangerous
 
-- Model learns the transition from `train[-5:]` to `test[0]`
+- Lags shorter than the horizon make an h-step backtest score a shorter forecast. In the
+  example (an AR(1) with coefficient 0.85, forecast 4 steps ahead, the gap set), lags 1 to 4
+  give an MAE of 0.389 and lags 4 to 7 give 0.659.
+- A missing gap trains on targets observed after the forecast origin. How much that moves the
+  metric depends on the model and the target. In the example it is too small to see: with
+  lags 4 to 7, the MAE is 0.6591 without the gap and 0.6588 with it. Targets that overlap,
+  such as sums or changes over the next h steps, can leak more.
 - Backtest shows skill that evaporates in live prediction
-- Particularly severe with trending or autoregressive data
 
 ### The Fix
 
-Set `horizon` parameter to enforce the gap:
+Lag every feature by at least the horizon, and set the `horizon` parameter to enforce the gap:
 
 ```python
-# CORRECT - Gap enforces h-step separation
+# CORRECT - Features known at the origin t - 5, and h-step separation
+for lag in range(5, 9):
+    df[f"y_lag{lag}"] = df["y"].shift(lag)
 cv = WalkForwardCV(n_splits=5, horizon=5)
 # Train: [0, 1, ..., 94], GAP: [95-99], Test: [100]
 ```
 
 ### Detection
 
+The gap shows in the indices of each fold, and lags that are too short show in the metric:
+
 ```python
-from temporalcv.gates import gate_temporal_boundary
+from temporalcv.gates import gate_suspicious_improvement, gate_temporal_boundary
 
 # For each fold
 result = gate_temporal_boundary(train[-1], test[0], horizon=5)
 if result.status == "HALT":
     print("GAP VIOLATION: Insufficient separation for h-step forecast")
+
+# The gain over persistence y[t-5], against what the series' own past allows
+result = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y, horizon=5)
 ```
+
+In the example, `gate_temporal_boundary` HALTs the splitter without the gap, whatever the
+features, and `gate_suspicious_improvement` HALTs lags 1 to 4, with the gap or without it.
 
 ---
 
