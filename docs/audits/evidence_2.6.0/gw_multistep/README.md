@@ -21,7 +21,9 @@ the acceptance line of #124 is "size 2–5% at h = 4 for n = 100 to 2,000 on E3'
     each direction kept. Where `Ω` is not positive definite on the directions kept, the
     function warns and uses the Bartlett weights `1 − j/h` for that call. That choice, and
     the statistic to within `2⁻³⁰` of its size, are those of exact arithmetic on the
-    products as formed, along the directions kept (section 4).
+    products as formed, along the directions kept (section 4). A statistic below the
+    smallest normal float, `2⁻¹⁰²²`, is the float nearest to it, and one beyond the largest
+    float is infinity, with a warning.
   - At `h = 1` the two forms are the same number, and the function computes `n · R²` as in
     2.5.0.
 - **Also in this branch, at every horizon:** `GWTestResult.q` is the number of products that
@@ -158,25 +160,27 @@ which floating point and exact arithmetic are compared (section 5).
   At 2cfb9b5 the mean was that of the two passes, most often 0 where wrong. At e33b73e it was
   computed again only where that mean was below `2⁻¹⁰²¹`. In the second design the small
   values are, in the unit of the largest, `a` and `b` times `2⁻¹⁰⁷⁴` with `a` above one
-  half and `b` below it: each of the first rounds up and each of the second to zero, and the
-  two passes gave 2, 4, 8 or 16 times `2⁻¹⁰²²` (2 times in 2,146 of the 3,082 calls), where
-  the exact mean is 0.13 to 0.997 times it. The seventh review of the change found such a
-  series (16 times `2⁻¹⁰²²` for 0.7578); it is a test. In
-  all three commits 4,666 calls warn that one of the two products does not vary and 2 that
-  the losses differ only in their last digits (`gw_subnormal_mean_2cfb9b5.out`,
-  `gw_subnormal_mean_e33b73e.out`, `gw_subnormal_mean_branch.out`).
+  half and `b` at most one half: each of the first rounds up and each of the second to zero
+  (one half is a tie, which goes to the even neighbour, zero), and the two passes gave 2,
+  4, 8 or 16 times `2⁻¹⁰²²` (2 times in 2,146 of the 3,082 calls), where the exact mean is
+  0.13 to 0.997 times it. The seventh review of the change found such a series (16 times
+  `2⁻¹⁰²²` for 0.7578); it is a test. In all three commits 4,666 calls warn that one of the
+  two products does not vary and 2 that the losses differ only in their last digits
+  (`gw_subnormal_mean_2cfb9b5.out`, `gw_subnormal_mean_e33b73e.out`,
+  `gw_subnormal_mean_branch.out`).
 - **Floating point where a bound on its rounding shows the answer, exact arithmetic
   where it does not.** The products are expressed in the directions of their singular
   vectors, each scaled so that `Γ_0` is near the identity; call them `W`, with `b` the sum
   of its rows. With unit weights `n·Ω` is `M = W′W + W′P + P′W`, where row `s` of `P` is the
   sum of the `h − 1` rows of `W` before it, and the statistic is `b′M⁻¹b`. With Bartlett
-  weights `n·Ω` is `S′S / h`, where row `t` of `S` is the sum of the `h` rows of `W` up to
-  row `t`, and the statistic is `h·b′(S′S)⁻¹b`; `S′S` is positive definite wherever `W` has
-  full column rank. Both matrices are formed in floating point with a bound on the error of
-  every entry: of each product, rounded when formed; of the change of coordinates, `γ_q` of
-  the magnitudes of its terms; of the sums of rows, formed by doubling, each term rounded at
-  most twice for each binary digit of `h`; and of the sums over rows, in blocks of 64 and
-  then in pairs. The
+  weights `n·Ω` is `S′S / h`, where row `t` of `S`, for `t = 1, …, n + h − 1`, is the sum of
+  rows `t − h + 1` to `t` of `W`, the rows outside `1, …, n` taken as zero, so that the last
+  `h − 1` rows of `S` hold the sums that end after row `n`; the statistic is
+  `h·b′(S′S)⁻¹b`. `S′S` is positive definite wherever `W` has full column rank. Both
+  matrices are formed in floating point with a bound on the error of every entry: of each
+  product, rounded when formed; of the change of coordinates, `γ_q` of the magnitudes of
+  its terms; of the sums of rows, formed by doubling, each term rounded at most twice for
+  each binary digit of `h`; and of the sums over rows, in blocks of 64 and then in pairs. The
   errors are carried entry by entry, so that a pair of rows of which one is zero adds
   nothing. No eigenvalue moves by more than the norm of the errors (Weyl's inequality), at
   most the largest row sum of their bounds. A Cholesky factorization of the matrix less a
@@ -184,11 +188,18 @@ which floating point and exact arithmetic are compared (section 5).
   that of the solve (Higham 2002, Theorems 8.5 and 10.3; Rump 2006, "Verification of
   positive definiteness", BIT 46) shows the matrix positive definite and the statistic
   within `2⁻³⁰` of its size of the exact one; a vector `x` with `x′Mx` below zero by more
-  than its rounding shows it not positive definite. Where neither is shown, the matrix and
-  the statistic are computed in exact arithmetic, on the products as exact integers (each
-  product the sum of two floats, Dekker's TwoProduct) along the directions kept, and the
-  statistic is rounded once. Each earlier form of the weighing failed a case, compared with
-  exact arithmetic on the same errors; each case is now a test:
+  than its rounding shows it not positive definite. The multiple of the identity is first
+  chosen so that the errors are below `2⁻³²` of it, and where that factorization fails,
+  three quarters of an estimate of the smallest eigenvalue, if that still leaves room for
+  the bound; the factorization, not the estimate, shows the bound. The errors of the steps
+  compound, `(1 + a)(1 + b)… − 1`, with the rounding lost to underflow in the solve and in
+  the sum of squares; a form, or a bound on the smallest eigenvalue, below `2⁻⁵⁰⁰` is not
+  shown. Where neither is shown, the matrix and the statistic are computed in exact
+  arithmetic and the statistic is rounded once: on the products as exact integers, formed
+  from the significands and powers of two of the loss differentials, so that none is lost
+  however far apart their sizes, along the directions kept, each column divided exactly by
+  its root mean square as computed. Each earlier form of the weighing failed a case,
+  compared with exact arithmetic on the same errors; each case is now a test:
   - One bound for each column lost both directions of a series whose nonzero differentials are
     ten periods apart at `h = 10`, so that every lag covariance is zero: a statistic of 0
     (p = 1), where exact arithmetic gives 7 (p = 0.0302).
@@ -216,6 +227,17 @@ which floating point and exact arithmetic are compared (section 5).
     directions vary, it was 6.01257 (p = 0.04948), and 6.00226 times 3, where exact
     arithmetic gives 5.98689 (p = 0.05011): the rounding moved the p-value across 5%. The
     seventh review of the change found both.
+  - The exact arithmetic of e77b9aa started from the products in floating point, each column
+    relative to its largest: `2⁻⁶⁰⁰` beside `2⁶⁰⁰` was lost, and its product with `−2⁶⁰⁰` in a
+    lag covariance is −1, of the size of the other terms. Unit weights and a statistic of
+    10 (p = 0.0067), where exact arithmetic gives Bartlett weights and 4/3 (p = 0.513). Where
+    a direction was left out, it divided the basis by the root mean square of each column in
+    floating point: for a series whose statistic along the direction kept rests on rows that
+    cancel to `2⁻¹⁰¹`, the errors gave 8 (p = 0.0047) and the errors times 7 gave 0.174
+    (p = 0.676). A statistic of `2⁻¹⁰⁷¹` raised a `ZeroDivisionError`, one beyond the largest
+    float was infinity without a warning, and a fixed multiple of the identity sent
+    near-collinear products with ten lags to exact arithmetic, 440 ms for a call that now
+    takes 29 ms. The eighth review found these.
 - **A decomposition that fails raises.** Through 2.5.0 a `LinAlgError` of the
   least-squares routine, which does not fail on singular matrices, returned a p-value of 1.0
   with a warning of a singular instrument matrix.
@@ -238,36 +260,43 @@ exact arithmetic, or with a statistic farther than `2⁻³⁰` of its size from 
 | Design | Calls | Settled in floating point | Of them with Bartlett weights | Exact arithmetic |
 |---|---|---|---|---|
 | Independent normal errors | 788 | 788 | 23 | 0 |
-| Blocks `[1, −1 + u, 0, 0]`, as in the seventh review | 758 | 537 | 224 | 221 |
-| Differentials nearly constant | 784 | 241 | 2 | 543 |
-| Differentials of alternating sign | 783 | 282 | 222 | 501 |
-| Student's t with 1.5 degrees of freedom | 793 | 791 | 53 | 2 |
+| Blocks `[1, −1 + u, 0, 0]`, as in the seventh review | 758 | 540 | 224 | 218 |
+| Differentials nearly constant | 784 | 250 | 4 | 534 |
+| Differentials of alternating sign | 783 | 291 | 228 | 492 |
+| Student's t with 1.5 degrees of freedom | 793 | 793 | 53 | 0 |
 
-No case failed. The largest relative error of a settled statistic is `1.4·10⁻¹³`, and of a
-settled R-squared `1.2·10⁻¹⁴`; the bound is `2⁻³⁰`, `9.3·10⁻¹⁰`.
+No case failed. The largest relative error of a settled statistic is `3.4·10⁻¹²`, and of a
+settled R-squared `1.4·10⁻¹⁴`; the bound is `2⁻³⁰`, `9.3·10⁻¹⁰`. Of the 4,000 series, 94
+are left out: 67 have too few periods for the lags at the horizon, and in 27 no product
+varies, so there is nothing to weigh. At e77b9aa, whose multiple of the identity was fixed,
+fewer calls were settled (537, 241, 282 and 791 in the last four designs) and the largest
+error was `1.4·10⁻¹³`: a multiple that follows the smallest eigenvalue settles more calls,
+and their errors are larger, though still under the bound by a factor of 270.
 
 ## 6. How often exact arithmetic is needed, and its cost
 
 `gw_exact_rate.py` counts the calls that reach exact arithmetic on four ordinary designs
 (independent normal errors, moving averages of order `h − 1`, Student's t with 2 degrees of
 freedom, and one model far better than the other), for 100 to 2,000 errors, horizons 2 to 24
-and one to ten lags, 900 calls each (`gw_exact_rate_branch.out`): 1, 9, 4 and 3, 17 of 3,600
-in all. Bartlett weights were used in 478 of them.
+and one to ten lags, 900 calls each (`gw_exact_rate_branch.out`): 1, 3, 2 and 1, 7 of 3,600
+in all (17 at e77b9aa). Bartlett weights were used in 478 of them. Another 240 calls, ten
+lags on 100 errors, have too few periods for the lags and raise.
 
 `gw_timing.py` times one call on two independent normal series, best of five, on one core of
-one machine, in milliseconds. The last column forces exact arithmetic (`--exact`); at `h = 1`
-the weighing is not used, and the columns are the same path (`gw_timing_*.out`):
+one machine, in milliseconds. The last column forces exact arithmetic (`--exact`) after the
+floating-point weighing, as a call that needs it pays both; at `h = 1` the weighing is not
+used, and the columns are the same path (`gw_timing_*.out`):
 
 | n | h | `n_lags` | 2cfb9b5 | e33b73e | Now | Now, exact arithmetic |
 |---|---|---|---|---|---|---|
-| 250 | 1 | 1 | 0.281 | 0.283 | 0.284 | 0.282 |
-| 1,000 | 1 | 1 | 0.349 | 0.350 | 0.353 | 0.350 |
-| 250 | 4 | 1 | 0.409 | 0.518 | 0.545 | 0.815 |
-| 1,000 | 4 | 1 | 0.515 | 0.708 | 0.667 | 1.758 |
-| 2,000 | 12 | 1 | 0.856 | 1.593 | 0.825 | 2.891 |
-| 2,000 | 12 | 10 | 3.015 | 7.957 | 3.890 | 69.439 |
-| 10,000 | 30 | 10 | 29.175 | 87.851 | 20.275 | 287.383 |
-| 10,000 | 100 | 1 | 11.393 | 33.079 | 2.098 | 15.428 |
+| 250 | 1 | 1 | 0.285 | 0.285 | 0.282 | 0.286 |
+| 1,000 | 1 | 1 | 0.357 | 0.353 | 0.349 | 0.353 |
+| 250 | 4 | 1 | 0.415 | 0.524 | 0.544 | 1.088 |
+| 1,000 | 4 | 1 | 0.521 | 0.710 | 0.670 | 2.085 |
+| 2,000 | 12 | 1 | 0.862 | 1.577 | 0.828 | 3.399 |
+| 2,000 | 12 | 10 | 3.024 | 7.914 | 4.039 | 70.896 |
+| 10,000 | 30 | 10 | 29.072 | 87.504 | 21.356 | 285.120 |
+| 10,000 | 100 | 1 | 11.368 | 32.298 | 2.113 | 14.906 |
 
 ## Not measured
 
@@ -279,4 +308,8 @@ the weighing is not used, and the columns are the same path (`gw_timing_*.out`):
   working paper's.
 - Which directions of the products are kept is decided in floating point, from the singular
   values at a relative tolerance of `max(n, q)·ε`, as `np.linalg.lstsq` decides a rank; the
-  comparisons with exact arithmetic start from those directions.
+  comparisons with exact arithmetic start from those directions. Where a direction is left
+  out, the statistic is exact along the direction kept as floating point computed it, and
+  so is the root mean square of each column. A statistic that rests on a cancellation at the
+  level of their rounding can change with the unit of the errors: the series of the eighth
+  review gives 8 for its errors and for them times 2 or 7, and 1.20 for them times 3.

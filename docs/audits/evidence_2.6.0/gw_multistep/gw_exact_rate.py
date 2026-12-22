@@ -18,7 +18,9 @@ four designs of errors, for 100, 250, 1,000 and 2,000 errors, horizons 2, 3, 4, 
 - ``heavy tails``: two series of Student's t with 2 degrees of freedom.
 - ``one better``: errors of a common normal shock, ``c + 0.01 z`` and ``1.5 c``.
 
-Calls that raise for too few periods are skipped.
+A call that raises a ``ValueError`` other than a ``LinAlgError`` (too few periods for the
+lags at the horizon) is counted, by the start of its message, and left out; a
+``LinAlgError`` stops the script.
 """
 
 from __future__ import annotations
@@ -57,19 +59,13 @@ def errors(
     return common + 0.01 * rng.standard_normal(n), 1.5 * common
 
 
-def main() -> None:
-    exact_wald = statistical_tests._gw_exact_wald
-    calls: Counter[str] = Counter()
-
-    def counted(*args: Any) -> Any:
-        calls["exact"] += 1
-        return exact_wald(*args)
-
-    statistical_tests._gw_exact_wald = counted
+def count(calls: Counter[str]) -> tuple[Counter[str], Counter[str], Counter[str], Counter[str]]:
+    """Run the calls; return the calls run, exact and with Bartlett weights, and those left out."""
     rng = np.random.default_rng(SEED)
     runs: Counter[str] = Counter()
     exact: Counter[str] = Counter()
     bartlett: Counter[str] = Counter()
+    left_out: Counter[str] = Counter()
     for design in DESIGNS:
         for n in (100, 250, 1000, 2000):
             for horizon in (2, 3, 4, 6, 12, 24):
@@ -88,13 +84,32 @@ def main() -> None:
                                     n_lags=lags,
                                     loss=loss,  # type: ignore[arg-type]
                                 )
-                            except ValueError:
+                            except np.linalg.LinAlgError:
+                                raise
+                            except ValueError as error:
+                                left_out[str(error)[:70]] += 1
                                 continue
                         runs[design] += 1
                         exact[design] += calls["exact"] - before
                         bartlett[design] += any(
                             "Bartlett weights are used" in str(w.message) for w in caught
                         )
+    return runs, exact, bartlett, left_out
+
+
+def main() -> None:
+    exact_wald = statistical_tests._gw_exact_wald
+    calls: Counter[str] = Counter()
+
+    def counted(*args: Any) -> Any:
+        calls["exact"] += 1
+        return exact_wald(*args)
+
+    statistical_tests._gw_exact_wald = counted
+    try:
+        runs, exact, bartlett, left_out = count(calls)
+    finally:
+        statistical_tests._gw_exact_wald = exact_wald
 
     digest = hashlib.sha256(Path(statistical_tests.__file__).read_bytes()).hexdigest()[:16]
     print(f"sha256 of the statistical_tests.py that was imported: {digest}")
@@ -103,6 +118,8 @@ def main() -> None:
         print(f"{design:<15} {runs[design]:5} {exact[design]:17} {bartlett[design]:17}")
     total = sum(runs.values())
     print(f"{'all':<15} {total:5} {sum(exact.values()):17} {sum(bartlett.values()):17}")
+    for reason, number in sorted(left_out.items()):
+        print(f"left out, {number:4}: {reason}")
 
 
 if __name__ == "__main__":

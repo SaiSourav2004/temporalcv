@@ -1,4 +1,4 @@
-sha256 of the statistical_tests.py that was imported: 45181a6456a719aa
+sha256 of the statistical_tests.py that was imported: 2a3cac0d1ac14272
 cancelling: exact mean below 2**-1022 in 7570 calls (3579 negative); mean_loss_diff not the nearest float to it, with its sign: 0
 one-sided rounding: exact mean below 2**-1022 in 4716 calls (2358 negative); mean_loss_diff not the nearest float to it, with its sign: 0
 warnings, by their first 60 characters:

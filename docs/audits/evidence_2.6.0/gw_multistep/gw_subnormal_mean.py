@@ -18,9 +18,10 @@ period that is an instrument only:
   ``-b * 2**(L - 1073)`` with ``b`` from 4/16 to 8/16, and zeros up to 50 periods and 0 to 5
   more. In the unit of the largest differential, ``2**(L + 1)``, the small values are ``a``
   and ``b`` times ``2**-1074``, below the normal floats: each copy of the first rounds up to
-  ``2**-1074`` and each of the second down to zero. The mean of two passes in that unit is
-  then about the share of the first values, which rounds to ``2**-1074`` where it is at
-  least one half, and gives a mean of at least ``2**-1021``, where the exact mean is below
+  ``2**-1074`` and each of the second down to zero (``b`` of one half is a tie, which goes to
+  the even neighbour, zero). The mean of two passes in that unit is then about the share of
+  the first values, which rounds to ``2**-1074`` where it is above one half (at one half, to
+  zero), and gives a mean of at least ``2**-1021``, where the exact mean is below
   ``2**-1022``. The seventh review of the change found such a series: 16 times the smallest
   normal float, where the exact mean is 0.7578 times it.
 

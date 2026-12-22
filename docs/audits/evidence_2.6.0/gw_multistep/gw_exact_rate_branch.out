@@ -1,7 +1,13 @@
-sha256 of the statistical_tests.py that was imported: 45181a6456a719aa
+sha256 of the statistical_tests.py that was imported: 2a3cac0d1ac14272
 design          calls  exact arithmetic  Bartlett weights
 independent       900                 1                79
-moving average    900                 9               123
-heavy tails       900                 4               123
-one better        900                 3               153
-all              3600                17               478
+moving average    900                 3               123
+heavy tails       900                 2               123
+one better        900                 1               153
+all              3600                 7               478
+left out,   40: n_lags=10 too large for n=100 at horizon=12. Need n - (horizon - 1) >=
+left out,   40: n_lags=10 too large for n=100 at horizon=2. Need n - (horizon - 1) >= 
+left out,   40: n_lags=10 too large for n=100 at horizon=24. Need n - (horizon - 1) >=
+left out,   40: n_lags=10 too large for n=100 at horizon=3. Need n - (horizon - 1) >= 
+left out,   40: n_lags=10 too large for n=100 at horizon=4. Need n - (horizon - 1) >= 
+left out,   40: n_lags=10 too large for n=100 at horizon=6. Need n - (horizon - 1) >= 

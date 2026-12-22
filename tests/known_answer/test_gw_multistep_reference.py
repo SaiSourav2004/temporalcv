@@ -22,10 +22,12 @@ Release 2.5.0 had no ``horizon`` argument: it took every error for a one-step er
 from __future__ import annotations
 
 import math
+import sys
 import warnings
+from collections import Counter
 from collections.abc import Sequence
 from fractions import Fraction
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -50,18 +52,27 @@ ALTERNATING = [(-1) ** t * (2 + t % 3) + 1 for t in range(60)]
 SERIES = {"cubic": CUBIC, "quadratic": QUADRATIC, "alternating": ALTERNATING}
 
 
-def exact_mean_and_omega(
-    d: list[int] | list[Fraction], h: int, lags: int, weights: str
-) -> tuple[int, list[Fraction], Matrix]:
-    """Return n, the mean of the products and Omega, as exact fractions."""
+def products_of(d: list[int] | list[Fraction], h: int, lags: int) -> Matrix:
+    """Return the rows of products, without the columns that are zero in every row."""
     first = h + lags - 1
     rows = [
         [Fraction(d[s])] + [Fraction(d[s] * d[s - h - k]) for k in range(lags)]
         for s in range(first, len(d))
     ]
     varying = [i for i in range(1 + lags) if any(row[i] for row in rows)]
-    rows = [[row[i] for i in varying] for row in rows]
-    n, q = len(rows), len(varying)
+    return [[row[i] for i in varying] for row in rows]
+
+
+def exact_mean_and_omega(
+    d: list[int] | list[Fraction], h: int, lags: int, weights: str
+) -> tuple[int, list[Fraction], Matrix]:
+    """Return n, the mean of the products and Omega, as exact fractions."""
+    return mean_and_omega(products_of(d, h, lags), h, weights)
+
+
+def mean_and_omega(rows: Matrix, h: int, weights: str) -> tuple[int, list[Fraction], Matrix]:
+    """Return n, the mean of the rows and Omega with the given weights, exactly."""
+    n, q = len(rows), len(rows[0])
     mean = [sum(row[i] for row in rows) / n for i in range(q)]
 
     def gamma(j: int) -> Matrix:
@@ -112,11 +123,17 @@ def solve(matrix: Matrix, rhs: list[Fraction]) -> list[Fraction]:
 
 def exact_statistic(d: list[int] | list[Fraction], h: int, lags: int = 1) -> tuple[float, bool]:
     """Return the statistic and whether the unit weights had to give way to Bartlett's."""
-    n, mean, omega = exact_mean_and_omega(d, h, lags, "unit")
+    statistic, fell_back = statistic_of_rows(products_of(d, h, lags), h)
+    return float(statistic), fell_back
+
+
+def statistic_of_rows(rows: Matrix, h: int) -> tuple[Fraction, bool]:
+    """Return the statistic of the rows exactly, and whether Bartlett weights were used."""
+    n, mean, omega = mean_and_omega(rows, h, "unit")
     fell_back = not is_positive_definite(omega)
     if fell_back:
-        n, mean, omega = exact_mean_and_omega(d, h, lags, "bartlett")
-    return float(n * sum(z * x for z, x in zip(mean, solve(omega, mean)))), fell_back
+        n, mean, omega = mean_and_omega(rows, h, "bartlett")
+    return n * sum(z * x for z, x in zip(mean, solve(omega, mean))), fell_back
 
 
 def errors_with_absolute_loss_differential(
@@ -1000,16 +1017,18 @@ class TestFloatingPointAndExactArithmetic:
             exact_calls.append(1)
             return exact_wald(*args, **kwargs)  # type: ignore[arg-type]
 
-        settled = 0
+        settled = skipped = 0
+        horizons: Counter[int] = Counter()
         for e1, e2, horizon, lags, loss in self.cases(np.random.default_rng(124)):
-            try:
-                with monkeypatch.context() as patched:
-                    patched.setattr(statistical_tests, "_gw_exact_wald", counted)
-                    before = len(exact_calls)
-                    result, bartlett = self.call(e1, e2, horizon, lags, loss)
-                    settled += len(exact_calls) == before
-            except ValueError:
-                continue  # too few periods for the lags at this horizon
+            if e1.size - horizon - lags + 1 < 50:  # gw_test needs 50 periods with instruments
+                skipped += 1
+                continue
+            with monkeypatch.context() as patched:
+                patched.setattr(statistical_tests, "_gw_exact_wald", counted)
+                before = len(exact_calls)
+                result, bartlett = self.call(e1, e2, horizon, lags, loss)
+                settled += len(exact_calls) == before
+            horizons[horizon] += 1
             with monkeypatch.context() as patched:
                 patched.setattr(statistical_tests, "_gw_weighed", lambda *_: None)
                 exact, exact_bartlett = self.call(e1, e2, horizon, lags, loss)
@@ -1017,6 +1036,8 @@ class TestFloatingPointAndExactArithmetic:
             assert bartlett == exact_bartlett
             assert result.q == exact.q
             assert result.statistic == pytest.approx(exact.statistic, rel=2.0**-30, abs=0)
+        assert sorted(horizons) == [2, 3, 4, 6] and min(horizons.values()) >= 20
+        assert skipped <= 15
         assert settled >= 60
         assert len(exact_calls) >= 20
 
@@ -1032,10 +1053,123 @@ class TestFloatingPointAndExactArithmetic:
 
     def test_directions_dependent_in_exact_arithmetic_raise(self) -> None:
         """``_gw_wald`` keeps no such direction; were one kept, no statistic would be true."""
-        rows = np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]])
+        rows = np.array([[1, 2], [2, 4], [3, 6]], dtype=object)
 
         with pytest.raises(np.linalg.LinAlgError, match="dependent in exact arithmetic"):
-            _gw_exact_wald(rows, np.zeros_like(rows), None, 2)
+            _gw_exact_wald(rows, None, 2)
+
+
+class TestTheExactArithmeticIsThatOfTheLossDifferentials:
+    """
+    Cases of the eighth review, at the edges of the floats, against the exact statistic of
+    this file's own arithmetic on the loss differentials.
+    """
+
+    @staticmethod
+    def call(d: Sequence[float], h: int) -> tuple[GWTestResult, list[str]]:
+        """The result of ``gw_test`` with absolute loss, and the messages of its warnings."""
+        e1, e2 = errors_with_absolute_loss_differential(d)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(e1, e2, loss="absolute", horizon=h)
+        return result, [str(w.message) for w in caught]
+
+    def test_a_product_that_floating_point_loses(self) -> None:
+        """
+        ``2**-600`` beside ``2**600`` in a column is lost in floating point, and its product
+        with ``-2**600`` in the lag covariance is -1, of the size of the others. Through the
+        seventh review the exact arithmetic started from the products in floating point:
+        unit weights and a statistic of 10 (p 0.0067), where exact arithmetic gives Bartlett
+        weights and 4/3.
+        """
+        a = 2.0**600
+        d = [1.0, 0.0, a, -a, 1 / a, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0] + [0.0] * 41
+
+        expected, fell_back = statistic_of_rows(products_of([Fraction(x) for x in d], 2, 1), 2)
+        result, caught = self.call(d, 2)
+
+        assert fell_back and abs(expected - Fraction(4, 3)) < Fraction(1, 10**12)
+        assert result.statistic == pytest.approx(float(expected), rel=2.0**-30, abs=0)
+        assert any("Bartlett weights are used" in message for message in caught)
+
+    @pytest.mark.parametrize(
+        ("power", "expected"), [(-535, 2.0**-1071), (-600, 0.0)], ids=["subnormal", "zero"]
+    )
+    def test_a_statistic_below_the_normal_floats(self, power: int, expected: float) -> None:
+        """
+        Differentials of 1, -1 and ``2**power``, apart: the statistic is
+        ``4**power / (2 + 4**power)``, below the normal floats, and its nearest float is
+        returned. Through the seventh review ``2**-535`` raised a ZeroDivisionError.
+        """
+        d = [0.0, 0.0, 1.0, 0.0, 0.0, -1.0] + [0.0] * 60 + [2.0**power] + [0.0] * 5
+
+        exact, _ = statistic_of_rows(products_of([Fraction(x) for x in d], 2, 1), 2)
+        result, _ = self.call(d, 2)
+
+        assert exact == Fraction(4) ** power / (2 + Fraction(4) ** power)
+        assert result.statistic == float(exact) == expected
+
+    def test_a_statistic_beyond_the_floats_warns(self) -> None:
+        d = [0.0, 0.0, 2.0, -1.0, 1.0, 0.0, 0.0, 2.0**-511] + [0.0] * 44
+
+        exact, _ = statistic_of_rows(products_of([Fraction(x) for x in d], 2, 1), 2)
+        result, caught = self.call(d, 2)
+
+        assert exact > sys.float_info.max
+        assert result.statistic == math.inf and result.pvalue == 0.0
+        assert any("beyond the largest float" in message for message in caught)
+
+    @pytest.mark.parametrize("factor", [1.0, 3.0, 7.0])
+    def test_along_the_directions_kept_the_statistic_is_exact(
+        self, monkeypatch: pytest.MonkeyPatch, factor: float
+    ) -> None:
+        """
+        Two columns of products that differ by about ``2**-45`` of their size, so that one
+        direction is kept, along which the first rows cancel but for about ``2**-101``: the
+        statistic rests on the direction that floating point chose. Exact arithmetic follows
+        it, divided exactly by the root mean square of each column. Through the seventh
+        review that division was rounded, and the unit 7 moved the statistic from 8 to 0.17.
+        In other units the statistic may still differ, with the direction chosen.
+        """
+        seen: dict[str, Any] = {}
+        exact_products = statistical_tests._gw_exact_products
+        integer_basis = statistical_tests._integer_basis
+
+        def products(*args: Any) -> Any:
+            seen["products"] = exact_products(*args)
+            return seen["products"]
+
+        def basis(*args: Any) -> Any:
+            seen["float basis"] = args[0]
+            seen["basis"] = integer_basis(*args)
+            return seen["basis"]
+
+        monkeypatch.setattr(statistical_tests, "_gw_exact_products", products)
+        monkeypatch.setattr(statistical_tests, "_integer_basis", basis)
+        u = 2.0**-47
+        d = [1 - 2 * u, 1 + 2 * u, 1 + u, -1 + u, 0.0, 0.0] + [2.0**-104, 0.0, 0.0] * 8
+        d = [factor * x for x in d + [0.0] * 25]
+
+        result, _ = self.call(d, 2)
+
+        integers, units = seen["products"]
+        weights, float_basis = seen["basis"], seen["float basis"]
+        q, r = weights.shape
+        ratio = Fraction(int(weights[0, 0])) / (units[0] * Fraction(float(float_basis[0, 0])))
+        assert result.q == r == 1 and q == 2 and ratio > 0
+        for c in range(q):
+            assert Fraction(int(weights[c, 0])) == ratio * units[c] * Fraction(
+                float(float_basis[c, 0])
+            )
+        rows = [
+            [sum(Fraction(int(integers[s, c])) * int(weights[c, 0]) for c in range(q))]
+            for s in range(integers.shape[0])
+        ]
+        statistic, fell_back = statistic_of_rows(rows, 2)
+        assert not fell_back
+        assert result.statistic == float(statistic)
+        if factor == 1.0:
+            assert result.statistic == 8.0
 
 
 class TestTheDirectionIsThatOfThePeriodsTested:
