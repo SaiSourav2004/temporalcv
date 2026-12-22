@@ -105,6 +105,12 @@ wrong, how to avoid it until it is fixed, and links the evidence.
   `BellmanConformalPredictor`, `ResidualBootstrap`, `BootstrapUncertainty`, `gate_theoretical_bounds`,
   `gate_suspicious_improvement` on series with little persistence, `compute_pr_auc`, the
   quadratic-spectral HAC kernel, and the M4 benchmark table.
+- **Open, found on 2026-12-21 and not yet scheduled:** HAC tests with the automatic bandwidth on
+  persistent series, `moving_block_bootstrap` with its default block length,
+  `gate_residual_diagnostics` on autocorrelated residuals, `gate_temporal_boundary` with negative
+  arguments, `CrossFitCV` with `test_size`, `WalkForwardCV()` with R², `create_regime_indicators` on
+  whole-series changepoints, `check_temporal_splitter` under `python -O`, and the checkpoints of
+  `run_benchmark_suite`.
 
 ---
 
