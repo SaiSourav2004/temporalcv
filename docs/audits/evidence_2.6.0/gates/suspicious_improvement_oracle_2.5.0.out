@@ -1,0 +1,25 @@
+temporalcv 2.5.0; 4000 series per cell
+the keyword actuals exists: False
+case                                            2.5.0 call      with actuals    stratified report
+                                                HALT    WARN    HALT    WARN    HALT    WARN
+oracle  AR(1) 0.0  rows 200                     0.9975  0.0025  -       -       1.0000  0.0000
+oracle  AR(1) 0.3  rows 200                     0.4205  0.5783  -       -       0.8658  0.1343
+oracle  AR(1) 0.5  rows 200                     0.0013  0.9067  -       -       0.1898  0.8023
+oracle  AR(1) 0.9  rows 200                     0.0000  0.0000  -       -       0.0000  0.0043
+oracle  AR(1) 0.0  rows 500                     1.0000  0.0000  -       -       1.0000  0.0000
+oracle  AR(1) 0.3  rows 500                     0.3740  0.6260  -       -       0.8520  0.1480
+oracle  AR(1) 0.5  rows 500                     0.0000  0.9860  -       -       0.0293  0.9700
+oracle  AR(1) 0.9  rows 500                     0.0000  0.0000  -       -       0.0000  0.0000
+leak    AR(1) 0.0  rows 200                     1.0000  0.0000  -       -       1.0000  0.0000
+leak    AR(1) 0.3  rows 200                     1.0000  0.0000  -       -       1.0000  0.0000
+leak    AR(1) 0.5  rows 200                     1.0000  0.0000  -       -       1.0000  0.0000
+leak    AR(1) 0.9  rows 200                     1.0000  0.0000  -       -       1.0000  0.0000
+leak    AR(1) 0.0  rows 500                     1.0000  0.0000  -       -       1.0000  0.0000
+leak    AR(1) 0.3  rows 500                     1.0000  0.0000  -       -       1.0000  0.0000
+leak    AR(1) 0.5  rows 500                     1.0000  0.0000  -       -       1.0000  0.0000
+leak    AR(1) 0.9  rows 500                     1.0000  0.0000  -       -       1.0000  0.0000
+oracle  AR(2) 1.2, -0.5 rows 500                0.1745  0.8245  -       -       0.7660  0.2340
+leak    AR(2) 1.2, -0.5 rows 500                1.0000  0.0000  -       -       1.0000  0.0000
+oracle  AR(1) 0.5, two steps ahead, rows 500    0.6833  0.3167  -       -       -       -     
+leak    AR(1) 0.5, two steps ahead, rows 500    1.0000  0.0000  -       -       -       -     
+standard error of a rate of 0.05: 0.0034

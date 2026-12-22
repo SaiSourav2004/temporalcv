@@ -349,7 +349,7 @@ def gate_synthetic_ar1(
 
 ### `gate_suspicious_improvement`
 
-Flag too-good-to-be-true improvements over baseline.
+Flag an improvement over persistence that is larger than the series allows.
 
 ```python
 def gate_suspicious_improvement(
@@ -358,6 +358,9 @@ def gate_suspicious_improvement(
     threshold: float = 0.20,
     warn_threshold: float = 0.10,
     metric_name: str = "MAE",
+    *,
+    actuals: ArrayLike | None = None,
+    horizon: int = 1,
 ) -> GateResult
 ```
 
@@ -366,12 +369,67 @@ def gate_suspicious_improvement(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `model_metric` | `float` | required | Model's error metric (lower = better) |
-| `baseline_metric` | `float` | required | Baseline error metric |
-| `threshold` | `float` | `0.20` | Improvement that triggers HALT (20%) |
-| `warn_threshold` | `float` | `0.10` | Improvement that triggers WARN (10%) |
-| `metric_name` | `str` | `"MAE"` | Metric name for messages |
+| `baseline_metric` | `float` | required | Error metric of the persistence forecast `y[t - horizon]` on the same rows |
+| `threshold` | `float` | `0.20` | HALT above this (see the two rules below) |
+| `warn_threshold` | `float` | `0.10` | WARN above this |
+| `metric_name` | `str` | `"MAE"` | Metric name for messages. With `actuals`: `"MAE"`, `"RMSE"` or `"MSE"` |
+| `actuals` | `ArrayLike` | `None` | The observed series, consecutive in time, at least `30 + horizon` values |
+| `horizon` | `int` | `1` | Forecast horizon of the persistence baseline; used with `actuals` |
 
-**Returns**: `GateResult` with appropriate status based on improvement
+**Returns**: `GateResult`; `metric_value` is the improvement `1 - model_metric / baseline_metric`.
+
+**How much improvement is suspicious depends on the series.** On a random walk, persistence is the
+best forecast from the series' own past, and a model 20% better deserves a look. On a series with
+little persistence a correct model beats persistence by a wide margin. The conditional mean of an
+AR(1) with coefficient φ improves on persistence by `1 - sqrt((1 + φ) / 2)`:
+
+| φ | 0.0 | 0.3 | 0.5 | 0.9 | 0.99 |
+|---|-----|-----|-----|-----|------|
+| Improvement of the best forecast | 29.3% | 19.4% | 13.4% | 2.5% | 0.3% |
+
+**Without `actuals`** the gate compares the improvement with the thresholds directly: HALT above
+20%, WARN above 10%. That rule was calibrated on one series with a lag-1 autocorrelation above
+0.99. It HALTs the best forecast there is whenever the autocorrelation is below about 0.28.
+
+**With `actuals`** the gate fits an autoregression to the series (order by AIC, up to 10 lags) and
+takes `expected_improvement`, `E`: one minus the ratio of the metric of its residuals to the metric
+of the persistence errors. The model is then measured against that forecast from the series' own
+past, and HALTed when its error is more than `threshold` below that forecast's:
+
+```
+model_metric < baseline_metric * (1 - E) * (1 - threshold)
+```
+
+`details` holds `expected_improvement`, `halt_above` and `warn_above` (the two levels, as
+improvements over the baseline), `improvement_beyond_expected`, `ar_order` and
+`lag_autocorrelation`. With `E = 0` the rule is the one without `actuals`.
+
+```python
+import numpy as np
+from temporalcv.gates import gate_suspicious_improvement
+
+y = np.random.default_rng(0).standard_normal(500)   # no persistence at all
+predictions = np.zeros(499)                         # the mean: the best forecast there is
+model_mae = float(np.mean(np.abs(y[1:] - predictions)))
+persistence_mae = float(np.mean(np.abs(y[1:] - y[:-1])))
+
+print(gate_suspicious_improvement(model_mae, persistence_mae).message)
+# Model 29.8% better than baseline (max: 20%)
+print(gate_suspicious_improvement(model_mae, persistence_mae, actuals=y).message)
+# Improvement 29.8% is reasonable (a forecast from the series' own past is expected to be
+# 29.8% better than persistence)
+```
+
+Measured on 4,000 AR(1) series of 500 rows per coefficient, the conditional mean was HALTed in
+100.0% (φ = 0), 37.4% (0.3), 0.0% (0.5) and 0.0% (0.9) of series without `actuals`, and in 0.0%
+with it. A forecast with half its weight on the outcome was HALTed in every series both ways.
+
+The autoregression sees 10 lags at most. For a series with a longer season, persistence is the
+wrong baseline: compare with the seasonal naive forecast.
+
+```{versionadded} 2.6.0
+`actuals` and `horizon`. A call without `actuals` gives the results of 2.5.0.
+```
 
 ---
 
@@ -592,9 +650,11 @@ def run_gates_stratified(
 
 For each regime the function runs `gate_suspicious_improvement` on two mean absolute errors over the
 rows of that regime: the model's, and that of the persistence forecast `actuals[t - 1]`. `actuals`
-must therefore be consecutive in time, and row 0 enters no regime. A regime with fewer than
-`min_n_per_regime` rows is listed in `masked_regimes` and not judged. The report's `status` is the
-worst of the overall report and the regimes.
+must therefore be consecutive in time, and row 0 enters no regime. The gate receives the whole of
+`actuals`, so each regime's improvement is judged against what a forecast from the series' own past
+gains over persistence (a series shorter than 31 rows is judged against the thresholds directly).
+A regime with fewer than `min_n_per_regime` rows is listed in `masked_regimes` and not judged. The
+report's `status` is the worst of the overall report and the regimes.
 
 | `regimes` | Labels |
 |-----------|--------|
@@ -615,19 +675,29 @@ for t in range(1, 601):
 actuals, predictions = y[1:], 0.5 * y[:-1]  # the conditional mean: the best forecast there is
 
 report = run_gates_stratified([], actuals, predictions, regimes="auto")
-print(report.status)  # WARN
+print(report.status)  # PASS
 for regime, regime_report in report.by_regime.items():
     gate = regime_report.gates[0]
     print(regime, gate.status.value, round(gate.details["improvement_ratio"], 3))
-# HIGH WARN 0.185
-# LOW WARN 0.132
+# HIGH PASS 0.185
+# LOW PASS 0.132
 # MED PASS 0.094
+print(round(gate.details["expected_improvement"], 3), round(gate.details["warn_above"], 3))
+# 0.138 0.224
 ```
 
 A regime is a subset of the rows, so its improvement is noisier than the overall one, and the report
-takes the worst of several: here 9% to 19%, around the 13% by which the conditional mean of this
-process improves on persistence, and the WARN threshold is 10%. Simulated on 50 such series, no
-regime reaches the 20% HALT threshold with 600 rows, and one does in 7 of the 50 with 200 rows.
+takes the worst of several: here 9% to 19%, around the 13.8% that a forecast from the series' own
+past is expected to gain, with WARN above 22.4% and HALT above 31.0%. For the conditional mean of an
+AR(1), over 4,000 series per case, the report was HALT in at most 0.1% of series; it was WARN in
+15.6% of series of 200 rows and 4.3% of series of 500 rows at coefficient 0, and in 2.5% and 0.0%
+at coefficient 0.5.
+
+```{versionchanged} 2.6.0
+The per-regime gate allows for the persistence of the series. In 2.5.0 each regime's improvement
+was compared with 20% directly: the example above was WARN, and the report was HALT for the
+conditional mean in 100% of series at coefficient 0 and in 85% to 87% at coefficient 0.3.
+```
 
 ```{versionchanged} 2.5.0
 Three corrections. The persistence error of a regime is `|actuals[t] - actuals[t - 1]|` over its

@@ -9,6 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`gate_suspicious_improvement` can allow for the persistence of the series, and
+  `run_gates_stratified` does** ([#113](https://github.com/brandon-behring/temporalcv/issues/113);
+  audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better than persistence.
+  The conditional mean of an AR(1) with coefficient φ, the best forecast there is, improves on
+  persistence by `1 - sqrt((1 + φ) / 2)`: 29.3% at φ = 0 and 19.4% at 0.3.
+  - New keyword-only arguments `actuals` and `horizon`. With `actuals` the gate fits an
+    autoregression to the series (order by AIC, up to 10 lags), takes the expected improvement `E`
+    of a forecast from the series' own past over persistence, and HALTs when
+    `model_metric < baseline_metric * (1 - E) * (1 - threshold)`. On a random walk `E` is 0 and the
+    rule is the old one. `details` gains `expected_improvement`, `halt_above`, `warn_above`,
+    `improvement_beyond_expected`, `ar_order`, `lag_autocorrelation`, `horizon` and `n_actuals`.
+  - How often the conditional mean is HALTed, 4,000 AR(1) series of 500 rows per coefficient
+    (`docs/audits/evidence_2.6.0/gates/suspicious_improvement_oracle.py`):
+
+    | φ | 2.5.0, and now without `actuals` | Now, with `actuals` |
+    |---|---|---|
+    | 0.0 | 100.0% | 0.0% |
+    | 0.3 | 37.4% (WARN in the rest) | 0.0% |
+    | 0.5 | 0.0% (WARN in 98.6%) | 0.0% (WARN in 0.0%) |
+    | 0.9 | 0.0% | 0.0% |
+
+    A forecast with half its weight on the outcome is HALTed in 100% of series both ways. The
+    conditional mean two steps ahead (φ = 0.5) was HALTed in 68.3% of series, and with
+    `actuals` and `horizon=2` in 0.0%; the conditional mean of an AR(2) in 17.5%, now 0.0%.
+  - **A call without `actuals` gives the results of 2.5.0.** Its HALT and WARN recommendations
+    now say that the threshold assumes a series close to a random walk, and name `actuals=`.
+  - `run_gates_stratified` passes its `actuals` to the per-regime gate (a series of at least 31
+    rows). For the conditional mean the report was HALT in 100% of series at φ = 0, in 85.2% to
+    86.6% at 0.3 and in 2.9% to 19.0% at 0.5; it is now HALT in at most 0.1%. It is WARN in 15.6%
+    of series of 200 rows and 4.3% of series of 500 rows at φ = 0, because a regime is a subset
+    of the rows and the report takes the worst of three.
+  - With `actuals`, `metric_name` must be `MAE`, `RMSE` or `MSE`, because the expected improvement
+    depends on the metric; fewer than `30 + horizon` values, a constant series, and a `horizon`
+    given without `actuals` raise `ValueError`.
+  - Not changed: `guardrails.check_suspicious_improvement` has the fixed 20% rule and its own WARN
+    rule (15%, against the gate's 10%).
 - **`gate_theoretical_bounds` has a sampling margin and no longer HALTs the best forecast**
   ([#128](https://github.com/brandon-behring/temporalcv/issues/128); audit of 2026-12-08, C05
   CVG-08 and C16 E7). The gate HALTed below `0.90 * sigma * sqrt(2 / pi)`, with `sigma` from an

@@ -1310,42 +1310,210 @@ def gate_synthetic_ar1(
 # =============================================================================
 
 
+_IMPROVEMENT_METRICS = ("MAE", "RMSE", "MSE")
+
+
+def _own_past_improvement(actuals: np.ndarray, horizon: int, metric: str) -> dict[str, Any]:
+    """
+    Estimate what a forecast from a series' own past gains over persistence.
+
+    An autoregression is fitted to ``actuals``: ``y[t]`` on a constant and
+    ``y[t - horizon], ..., y[t - horizon - p + 1]``, the order ``p`` by AIC from 0 to
+    ``min(10, (n - horizon) // 10)``. Its residuals stand for the errors of the best
+    forecast that uses only the series' own past, and ``y[t] - y[t - horizon]`` are
+    the errors of persistence on the same rows. The expected improvement is
+    ``1 - metric(residuals) / metric(persistence errors)``, and not below 0.
+
+    For a stationary AR(1) with coefficient ``phi`` at ``horizon=1`` the value tends
+    to ``1 - sqrt((1 + phi) / 2)`` for MAE and RMSE: 0.293 at ``phi = 0`` and 0.025
+    at ``phi = 0.9``.
+
+    Parameters
+    ----------
+    actuals : np.ndarray
+        One-dimensional, finite, at least ``30 + horizon`` values.
+    horizon : int
+        Forecast horizon of the persistence baseline, at least 1.
+    metric : str
+        ``"MAE"``, ``"RMSE"`` or ``"MSE"``.
+
+    Returns
+    -------
+    dict
+        ``expected_improvement``, ``ar_order``, ``lag_autocorrelation`` (at lag
+        ``horizon``) and ``n_actuals``.
+
+    Raises
+    ------
+    ValueError
+        If persistence has no error on ``actuals`` (a constant series).
+
+    Examples
+    --------
+    >>> noise = np.random.default_rng(0).standard_normal(2000)
+    >>> estimate = _own_past_improvement(noise, horizon=1, metric="RMSE")
+    >>> round(estimate["expected_improvement"], 3), estimate["ar_order"]
+    (0.296, 0)
+    """
+    n = len(actuals)
+    order = _ar_order_by_aic(actuals, max_order=min(10, (n - horizon) // 10), horizon=horizon)
+    errors = _autoregression(actuals, order, horizon)[2]
+    # The residuals start at row order + horizon - 1; persistence needs row horizon
+    start = max(order, 1) + horizon - 1
+    errors = errors[len(errors) - (n - start) :]
+    persistence = actuals[start:] - actuals[start - horizon : n - horizon]
+    if not np.any(persistence):
+        raise ValueError(
+            "actuals does not change from row to row, so persistence has no error on it "
+            "and an improvement over persistence is not defined"
+        )
+    if metric == "MAE":
+        ratio = float(np.mean(np.abs(errors)) / np.mean(np.abs(persistence)))
+    else:
+        ratio = float(np.mean(errors**2) / np.mean(persistence**2))
+        ratio = math.sqrt(ratio) if metric == "RMSE" else ratio
+    acf = _compute_acf(actuals, max_lag=horizon)
+    return {
+        "expected_improvement": min(1.0, max(0.0, 1.0 - ratio)),
+        "ar_order": order,
+        "lag_autocorrelation": float(acf[horizon - 1]) if len(acf) >= horizon else 0.0,
+        "n_actuals": n,
+    }
+
+
 def gate_suspicious_improvement(
     model_metric: float,
     baseline_metric: float,
     threshold: float = 0.20,
     warn_threshold: float = 0.10,
     metric_name: str = "MAE",
+    *,
+    actuals: ArrayLike | None = None,
+    horizon: int = 1,
 ) -> GateResult:
     """
     Check for suspiciously large improvement over baseline.
 
-    Large improvements (e.g., >20% better than persistence) in time-series
-    forecasting are often indicators of data leakage rather than genuine skill.
+    A model that beats the persistence forecast by much more than the series
+    allows may have seen the outcome. How much a series allows depends on its
+    persistence. On a random walk persistence is the best forecast from the
+    series' own past, and a model 20% better is suspicious. On a series with
+    little persistence a correct model beats persistence by a wide margin: the
+    conditional mean of an AR(1) with coefficient ``phi`` improves on it by
+    ``1 - sqrt((1 + phi) / 2)``, which is 29% at ``phi = 0``, 19% at 0.3, 13%
+    at 0.5 and 3% at 0.9.
+
+    **Pass** ``actuals`` **unless the series is close to a random walk.** With
+    it, the gate estimates from the series what a forecast from its own past
+    gains over persistence, and measures the model against that forecast.
+    Without it, the gate compares the improvement with ``threshold`` directly:
+    a rule calibrated on one series with lag-1 autocorrelation above 0.99, which
+    HALTs a correct model whenever the autocorrelation is below about 0.28.
 
     Parameters
     ----------
     model_metric : float
         Model's error metric (lower is better)
     baseline_metric : float
-        Baseline error metric (e.g., persistence MAE)
+        Error metric of the persistence forecast ``y[t - horizon]`` on the same rows
     threshold : float, default=0.20
-        Improvement ratio that triggers HALT (e.g., 0.20 = 20% better)
+        HALT above this. Without ``actuals``: the improvement
+        ``1 - model_metric / baseline_metric``. With ``actuals``: the improvement
+        over the forecast from the series' own past (see Notes).
     warn_threshold : float, default=0.10
-        Improvement ratio that triggers WARN
+        WARN above this, in the same terms as ``threshold``
     metric_name : str, default="MAE"
-        Name of metric for messages
+        Name of metric for messages. With ``actuals`` it also selects how the
+        expected improvement is computed, and must be ``"MAE"``, ``"RMSE"`` or
+        ``"MSE"`` in any case of letters.
+    actuals : ArrayLike, optional
+        The observed series, consecutive in time: the test period's outcomes, or
+        a longer stretch that includes them. At least ``30 + horizon`` values.
+        Keyword-only.
+
+        .. versionadded:: 2.6.0
+    horizon : int, default=1
+        Forecast horizon of the persistence baseline. Used with ``actuals``
+        only. Keyword-only.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
     GateResult
-        HALT if improvement exceeds threshold, WARN if notable
+        HALT if the improvement exceeds the HALT level, WARN if it exceeds the
+        WARN level, SKIP if ``baseline_metric`` is not positive.
+        ``metric_value`` is the improvement over the baseline. With ``actuals``,
+        ``details`` also holds ``expected_improvement``, ``halt_above`` and
+        ``warn_above`` (the two levels, as improvements over the baseline),
+        ``improvement_beyond_expected``, ``ar_order``, ``lag_autocorrelation``,
+        ``horizon`` and ``n_actuals``.
+
+    Raises
+    ------
+    ValueError
+        If a metric is not finite or a threshold is NaN. With ``actuals``: if it
+        is not one-dimensional and finite, has fewer than ``30 + horizon``
+        values or does not change, if ``horizon`` is not a positive integer, or
+        if ``metric_name`` is not MAE, RMSE or MSE. If ``horizon`` is given
+        without ``actuals``.
 
     Notes
     -----
-    Experience shows that genuine forecasting improvements are modest.
-    If your model shows 40%+ improvement over persistence, look for a feature
-    that could not be known when the forecast was made.
+    With ``actuals`` the gate fits an autoregression to the series (order by
+    AIC, up to 10 lags) and takes ``expected_improvement``, ``E``, as one minus
+    the ratio of the metric of its residuals to the metric of the persistence
+    errors ``y[t] - y[t - horizon]``. The error of the forecast from the
+    series' own past is then estimated as ``baseline_metric * (1 - E)``, and the
+    gate HALTs when the model's error is more than ``threshold`` below it::
+
+        model_metric < baseline_metric * (1 - E) * (1 - threshold)
+
+    which is an improvement over the baseline above
+    ``halt_above = 1 - (1 - E) * (1 - threshold)``. With ``E = 0``, a random
+    walk, this is the rule without ``actuals``.
+
+    The improvement is ``1 - model_metric / baseline_metric``, so 0.20 means a
+    baseline error more than 1.25 times the model's.
+
+    The autoregression sees 10 lags at most. For a series with a longer season,
+    persistence is the wrong baseline: use the seasonal naive forecast.
+
+    How often the gate HALTs the conditional mean of an AR(1), the best
+    forecast there is, in 4,000 series of 500 rows per coefficient
+    (``docs/audits/evidence_2.6.0/gates/suspicious_improvement_oracle.py``):
+
+    ===========  ===============  ============
+    Coefficient  without actuals  with actuals
+    ===========  ===============  ============
+    0.0          100.0%           0.0%
+    0.3          37.4%            0.0%
+    0.5          0.0% (WARN 99%)  0.0%
+    0.9          0.0%             0.0%
+    ===========  ===============  ============
+
+    With ``actuals`` it was not WARN in any of them either. A forecast with half
+    its weight on the outcome was HALTed in every series, with and without.
+
+    .. versionchanged:: 2.6.0
+       ``actuals`` and ``horizon`` are new. A call without ``actuals`` gives the
+       results of 2.5.0.
+
+    Examples
+    --------
+    White noise: the mean forecast is correct and 29% better than persistence.
+
+    >>> import numpy as np
+    >>> y = np.random.default_rng(0).standard_normal(500)
+    >>> model_mae = float(np.mean(np.abs(y[1:] - 0.0)))
+    >>> persistence_mae = float(np.mean(np.abs(y[1:] - y[:-1])))
+    >>> gate_suspicious_improvement(model_mae, persistence_mae).status.name
+    'HALT'
+    >>> informed = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)
+    >>> informed.status.name
+    'PASS'
+    >>> round(informed.details["expected_improvement"], 2), round(informed.threshold, 2)
+    (0.3, 0.44)
 
     See Also
     --------
@@ -1354,6 +1522,7 @@ def gate_suspicious_improvement(
     """
     require_finite(model_metric=model_metric, baseline_metric=baseline_metric)
     require_not_nan(threshold=threshold, warn_threshold=warn_threshold)
+    series = _validated_actuals(actuals, horizon, metric_name)
 
     if baseline_metric <= 0:
         return GateResult(
@@ -1366,12 +1535,21 @@ def gate_suspicious_improvement(
     # Improvement ratio: higher = model is better
     improvement = 1 - (model_metric / baseline_metric)
 
-    details = {
+    details: dict[str, Any] = {
         f"model_{metric_name.lower()}": model_metric,
         f"baseline_{metric_name.lower()}": baseline_metric,
         "improvement_ratio": improvement,
     }
+    if series is not None:
+        return _improvement_against_own_past(
+            improvement, threshold, warn_threshold, details, series, horizon, metric_name
+        )
 
+    random_walk_note = (
+        " The threshold assumes a series close to a random walk, where persistence is "
+        "nearly the best forecast from the series' own past. On a series with less "
+        "persistence a correct model improves more: pass actuals= to allow for it."
+    )
     if improvement > threshold:
         return GateResult(
             name="suspicious_improvement",
@@ -1383,6 +1561,7 @@ def gate_suspicious_improvement(
             recommendation=(
                 "Check that the baseline is the persistence forecast, then leave features out "
                 "one at a time to find one that could not be known when the forecast was made."
+                + random_walk_note
             ),
         )
 
@@ -1394,7 +1573,7 @@ def gate_suspicious_improvement(
             metric_value=improvement,
             threshold=warn_threshold,
             details=details,
-            recommendation="Verify with external validation before trusting.",
+            recommendation="Verify with external validation before trusting." + random_walk_note,
         )
 
     return GateResult(
@@ -1403,6 +1582,135 @@ def gate_suspicious_improvement(
         message=f"Improvement {improvement:.1%} is reasonable",
         metric_value=improvement,
         threshold=threshold,
+        details=details,
+    )
+
+
+def _validated_actuals(
+    actuals: ArrayLike | None, horizon: int, metric_name: str
+) -> np.ndarray | None:
+    """
+    Check the series arguments of ``gate_suspicious_improvement``; return the series.
+
+    Returns ``None`` when ``actuals`` is ``None``. Raises ``ValueError`` for a
+    ``horizon`` that is not a positive integer or is given without ``actuals``, for
+    a series that is not one-dimensional, finite and at least ``30 + horizon`` long,
+    and for a ``metric_name`` other than MAE, RMSE or MSE when a series is given.
+
+    Examples
+    --------
+    >>> _validated_actuals(None, 1, "MAPE") is None
+    True
+    >>> _validated_actuals(np.arange(40.0), 1, "mae").shape
+    (40,)
+    """
+    horizon = _require_integer("horizon", horizon)
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    if actuals is None:
+        if horizon != 1:
+            raise ValueError(
+                f"horizon={horizon} has an effect only together with actuals; pass the series"
+            )
+        return None
+    series = np.asarray(actuals, dtype=np.float64)
+    require_finite(actuals=series)
+    if series.ndim != 1:
+        raise ValueError(f"actuals must be one-dimensional, got shape {series.shape}")
+    if len(series) < 30 + horizon:
+        raise ValueError(
+            f"actuals needs at least 30 + horizon = {30 + horizon} values to estimate the "
+            f"persistence of the series, got {len(series)}"
+        )
+    if metric_name.upper() not in _IMPROVEMENT_METRICS:
+        raise ValueError(
+            f"with actuals, metric_name must be one of {_IMPROVEMENT_METRICS} (the expected "
+            f"improvement depends on the metric), got {metric_name!r}"
+        )
+    return series
+
+
+def _improvement_against_own_past(
+    improvement: float,
+    threshold: float,
+    warn_threshold: float,
+    details: dict[str, Any],
+    actuals: np.ndarray,
+    horizon: int,
+    metric_name: str,
+) -> GateResult:
+    """
+    Judge an improvement over persistence against the forecast from the series' own past.
+
+    ``expected`` is the improvement of that forecast (``_own_past_improvement``). The
+    model HALTs when its error is more than ``threshold`` below that forecast's error,
+    which is an improvement over the baseline above ``1 - (1 - expected) * (1 - threshold)``.
+
+    Examples
+    --------
+    >>> noise = np.random.default_rng(0).standard_normal(500)
+    >>> result = _improvement_against_own_past(0.30, 0.20, 0.10, {}, noise, 1, "MAE")
+    >>> result.status.name, round(result.details["halt_above"], 2)
+    ('PASS', 0.44)
+    """
+    estimate = _own_past_improvement(actuals, horizon, metric_name.upper())
+    expected = estimate["expected_improvement"]
+    remaining = 1.0 - expected
+    if remaining > 0:
+        halt_above = 1.0 - remaining * (1.0 - threshold)
+        warn_above = 1.0 - remaining * (1.0 - warn_threshold)
+        beyond = 1.0 - (1.0 - improvement) / remaining
+    else:
+        # The autoregression fits the series exactly: no error is left to improve on
+        halt_above = warn_above = 1.0
+        beyond = 0.0
+    details = {
+        **details,
+        **estimate,
+        "horizon": horizon,
+        "halt_above": halt_above,
+        "warn_above": warn_above,
+        "improvement_beyond_expected": beyond,
+    }
+    expectation = (
+        f"a forecast from the series' own past is expected to be {expected:.1%} better "
+        f"than persistence"
+    )
+    if improvement > halt_above:
+        return GateResult(
+            name="suspicious_improvement",
+            status=GateStatus.HALT,
+            message=(
+                f"Model {improvement:.1%} better than baseline (max: {halt_above:.1%}; "
+                f"{expectation})"
+            ),
+            metric_value=improvement,
+            threshold=halt_above,
+            details=details,
+            recommendation=(
+                "Check that the baseline is the persistence forecast, then leave features out "
+                "one at a time to find one that could not be known when the forecast was made."
+            ),
+        )
+    if improvement > warn_above:
+        return GateResult(
+            name="suspicious_improvement",
+            status=GateStatus.WARN,
+            message=(
+                f"Model {improvement:.1%} better than baseline - verify carefully "
+                f"(WARN above {warn_above:.1%}; {expectation})"
+            ),
+            metric_value=improvement,
+            threshold=warn_above,
+            details=details,
+            recommendation="Verify with external validation before trusting.",
+        )
+    return GateResult(
+        name="suspicious_improvement",
+        status=GateStatus.PASS,
+        message=f"Improvement {improvement:.1%} is reasonable ({expectation})",
+        metric_value=improvement,
+        threshold=halt_above,
         details=details,
     )
 
@@ -1613,34 +1921,45 @@ def _ljung_box_test(residuals: np.ndarray, max_lag: int) -> tuple[float, float]:
     return float(Q), float(p_value)
 
 
-def _autoregression(x: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _autoregression(
+    x: np.ndarray, order: int, horizon: int = 1
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Regress ``x[t]`` on a constant and its ``order`` previous values by least squares.
+    Regress ``x[t]`` on a constant and ``order`` earlier values by least squares.
+
+    The earlier values are ``x[t - horizon], ..., x[t - horizon - order + 1]``: with
+    ``horizon=1`` the ``order`` previous values, and with a longer horizon the values a
+    forecast made ``horizon`` steps ahead can use.
 
     Returns the design matrix, the coefficients (the intercept first) and the
-    residuals of the regression. The first ``order`` values of ``x`` serve as lags only.
+    residuals of the regression. The first ``order + horizon - 1`` values of ``x``
+    serve as lags only.
 
     Examples
     --------
     >>> design, coefficients, errors = _autoregression(np.array([1.0, 3.0, 7.0, 15.0]), 1)
     >>> design.shape, [round(float(c), 6) for c in coefficients]
     ((3, 2), [1.0, 2.0])
+    >>> _autoregression(np.arange(8.0), order=1, horizon=3)[0].shape
+    (5, 2)
     """
     n = len(x)
-    columns = [np.ones(n - order)] + [x[order - lag : n - lag] for lag in range(1, order + 1)]
-    design = np.column_stack(columns)
-    coefficients = np.linalg.lstsq(design, x[order:], rcond=None)[0]
-    return design, coefficients, x[order:] - design @ coefficients
+    start = order + horizon - 1
+    lags = [x[order - lag : n - lag - horizon + 1] for lag in range(1, order + 1)]
+    design = np.column_stack([np.ones(n - start), *lags])
+    coefficients = np.linalg.lstsq(design, x[start:], rcond=None)[0]
+    return design, coefficients, x[start:] - design @ coefficients
 
 
-def _ar_order_by_aic(x: np.ndarray, max_order: int) -> int:
+def _ar_order_by_aic(x: np.ndarray, max_order: int, horizon: int = 1) -> int:
     """
     Return the autoregressive order from 0 to ``max_order`` with the lowest AIC.
 
-    Every order is fitted to the same rows, ``x[max_order:]``, so the values are
-    comparable; that is the rule of ``select_lag_aic``, which gives the same order.
-    AIC is ``m * log(SSR / m) + 2 * (order + 1)`` for ``m`` rows. The lowest order
-    wins a tie, and an order that fits the rows exactly is returned at once.
+    Every order is fitted to the same rows, ``x[max_order + horizon - 1:]``, so the
+    values are comparable; with ``horizon=1`` that is the rule of ``select_lag_aic``,
+    which gives the same order. AIC is ``m * log(SSR / m) + 2 * (order + 1)`` for
+    ``m`` rows. The lowest order wins a tie, and an order that fits the rows exactly
+    is returned at once. ``horizon`` has the meaning it has in ``_autoregression``.
 
     Examples
     --------
@@ -1652,14 +1971,15 @@ def _ar_order_by_aic(x: np.ndarray, max_order: int) -> int:
     >>> _ar_order_by_aic(x, max_order=6)
     2
     """
-    rows = len(x) - max_order
+    start = max_order + horizon - 1
+    rows = len(x) - start
     best_order, best_aic = 0, math.inf
     for order in range(max_order + 1):
         columns = [np.ones(rows)] + [
-            x[max_order - lag : len(x) - lag] for lag in range(1, order + 1)
+            x[max_order - lag : len(x) - lag - horizon + 1] for lag in range(1, order + 1)
         ]
         design = np.column_stack(columns)
-        target = x[max_order:]
+        target = x[start:]
         errors = target - design @ np.linalg.lstsq(design, target, rcond=None)[0]
         sum_of_squares = float(errors @ errors)
         if sum_of_squares <= 0:
@@ -2523,9 +2843,9 @@ def run_gates_stratified(
     volatility_window : int, default=13
         Window for auto volatility classification (13 weeks ~ 1 quarter)
     improvement_threshold : float, default=0.20
-        Threshold for gate_suspicious_improvement HALT
+        ``threshold`` of the per-regime ``gate_suspicious_improvement`` (HALT)
     warning_threshold : float, default=0.10
-        Threshold for gate_suspicious_improvement WARN
+        ``warn_threshold`` of the per-regime ``gate_suspicious_improvement`` (WARN)
 
     Returns
     -------
@@ -2539,11 +2859,25 @@ def run_gates_stratified(
     - FLAT direction regime may have artificially good metrics
     - Per-regime sample sizes affect reliability
 
+    Each regime's improvement is judged against what a forecast from the
+    series' own past gains over persistence, estimated from the whole of
+    ``actuals`` (``gate_suspicious_improvement`` with ``actuals``), when the
+    series has at least 31 rows; a shorter series is judged against the two
+    thresholds directly.
+
     A regime is a subset of rows, so a per-regime improvement is noisier than
-    the overall one, and the report takes the worst of several. The exact
-    conditional mean of an AR(1) with coefficient 0.5 improves on persistence
-    by about 13%: with 600 rows no regime reaches the 20% HALT threshold
-    (0 of 50 simulated series); with 200 rows one does in 7 of 50.
+    the overall one, and the report takes the worst of several. For the exact
+    conditional mean of an AR(1), in 4,000 series per case, the report was HALT
+    in at most 0.1% of series, and WARN in 15.6% of series of 200 rows and 4.3%
+    of series of 500 rows at coefficient 0, in 6.4% and 0.2% at coefficient
+    0.3, and in 2.5% and 0.0% at coefficient 0.5.
+
+    .. versionchanged:: 2.6.0
+       The per-regime gate allows for the persistence of the series. In 2.5.0
+       it compared each regime's improvement with 20% directly, and the report
+       was HALT for the conditional mean above in 100% of series at coefficient
+       0 and in 85% to 87% at coefficient 0.3.
+
 
     .. versionchanged:: 2.5.0
        Three corrections. The persistence error of a regime is
@@ -2646,13 +2980,15 @@ def run_gates_stratified(
         # Run numeric gates
         regime_gates: list[GateResult] = []
 
-        # gate_suspicious_improvement
+        # gate_suspicious_improvement, against the forecast from the series' own past
+        # when the series is long enough to estimate its persistence
         if regime_persistence_mae > 0:
             improvement_result = gate_suspicious_improvement(
                 model_metric=regime_model_mae,
                 baseline_metric=regime_persistence_mae,
                 threshold=improvement_threshold,
                 warn_threshold=warning_threshold,
+                actuals=actuals if len(actuals) >= 31 else None,
             )
             # Add regime context to message
             improvement_result = GateResult(

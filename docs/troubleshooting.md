@@ -49,8 +49,14 @@ Some features require additional packages:
 1. **Leakage in feature engineering** — Features inadvertently include future information
 2. **Overfitting to test period** — Model memorized test patterns during development
 3. **Weak baseline** — Wrong persistence lag or inappropriate baseline model
+4. **A series with little persistence** — The 20% threshold assumes a series close to a random
+   walk. A correct model of a series without persistence beats the persistence forecast by 29%,
+   and by more than 20% whenever the lag-1 autocorrelation is below about 0.28
 
-**Solution**: Check that the baseline is the real persistence forecast, `y[t-h]`, on the same test rows.
+**Solution**: Pass the series, `gate_suspicious_improvement(model_mae, baseline_mae, actuals=y)`: the
+gate then measures the model against a forecast from the series' own past and not against 20%
+(see the [API page](api/gates.md)).
+Check that the baseline is the real persistence forecast, `y[t-h]`, on the same test rows.
 Then leave the features out one at a time: the
 [leakage tutorial](tutorials/leakage_detection.md#finding-the-leaky-feature) shows the code.
 `gate_signal_verification()` does not answer this question, because it HALTs on honest signal too.

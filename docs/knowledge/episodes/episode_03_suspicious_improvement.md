@@ -27,7 +27,8 @@ The 20% threshold became the "too good to be true" heuristic.
 For high-persistence series (ACF(1) > 0.9):
 - Persistence (predict no change) is a strong baseline
 - The theoretical optimal forecast is `φ × y_{t-1}` where φ ≈ 0.95
-- Expected improvement: `(1 - φ) × σ_y / σ_ε` ≈ 5-15%
+- That forecast improves on persistence by `1 - sqrt((1 + φ) / 2)`: 1.3% at φ = 0.95 and
+  2.5% at φ = 0.9
 
 Beating persistence by >20% means either:
 1. Persistence is not the right baseline (rare for financial data)
@@ -79,9 +80,22 @@ The 20% threshold is [T3] (assumption needing justification). You may need to ad
 - Data where persistence is theoretically optimal
 
 ### When to Raise (More Lenient)
-- Lower persistence series (ACF(1) < 0.8)
 - Data with strong seasonal patterns
 - Situations where external information genuinely helps
+
+### When the Series Has Little Persistence
+
+Do not raise the threshold by hand: pass the series. On a series with a lag-1 autocorrelation
+of φ the best forecast improves on persistence by `1 - sqrt((1 + φ) / 2)`, which is 13% at
+φ = 0.5 and 29% at φ = 0, so the fixed 20% HALTs a correct model whenever φ is below about 0.28.
+
+```python
+result = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)
+```
+
+With `actuals` the gate estimates what a forecast from the series' own past gains over
+persistence, and HALTs a model whose error is more than 20% below that forecast's. See the
+[API page](../../api/gates.md).
 
 **Always document your justification** in SPECIFICATION.md Amendment History.
 

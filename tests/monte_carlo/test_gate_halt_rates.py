@@ -16,7 +16,13 @@ import warnings
 import numpy as np
 import pytest
 
-from temporalcv.gates import GateStatus, gate_residual_diagnostics, gate_theoretical_bounds
+from temporalcv.gates import (
+    GateStatus,
+    gate_residual_diagnostics,
+    gate_suspicious_improvement,
+    gate_theoretical_bounds,
+    run_gates_stratified,
+)
 
 
 def ar_path(
@@ -188,3 +194,75 @@ class TestTheoreticalBoundsOnTheOracle:
 
         assert rates[GateStatus.HALT] >= 0.98, rates
         assert rates[GateStatus.PASS] <= 0.01, rates
+
+
+@pytest.mark.slow
+@pytest.mark.monte_carlo
+class TestSuspiciousImprovementOnTheConditionalMean:
+    """
+    ``gate_suspicious_improvement`` on the conditional mean of an AR(1), against persistence.
+
+    The acceptance line of issue 113: at 500 rows the gate HALTs the conditional mean in
+    at most 5% of series for coefficients 0, 0.3, 0.5 and 0.9, and still HALTs a forecast
+    with half its weight on the outcome. Measured over 4,000 series per coefficient
+    (``suspicious_improvement_oracle.py``): with ``actuals``, HALT in 0.0% and WARN in
+    0.0% everywhere; without it, as in release 2.5.0, HALT in 100.0%, 37.4%, 0.0% and 0.0%.
+    """
+
+    SERIES = 300
+    ROWS = 500
+
+    def statuses(
+        self, coefficient: float, *, error_scale: float = 1.0, with_actuals: bool = True
+    ) -> dict[GateStatus, float]:
+        counts = dict.fromkeys(GateStatus, 0)
+        for seed in range(self.SERIES):
+            rng = np.random.default_rng([113, int(round(coefficient * 100)), seed])
+            y, innovations = ar_path((coefficient,), self.ROWS, rng)
+            model_mae = float(np.mean(np.abs(error_scale * innovations[1:])))
+            persistence_mae = float(np.mean(np.abs(np.diff(y))))
+            keywords = {"actuals": y} if with_actuals else {}
+            counts[gate_suspicious_improvement(model_mae, persistence_mae, **keywords).status] += 1
+        return {status: count / self.SERIES for status, count in counts.items()}
+
+    @pytest.mark.parametrize("coefficient", [0.0, 0.3, 0.5, 0.9])
+    def test_the_conditional_mean_is_halted_in_at_most_5_percent(self, coefficient: float) -> None:
+        rates = self.statuses(coefficient)
+
+        assert rates[GateStatus.HALT] <= 0.05, rates
+        assert rates[GateStatus.WARN] <= 0.05, rates
+
+    @pytest.mark.parametrize("coefficient", [0.0, 0.3, 0.5, 0.9])
+    def test_half_the_weight_on_the_outcome_is_halted(self, coefficient: float) -> None:
+        rates = self.statuses(coefficient, error_scale=0.5)
+
+        assert rates[GateStatus.HALT] >= 0.99, rates
+
+    def test_without_actuals_the_mean_forecast_of_white_noise_is_halted(self) -> None:
+        """What the docstring says of the call without ``actuals``: the rule of 2.5.0."""
+        rates = self.statuses(0.0, with_actuals=False)
+
+        assert rates[GateStatus.HALT] >= 0.95, rates
+
+    @pytest.mark.parametrize(("coefficient", "warn_at_most"), [(0.0, 0.10), (0.3, 0.05)])
+    def test_the_stratified_report_does_not_halt_the_conditional_mean(
+        self, coefficient: float, warn_at_most: float
+    ) -> None:
+        """
+        ``run_gates_stratified`` takes the worst of three per-regime gates.
+
+        Release 2.5.0: HALT in 100% of series at coefficient 0 and in 85% at 0.3. Now, over
+        4,000 series: HALT in 0.0%, and WARN in 4.3% and 0.2%.
+        """
+        halts = warns = 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for seed in range(self.SERIES):
+                rng = np.random.default_rng([113, 7, int(round(coefficient * 100)), seed])
+                y, innovations = ar_path((coefficient,), self.ROWS, rng)
+                report = run_gates_stratified([], y, y - innovations, regimes="auto")
+                halts += report.status == "HALT"
+                warns += report.status == "WARN"
+
+        assert halts / self.SERIES <= 0.05, halts
+        assert warns / self.SERIES <= warn_at_most, warns
