@@ -173,7 +173,14 @@ jobs:
           # a stale bundled copy (e.g. PYSEC-2026-3447, fixed in 83.0.0).
           python -m pip install --upgrade pip setuptools
           pip install -e ".[dev]"
-          pip-audit
+          # One advisory is ignored until a fixed Pillow is released (#159):
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940), a crash in ImageMath's
+          # integer divide and modulo. Pillow 13.0.0 is the latest release
+          # and the advisory lists no fixed version. Pillow arrives through
+          # matplotlib; temporalcv never calls ImageMath and reads no image.
+          # Every other advisory still fails this job. Remove the flag when
+          # pip-audit names a fixed version.
+          pip-audit --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   # Documentation build with strict warnings enforcement
   docs:
