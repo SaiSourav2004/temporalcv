@@ -3332,13 +3332,14 @@ class _SnoopingInputs:
     names: tuple[str, ...]
     benchmark_loss: np.ndarray
     model_losses: np.ndarray  # shape (n, k), one column for each name
-    loss_differentials: (
-        np.ndarray
-    )  # benchmark minus model, (n, k): positive when the model is better
+    # Benchmark minus model, shape (n, k): positive when the model is better
+    loss_differentials: np.ndarray
     loss: str
     loss_unit: float
     block_size: int
     n_bootstrap: int
+    mean_losses: dict[str, float]  # in the units of the errors; the benchmark under "benchmark"
+    best_model: str
 
     @classmethod
     def from_losses(
@@ -3351,8 +3352,19 @@ class _SnoopingInputs:
         loss_unit: float = 1.0,
         block_size: int = 1,
         n_bootstrap: int = 1,
+        mean_losses: dict[str, float] | None = None,
+        best_model: str | None = None,
     ) -> _SnoopingInputs:
-        """Build the inputs from losses, computing the loss differentials once."""
+        """
+        Build the inputs from losses, computing the loss differentials once.
+
+        ``mean_losses`` and ``best_model`` are taken from the same losses unless given.
+        ``_snooping_inputs`` gives them, computed from the errors themselves.
+        """
+        if mean_losses is None:
+            mean_losses = {"benchmark": loss_unit * float(np.mean(benchmark_loss))}
+            means = loss_unit * model_losses.mean(axis=0)
+            mean_losses.update({name: float(m) for name, m in zip(names, means)})
         return cls(
             names=names,
             benchmark_loss=benchmark_loss,
@@ -3362,6 +3374,8 @@ class _SnoopingInputs:
             loss_unit=loss_unit,
             block_size=block_size,
             n_bootstrap=n_bootstrap,
+            mean_losses=mean_losses,
+            best_model=_best_model(names, model_losses) if best_model is None else best_model,
         )
 
     @property
@@ -3389,26 +3403,29 @@ class _SnoopingInputs:
         """
         return arch_scale(float(self.spreads.min()))
 
-    @property
-    def mean_losses(self) -> dict[str, float]:
-        """Mean loss of the benchmark and of each model, in the units of the errors."""
-        out = {"benchmark": self.loss_unit * float(np.mean(self.benchmark_loss))}
-        means = self.loss_unit * self.model_losses.mean(axis=0)
-        out.update({name: float(m) for name, m in zip(self.names, means)})
-        return out
 
-    @property
-    def best_model(self) -> str:
-        """
-        The model with the lowest mean loss.
+def _best_model(names: tuple[str, ...], model_losses: np.ndarray) -> str:
+    """
+    Return the name of the model with the lowest total loss; the first one on a tie.
 
-        The models are ranked by the sum of their losses above the smallest model
-        loss of each period. A loss that every model shares in one period cancels
-        there, where the mean losses themselves can round to one number; and the
-        benchmark's losses, however large, do not enter.
-        """
-        above_the_best = self.model_losses - self.model_losses.min(axis=1, keepdims=True)
-        return self.names[int(np.argmin(above_the_best.sum(axis=0)))]
+    Two models are compared by the sum of their loss differences period by period,
+    and ``math.fsum`` rounds that sum once. A loss that both models share in one
+    period cancels there, however large it is; the two totals themselves can round
+    to one number in that case. No third model and no benchmark enters a comparison.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> shared = 2.0**62
+    >>> losses = np.array([[shared, shared], [4.0, 1.0], [4.0, 1.0]])
+    >>> bool(losses[:, 0].sum() == losses[:, 1].sum()), _best_model(("a", "b"), losses)
+    (True, 'b')
+    """
+    best = 0
+    for k in range(1, model_losses.shape[1]):
+        if math.fsum(model_losses[:, k] - model_losses[:, best]) < 0.0:
+            best = k
+    return names[best]
 
 
 def _is_integer(value: object) -> bool:
@@ -3489,10 +3506,20 @@ def _snooping_inputs(
     model_errors = np.column_stack(columns)
     _require_usable_errors(benchmark, model_errors, loss)
 
-    # The errors are divided by a power of two near the largest of them before the loss
-    # is taken, so that no square overflows and none loses its digits to underflow.
-    unit = arch_scale(max(float(np.abs(benchmark).max()), float(np.abs(model_errors).max())))
     transform = np.square if loss == "squared" else np.abs
+    # What is reported is plain arithmetic on the errors as given: within the bounds
+    # checked above no square overflows.
+    mean_losses = {"benchmark": float(np.mean(transform(benchmark)))}
+    raw_means = transform(model_errors).mean(axis=0)
+    mean_losses.update({name: float(m) for name, m in zip(names, raw_means)})
+    # The models are ranked on their own scale, which the benchmark's size cannot hide.
+    own_unit = arch_scale(float(np.abs(model_errors).max()))
+    best_model = _best_model(tuple(names), transform(model_errors / own_unit))
+
+    # For the tests, the errors are divided by a power of two near the largest of them
+    # before the loss is taken, so that no square overflows and none loses its digits to
+    # underflow.
+    unit = arch_scale(max(float(np.abs(benchmark).max()), float(np.abs(model_errors).max())))
     inputs = _SnoopingInputs.from_losses(
         tuple(names),
         transform(benchmark / unit),
@@ -3501,6 +3528,8 @@ def _snooping_inputs(
         loss_unit=unit * unit if loss == "squared" else unit,
         block_size=_snooping_block_size(block_size, h, n),
         n_bootstrap=int(n_bootstrap),
+        mean_losses=mean_losses,
+        best_model=best_model,
     )
     _require_varying_differentials(inputs)
     _require_resolvable_spreads(inputs)
@@ -3881,9 +3910,10 @@ def reality_check_test(
     pvalues = _arch_spa_pvalues(
         inputs, studentize=False, random_state=random_state, needed_by="reality_check_test"
     )
-    # In the units of the loss: the differentials were computed on rescaled errors.
-    mean_differentials = inputs.loss_unit * inputs.loss_differentials.mean(axis=0)
-    scaled_means = np.sqrt(inputs.n) * mean_differentials
+    # In the units of the loss: the differentials were computed on rescaled errors. The
+    # unit is restored last, so that a statistic at the edge of the range does not
+    # underflow on the way.
+    scaled_means = inputs.loss_unit * (np.sqrt(inputs.n) * inputs.loss_differentials.mean(axis=0))
     individual_stats = {name: float(v) for name, v in zip(inputs.names, scaled_means)}
 
     return RealityCheckResult(

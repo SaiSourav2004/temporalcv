@@ -81,10 +81,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   250 are (`units_and_ties.py`). The two conditions are a heuristic and do not find every data
   set with ties.
 - **`best_model` is the model with the lowest mean loss**, as the result types document. `spa_test`
-  returned the model with the largest studentized statistic, which can be another one. The models
-  are ranked by their losses above the smallest model loss of each period, so that neither a
-  large loss which every model shares nor a benchmark with enormous losses decides the ranking
-  by rounding.
+  returned the model with the largest studentized statistic, which can be another one. Two
+  models are compared by the sum of their loss differences period by period, so that neither a
+  large loss which they share nor a benchmark with enormous losses decides the ranking by
+  rounding. `mean_losses` is plain arithmetic on the errors as given.
 - **`pp_test` on a series it cannot test.** NaN or an infinity raises `ValueError` naming `series`
   (it raised statsmodels' `MissingDataError`). A series that is exactly the trend `regression`
   removes raises `ValueError`; with `regression="ct"` a straight line returned a statistic of

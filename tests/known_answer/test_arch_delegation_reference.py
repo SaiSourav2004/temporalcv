@@ -42,7 +42,10 @@ requires_arch = pytest.mark.skipif(
 )
 # What arch alone returns on data in very small units was measured on arch 9.0.0. A later
 # arch 9 may compute it differently, and the wrappers do not depend on it.
-ARCH_VERSION = importlib.metadata.version("arch") if HAS_ARCH else ""
+try:
+    ARCH_VERSION = importlib.metadata.version("arch") if HAS_ARCH else ""
+except importlib.metadata.PackageNotFoundError:  # importable, but not an installed distribution
+    ARCH_VERSION = ""
 measured_on_arch_9_0_0 = pytest.mark.skipif(
     ARCH_VERSION != "9.0.0", reason="a measurement of arch 9.0.0 alone"
 )
@@ -413,6 +416,23 @@ class TestTheUnitsOfTheErrors:
         assert small.pvalue == large.pvalue == unit.pvalue
         assert small.statistic == large.statistic == unit.statistic
 
+    def test_a_reality_check_statistic_at_the_edge_of_the_range(self) -> None:
+        """
+        A statistic of 2**-1074, the smallest positive float, whose mean differential is not one.
+
+        One error of 2**-450 that the benchmark and the model share, and 32 errors of
+        2**-538 of the benchmark alone, in 64 periods: the mean loss differential is
+        2**-1077 and sqrt(64) times it is 2**-1074.
+        """
+        benchmark, model = np.zeros(64), np.zeros(64)
+        benchmark[0] = model[0] = 2.0**-450
+        benchmark[1:33] = 2.0**-538
+
+        with pytest.warns(UserWarning, match="Bootstrap draws can equal"):
+            result = reality_check_test(benchmark, {"m": model}, n_bootstrap=50, random_state=0)
+
+        assert result.statistic == 2.0**-1074 > 0.0
+
     @pytest.mark.parametrize("test", [spa_test, reality_check_test])
     def test_a_long_series_with_models_of_very_different_size(self, test: Any) -> None:
         """Spreads 4.5e98 apart over 32,768 observations: no sum of squares overflows."""
@@ -687,6 +707,42 @@ class TestLargeLossesThatCarryNoInformation:
         assert (result.mean_losses["worse"], result.mean_losses["better"]) == (4.0, 1.0)
         assert result.best_model == "better"
 
+    @pytest.mark.parametrize("order", [("a", "b", "c"), ("c", "b", "a"), ("b", "a")])
+    def test_a_third_model_does_not_change_which_of_two_is_better(self, order: tuple) -> None:
+        """
+        a and b share an error of 2**31 in the first period; b is better in every other.
+
+        c has no error in the first period and errors of 2**31 afterwards. Ranked by their
+        losses above the smallest of each period, a and b tied at 2**62 and the first was
+        named. Each pair is compared on its own differences.
+        """
+        huge = 2.0**31
+        errors = {
+            "a": np.r_[huge, np.full(39, 2.0)],
+            "b": np.r_[huge, np.ones(39)],
+            "c": np.r_[0.0, np.full(39, huge)],
+        }
+        benchmark = np.r_[huge, np.arange(3.0, 42.0)]
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # few distinct values, by construction
+            result = reality_check_test(
+                benchmark, {name: errors[name] for name in order}, n_bootstrap=50, random_state=0
+            )
+
+        assert result.best_model == "b"
+
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_small_models_next_to_a_benchmark_with_enormous_errors(self, test: Any) -> None:
+        """Mean losses of 4e-40 and 1e-40 are reported as such, and the smaller one is best."""
+        models = {"larger": np.full(40, 2e-20), "smaller": np.full(40, 1e-20)}
+
+        result = test(np.linspace(1e148, 1e149, 40), models, n_bootstrap=50, random_state=0)
+
+        assert result.mean_losses["larger"] == pytest.approx(4e-40, rel=1e-12, abs=0.0)
+        assert result.mean_losses["smaller"] == pytest.approx(1e-40, rel=1e-12, abs=0.0)
+        assert result.best_model == "smaller"
+
     def test_exact_differentials_between_large_absolute_errors_are_not_constant(self) -> None:
         """
         Absolute errors of 1e15 and of 1e15 - t: the differentials are 0, 1, ..., 39 exactly.
@@ -737,27 +793,40 @@ class TestLossesWithFewDistinctValues:
         with pytest.warns(UserWarning, match=r"'z' \(2 distinct values.*'a' \(4 distinct values"):
             spa_test(benchmark, models, loss="absolute", n_bootstrap=50, random_state=0)
 
-    @requires_arch
-    def test_a_differential_that_is_zero_in_most_periods_warns(self) -> None:
-        """
-        Ten pairs of observations that differ, in 500, and 21 distinct values.
-
-        The mean of the differential is exactly 0. Multiplying the errors by 0.1 moves the
-        p-value from 0.259 to 0.664 at the default block length.
-        """
+    @staticmethod
+    def sparse_errors() -> tuple[np.ndarray, np.ndarray]:
+        """Ten pairs of observations that differ, in 500: 21 distinct loss differentials."""
         benchmark, model = np.zeros(500), np.zeros(500)
         for j in range(10):
             benchmark[2 * j : 2 * j + 2] = np.array([0.0, 4.0]) * 2.0**j
             model[2 * j : 2 * j + 2] = np.array([1.0, 3.0]) * 2.0**j
-        options = {"loss": "absolute", "n_bootstrap": 2000, "random_state": 0}
+        return benchmark, model
+
+    @requires_arch
+    @pytest.mark.parametrize("factor", [1.0, 0.1])
+    def test_a_differential_that_is_zero_in_most_periods_warns(self, factor: float) -> None:
+        benchmark, model = self.sparse_errors()
+        options = {"loss": "absolute", "n_bootstrap": 100, "random_state": 0}
 
         with pytest.warns(UserWarning, match=r"21 distinct values.*most frequent in 96%"):
+            spa_test(factor * benchmark, {"m": factor * model}, **options)
+
+    @measured_on_arch_9_0_0
+    def test_what_the_ties_do_in_that_case(self) -> None:
+        """
+        The mean of the differential is exactly 0. Multiplying the errors by 0.1 moves the
+        p-value from 0.259 to 0.664 at the default block length.
+        """
+        benchmark, model = self.sparse_errors()
+        options = {"loss": "absolute", "n_bootstrap": 2000, "random_state": 0}
+
+        with pytest.warns(UserWarning, match="Bootstrap draws can equal"):
             unit = spa_test(benchmark, {"m": model}, **options)
             tenth = spa_test(0.1 * benchmark, {"m": 0.1 * model}, **options)
 
         assert abs(tenth.pvalue - unit.pvalue) > 0.3
 
-    @requires_arch
+    @measured_on_arch_9_0_0
     def test_the_tie_that_the_warning_is_about(self) -> None:
         """
         A differential of -1 and +1 in two of 500 observations: its mean is exactly 0.
