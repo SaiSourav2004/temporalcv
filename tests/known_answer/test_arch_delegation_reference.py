@@ -317,6 +317,13 @@ class TestInputsThatAreRefused:
         with pytest.raises(ValueError, match=message):
             test(benchmark, models)
 
+    def test_models_that_are_not_a_mapping(self, test: Any) -> None:
+        """2.5.0 failed on numpy's "truth value of an array is ambiguous"."""
+        benchmark, models = e5_errors("D2", n=60)
+
+        with pytest.raises(TypeError, match="model_errors_dict must map each model's name"):
+            test(benchmark, list(models.values()))
+
     def test_errors_in_two_columns(self, test: Any) -> None:
         benchmark, models = e5_errors("D2", n=60)
 
@@ -330,7 +337,8 @@ class TestInputsThatAreRefused:
             ({"block_size": 61}, "block_size must be an integer from h = 1"),
             ({"block_size": 2.0}, "block_size must be an integer"),
             ({"block_size": 3, "h": 5}, "block_size must be an integer from h = 5"),
-            ({"h": 0}, "h must be a positive integer"),
+            ({"h": 0}, "h must be an integer from 1 to the number of observations"),
+            ({"h": 61}, "h must be an integer from 1 to the number of observations"),
             ({"n_bootstrap": 0}, "n_bootstrap must be a positive integer"),
             ({"n_bootstrap": 99.5}, "n_bootstrap must be a positive integer"),
         ],
@@ -422,6 +430,21 @@ class TestPhillipsPerronIsThatOfArch:
 
         assert result.statistic == PhillipsPerron(series, lags=4).stat
         assert result.lags_used == 4
+
+    @pytest.mark.parametrize(
+        ("series", "options", "message"),
+        [
+            (np.ones(60), {}, "y is constant"),
+            (np.arange(60.0), {"regression": "ct"}, "exactly a linear trend"),
+            (SERIES["white noise"][:60], {"bandwidth": 60}, "lags must be at most 59"),
+        ],
+    )
+    def test_a_test_that_cannot_be_computed_raises_value_error(
+        self, series: np.ndarray, options: dict, message: str
+    ) -> None:
+        """arch's exception for these is a ``ValueError``, and its message names the cause."""
+        with pytest.raises(ValueError, match=message):
+            pp_test(series, **options)
 
     def test_it_is_no_longer_the_dickey_fuller_test_without_lags(self) -> None:
         """

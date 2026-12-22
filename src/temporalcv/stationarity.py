@@ -328,8 +328,9 @@ def pp_test(
     ImportError
         If arch is not installed.
     ValueError
-        If the series has fewer than 20 values or a value that is not finite, or
-        if ``bandwidth`` is negative or not an integer.
+        If the series has fewer than 20 values or a value that is not finite, if
+        ``bandwidth`` is negative, not an integer or not below the number of values,
+        or if the series is constant or exactly the trend that ``regression`` removes.
 
     Notes
     -----
@@ -367,10 +368,13 @@ def pp_test(
     test = unitroot.PhillipsPerron(
         arr, lags=None if bandwidth is None else int(bandwidth), trend=regression, test_type="tau"
     )
+    # A test that cannot be computed (a constant series, an exact trend, more lags than
+    # values) raises arch's InfeasibleTestException here, which is a ValueError.
+    statistic = float(test.stat)
     pvalue = float(test.pvalue)
 
     return StationarityTestResult(
-        statistic=float(test.stat),
+        statistic=statistic,
         pvalue=pvalue,
         is_stationary=bool(pvalue < alpha),
         test_name="PP",

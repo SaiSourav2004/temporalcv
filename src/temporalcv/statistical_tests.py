@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, cast
 
@@ -3343,8 +3344,10 @@ def _snooping_block_size(block_size: int | None, h: int, n: int) -> int:
     ``h``-step forecast is autocorrelated up to lag ``h - 1`` even when the
     forecasts are optimal, so a mean block shorter than ``h`` is refused.
     """
-    if not _is_integer(h) or h < 1:
-        raise ValueError(f"h must be a positive integer, got {h!r}")
+    if not _is_integer(h) or not 1 <= h <= n:
+        raise ValueError(
+            f"h must be an integer from 1 to the number of observations ({n}), got {h!r}"
+        )
     if block_size is None:
         return max(math.isqrt(n), int(h))
     if not _is_integer(block_size) or not h <= block_size <= n:
@@ -3370,13 +3373,19 @@ def _snooping_inputs(
 
     Raises ``ValueError`` for fewer than 30 observations, no model, a model named
     "benchmark", errors that are not finite or differ in length, a model whose loss
-    differential is constant, or a ``block_size``, ``h`` or ``n_bootstrap`` out of range.
+    differential is constant, or a ``block_size``, ``h`` or ``n_bootstrap`` out of range;
+    ``TypeError`` if ``model_errors_dict`` is not a mapping.
     """
     _check_option("loss", loss, _LOSSES)
     benchmark = as_vector(benchmark_errors, "benchmark_errors", allow_empty=True)
     n = len(benchmark)
     if n < 30:
         raise ValueError(f"Need at least 30 observations for {test} test, got {n}")
+    if not isinstance(model_errors_dict, Mapping):
+        raise TypeError(
+            "model_errors_dict must map each model's name to its errors, "
+            f"got {type(model_errors_dict).__name__}"
+        )
     if not model_errors_dict:
         raise ValueError("Need at least one model in model_errors_dict")
     if "benchmark" in model_errors_dict:
@@ -3544,6 +3553,8 @@ def reality_check_test(
         For fewer than 30 observations, no model, a model named "benchmark",
         errors that are missing, infinite or of another length, a model whose
         loss differential is constant, or an option out of range.
+    TypeError
+        If ``model_errors_dict`` is not a mapping.
 
     Notes
     -----
@@ -3667,6 +3678,8 @@ def spa_test(
         For fewer than 30 observations, no model, a model named "benchmark",
         errors that are missing, infinite or of another length, a model whose
         loss differential is constant, or an option out of range.
+    TypeError
+        If ``model_errors_dict`` is not a mapping.
 
     Notes
     -----
