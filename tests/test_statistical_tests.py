@@ -10,6 +10,8 @@ Tests statistical tests for forecast evaluation:
 
 from __future__ import annotations
 
+import importlib.util
+
 import numpy as np
 import pytest
 
@@ -3361,6 +3363,18 @@ class TestForecastEncompassingBidirectional:
 # Reality Check Test (White 2000)
 # =============================================================================
 
+requires_arch = pytest.mark.skipif(
+    importlib.util.find_spec("arch") is None,
+    reason="arch is not installed (pip install 'temporalcv[arch]')",
+)
+
+
+def _snooping_errors(seed: int, n: int, scales: dict[str, float]) -> tuple[np.ndarray, dict]:
+    """Benchmark errors of unit scale, and one error series of the given scale per model."""
+    rng = np.random.default_rng(seed)
+    benchmark = rng.normal(0.0, 1.0, n)
+    return benchmark, {name: rng.normal(0.0, scale, n) for name, scale in scales.items()}
+
 
 class TestRealityCheckResult:
     """Tests for RealityCheckResult dataclass."""
@@ -3407,82 +3421,50 @@ class TestRealityCheckResult:
         assert "ModelB" not in sig
 
 
+@requires_arch
 class TestRealityCheckTest:
     """Tests for reality_check_test function."""
 
     def test_basic_functionality(self) -> None:
-        """Test basic reality check."""
+        """The result names the model with the lowest mean loss and reports every loss."""
         from temporalcv.statistical_tests import reality_check_test
 
-        rng = np.random.default_rng(42)
-        n = 100
+        benchmark, models = _snooping_errors(42, 100, {"A": 0.8, "B": 1.2})
 
-        benchmark_errors = rng.normal(0, 1, n) ** 2
-        model_errors = {
-            "A": rng.normal(0, 0.8, n) ** 2,  # Better
-            "B": rng.normal(0, 1.2, n) ** 2,  # Worse
-        }
+        result = reality_check_test(benchmark, models, n_bootstrap=100, random_state=42)
 
-        result = reality_check_test(
-            benchmark_errors, model_errors, n_bootstrap=100, random_state=42
-        )
-
-        assert hasattr(result, "statistic")
-        assert hasattr(result, "pvalue")
-        assert hasattr(result, "best_model")
         assert 0 <= result.pvalue <= 1
-        assert result.best_model in ["A", "B"]
+        assert result.best_model == "A"
+        assert set(result.mean_losses) == {"benchmark", "A", "B"}
+        assert result.mean_losses["A"] == pytest.approx(np.mean(models["A"] ** 2))
+        assert (result.n, result.n_bootstrap, result.block_size) == (100, 100, 10)
 
     def test_all_models_worse_high_pvalue(self) -> None:
         """P-value should be high when all models are worse than benchmark."""
         from temporalcv.statistical_tests import reality_check_test
 
-        rng = np.random.default_rng(42)
-        n = 100
+        benchmark, models = _snooping_errors(42, 100, {"A": 2.0, "B": 3.0})
 
-        # Benchmark is best
-        benchmark_errors = rng.normal(0, 0.5, n) ** 2
-        model_errors = {
-            "A": rng.normal(0, 1.0, n) ** 2,
-            "B": rng.normal(0, 1.5, n) ** 2,
-        }
+        result = reality_check_test(benchmark, models, n_bootstrap=200, random_state=42)
 
-        result = reality_check_test(
-            benchmark_errors, model_errors, n_bootstrap=200, random_state=42
-        )
-
-        # High p-value expected (fail to reject null that benchmark is best)
-        assert result.pvalue > 0.1
+        assert result.statistic < 0
+        assert result.pvalue > 0.9
 
     def test_clear_winner_low_pvalue(self) -> None:
         """P-value should be low when a model clearly beats benchmark."""
         from temporalcv.statistical_tests import reality_check_test
 
-        rng = np.random.default_rng(42)
-        n = 200
+        benchmark, models = _snooping_errors(42, 200, {"A": 0.1})
 
-        # Model A much better than benchmark
-        benchmark_errors = rng.normal(0, 1.0, n) ** 2
-        model_errors = {
-            "A": rng.normal(0, 0.1, n) ** 2,  # Much better
-        }
+        result = reality_check_test(benchmark, models, n_bootstrap=200, random_state=42)
 
-        result = reality_check_test(
-            benchmark_errors, model_errors, n_bootstrap=200, random_state=42
-        )
-
-        # Low p-value expected (reject null)
-        assert result.pvalue < 0.2  # Allow some slack
+        assert result.pvalue < 0.01
 
     def test_reproducibility(self) -> None:
         """Same seed should give same result."""
         from temporalcv.statistical_tests import reality_check_test
 
-        rng = np.random.default_rng(42)
-        n = 50
-
-        benchmark = rng.random(n)
-        models = {"A": rng.random(n), "B": rng.random(n)}
+        benchmark, models = _snooping_errors(42, 50, {"A": 1.0, "B": 1.0})
 
         result1 = reality_check_test(benchmark, models, n_bootstrap=50, random_state=123)
         result2 = reality_check_test(benchmark, models, n_bootstrap=50, random_state=123)
@@ -3516,8 +3498,9 @@ class TestSPATestResult:
         result = SPATestResult(
             statistic=2.5,
             pvalue=0.03,
-            pvalue_consistent=0.04,
+            pvalue_consistent=0.03,
             pvalue_lower=0.02,
+            pvalue_upper=0.04,
             best_model="ModelA",
             individual_statistics={"ModelA": 2.5, "ModelB": 1.0},
             mean_losses={"ModelA": 0.5, "ModelB": 0.6},
@@ -3528,19 +3511,21 @@ class TestSPATestResult:
 
         assert result.statistic == 2.5
         assert result.pvalue == 0.03
-        assert result.pvalue_consistent == 0.04
+        assert result.pvalue_consistent == 0.03
         assert result.pvalue_lower == 0.02
+        assert result.pvalue_upper == 0.04
         assert result.best_model == "ModelA"
 
-    def test_three_pvalues_ordered(self) -> None:
-        """Three p-values should be properly ordered."""
+    def test_to_dict_carries_the_upper_pvalue(self) -> None:
+        """Schema version 2 adds ``pvalue_upper``."""
         from temporalcv.statistical_tests import SPATestResult
 
         result = SPATestResult(
             statistic=2.5,
-            pvalue=0.05,  # Main
-            pvalue_consistent=0.06,  # Most conservative
-            pvalue_lower=0.04,  # Least conservative
+            pvalue=0.05,
+            pvalue_consistent=0.05,
+            pvalue_lower=0.04,
+            pvalue_upper=0.06,
             best_model="ModelA",
             individual_statistics={"ModelA": 2.5},
             mean_losses={"ModelA": 0.5},
@@ -3549,80 +3534,70 @@ class TestSPATestResult:
             n=100,
         )
 
-        # lower <= main <= consistent typically
-        assert result.pvalue_lower <= result.pvalue_consistent
+        as_dict = result.to_dict()
+        assert as_dict["schema_version"] == 2
+        assert as_dict["pvalue_upper"] == 0.06
 
 
+@requires_arch
 class TestSPATest:
     """Tests for spa_test function."""
 
     def test_basic_functionality(self) -> None:
-        """Test basic SPA test."""
+        """The three p-values are probabilities, and the main one is the consistent one."""
         from temporalcv.statistical_tests import spa_test
 
-        rng = np.random.default_rng(42)
-        n = 100
+        benchmark, models = _snooping_errors(42, 100, {"A": 0.8, "B": 1.2})
 
-        benchmark_errors = rng.normal(0, 1, n) ** 2
-        model_errors = {
-            "A": rng.normal(0, 0.8, n) ** 2,
-            "B": rng.normal(0, 1.2, n) ** 2,
-        }
+        result = spa_test(benchmark, models, n_bootstrap=100, random_state=42)
 
-        result = spa_test(benchmark_errors, model_errors, n_bootstrap=100, random_state=42)
+        for pvalue in (result.pvalue_lower, result.pvalue_consistent, result.pvalue_upper):
+            assert 0 <= pvalue <= 1
+        assert result.pvalue == result.pvalue_consistent
+        assert result.best_model == "A"
 
-        assert hasattr(result, "pvalue")
-        assert hasattr(result, "pvalue_consistent")
-        assert hasattr(result, "pvalue_lower")
-        assert 0 <= result.pvalue <= 1
-        assert 0 <= result.pvalue_consistent <= 1
-        assert 0 <= result.pvalue_lower <= 1
+    @pytest.mark.parametrize("seed", range(8))
+    def test_three_pvalues_ordered(self, seed: int) -> None:
+        """lower <= consistent <= upper: each recentres a superset of the models before it."""
+        from temporalcv.statistical_tests import spa_test
+
+        scales = {"A": 0.9, "B": 1.0, "C": 1.3, "D": 2.0}
+        benchmark, models = _snooping_errors(seed, 80, scales)
+
+        result = spa_test(benchmark, models, n_bootstrap=200, random_state=seed)
+
+        assert result.pvalue_lower <= result.pvalue_consistent <= result.pvalue_upper
 
     def test_spa_vs_reality_check_similar(self) -> None:
         """SPA and RC should give similar conclusions for clear cases."""
         from temporalcv.statistical_tests import reality_check_test, spa_test
 
-        rng = np.random.default_rng(42)
-        n = 100
+        benchmark, models = _snooping_errors(42, 100, {"A": 0.5})
 
-        benchmark = rng.random(n)
-        models = {"A": rng.random(n) * 0.5}  # A is clearly better
+        rc = reality_check_test(benchmark, models, n_bootstrap=200, random_state=42)
+        spa = spa_test(benchmark, models, n_bootstrap=200, random_state=42)
 
-        rc = reality_check_test(benchmark, models, n_bootstrap=100, random_state=42)
-        spa = spa_test(benchmark, models, n_bootstrap=100, random_state=42)
-
-        # Both should identify same best model
-        assert rc.best_model == spa.best_model
+        assert rc.best_model == spa.best_model == "A"
+        assert rc.pvalue < 0.05 and spa.pvalue < 0.05
 
     def test_studentization_effect(self) -> None:
-        """SPA with studentization should be more robust."""
-        from temporalcv.statistical_tests import spa_test
+        """A noisy poor model hides a better one from the Reality Check, not from the SPA."""
+        from temporalcv.statistical_tests import reality_check_test, spa_test
 
-        rng = np.random.default_rng(42)
-        n = 100
+        benchmark, models = _snooping_errors(7, 300, {"better": 0.85, "noisy": 6.0})
 
-        benchmark = rng.random(n)
-        # One model with high variance, one with low
-        models = {
-            "high_var": rng.normal(0.5, 2.0, n).clip(0),
-            "low_var": rng.normal(0.5, 0.2, n).clip(0),
-        }
+        spa = spa_test(benchmark, models, n_bootstrap=500, random_state=7)
+        rc = reality_check_test(benchmark, models, n_bootstrap=500, random_state=7)
 
-        result = spa_test(benchmark, models, n_bootstrap=100, random_state=42)
-
-        # Should produce valid result despite variance differences
-        assert 0 <= result.pvalue <= 1
-        assert result.best_model in ["high_var", "low_var"]
+        assert spa.best_model == "better"
+        assert spa.pvalue < 0.05
+        assert rc.pvalue > spa.pvalue
 
     def test_reproducibility(self) -> None:
         """Same seed should give same result."""
         from temporalcv.statistical_tests import spa_test
 
-        rng = np.random.default_rng(42)
-        n = 50
-
-        benchmark = rng.random(n)
-        models = {"A": rng.random(n)}
+        benchmark, models = _snooping_errors(42, 50, {"A": 1.0})
 
         result1 = spa_test(benchmark, models, n_bootstrap=50, random_state=123)
         result2 = spa_test(benchmark, models, n_bootstrap=50, random_state=123)
@@ -3640,6 +3615,7 @@ class TestSPATest:
             spa_test(benchmark, models)
 
 
+@requires_arch
 class TestMultipleComparisonIntegration:
     """Integration tests for multiple comparison methods."""
 
@@ -3660,44 +3636,52 @@ class TestMultipleComparisonIntegration:
         model_a = actual + rng.normal(0, 0.3, n)
         model_b = actual + rng.normal(0, 0.4, n)
 
-        # Convert to errors
-        benchmark_errors = (benchmark - actual) ** 2
-        model_errors = {
-            "A": (model_a - actual) ** 2,
-            "B": (model_b - actual) ** 2,
-        }
+        benchmark_errors = benchmark - actual
+        model_errors = {"A": model_a - actual, "B": model_b - actual}
 
         # Run all tests
-        rc = reality_check_test(benchmark_errors, model_errors, n_bootstrap=100, random_state=42)
-        spa = spa_test(benchmark_errors, model_errors, n_bootstrap=100, random_state=42)
+        rc = reality_check_test(benchmark_errors, model_errors, n_bootstrap=200, random_state=42)
+        spa = spa_test(benchmark_errors, model_errors, n_bootstrap=200, random_state=42)
         enc = forecast_encompassing_bidirectional(actual, model_a, model_b)
 
-        # All should produce valid results
-        assert 0 <= rc.pvalue <= 1
-        assert 0 <= spa.pvalue <= 1
+        # Model A has 36% of the benchmark's error variance: both tests reject.
+        assert rc.pvalue < 0.05
+        assert spa.pvalue < 0.05
         assert enc.recommendation in ["use_a", "use_b", "combine", "equivalent"]
 
-        # RC and SPA should agree on best model
-        assert rc.best_model == spa.best_model
+        # RC and SPA name the model with the lowest mean loss
+        assert rc.best_model == spa.best_model == "A"
 
 
+@requires_arch
 class TestBootstrapTestsAutoBlockSize:
-    """Automatic block size of reality_check_test and spa_test is the exact floor cube root."""
+    """The automatic block length of reality_check_test and spa_test is max(floor(sqrt(n)), h)."""
 
     @pytest.mark.parametrize("test_name", ["reality_check_test", "spa_test"])
-    @pytest.mark.parametrize(("n", "expected"), [(63, 3), (64, 4), (125, 5)])
-    def test_auto_block_size_at_and_around_perfect_cubes(
+    @pytest.mark.parametrize(("n", "expected"), [(63, 7), (64, 8), (80, 8), (81, 9), (120, 10)])
+    def test_auto_block_size_at_and_around_perfect_squares(
         self, test_name: str, n: int, expected: int
     ) -> None:
         import temporalcv.statistical_tests as st
 
         test_fn = getattr(st, test_name)
-        rng = np.random.default_rng(0)
-        benchmark = rng.normal(0, 1, n) ** 2
-        models = {"A": rng.normal(0, 0.9, n) ** 2, "B": rng.normal(0, 1.1, n) ** 2}
+        benchmark, models = _snooping_errors(0, n, {"A": 0.9, "B": 1.1})
 
         auto = test_fn(benchmark, models, n_bootstrap=50, random_state=1)
         explicit = test_fn(benchmark, models, n_bootstrap=50, block_size=expected, random_state=1)
 
         assert auto.block_size == expected
         assert auto.pvalue == explicit.pvalue
+
+    @pytest.mark.parametrize("test_name", ["reality_check_test", "spa_test"])
+    def test_the_horizon_is_the_smallest_block(self, test_name: str) -> None:
+        """An h-step loss differential is autocorrelated up to lag h - 1."""
+        import temporalcv.statistical_tests as st
+
+        test_fn = getattr(st, test_name)
+        benchmark, models = _snooping_errors(0, 100, {"A": 0.9})
+
+        assert test_fn(benchmark, models, h=4, n_bootstrap=50, random_state=1).block_size == 10
+        assert test_fn(benchmark, models, h=24, n_bootstrap=50, random_state=1).block_size == 24
+        with pytest.raises(ValueError, match="block_size must be an integer from h = 12"):
+            test_fn(benchmark, models, h=12, block_size=5, n_bootstrap=50)

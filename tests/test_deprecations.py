@@ -12,6 +12,7 @@ the deprecated name never sees it.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -174,8 +175,11 @@ class TestTheLibraryDoesNotWarnByItself:
             dm_test(errors_a, errors_b, h=2)
             cw_test(errors_a, errors_b, actuals + errors_a, actuals + errors_b, h=2)
             compute_dm_influence(errors_a, errors_b, h=2)
-            reality_check_test(benchmark - actuals, {k: v - actuals for k, v in models.items()})
-            spa_test(benchmark - actuals, {k: v - actuals for k, v in models.items()})
+            # The two data-snooping tests are delegated to arch (the ``arch`` extra).
+            if importlib.util.find_spec("arch") is not None:
+                errors = {k: v - actuals for k, v in models.items()}
+                reality_check_test(benchmark - actuals, errors, n_bootstrap=50, random_state=0)
+                spa_test(benchmark - actuals, errors, n_bootstrap=50, random_state=0)
 
     def test_importing_the_package_raises_no_future_warning(self) -> None:
         """In a fresh interpreter, with ``FutureWarning`` turned into an error."""

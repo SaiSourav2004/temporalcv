@@ -69,6 +69,12 @@ compare = ["statsforecast>=1.5"]
 # Changepoint detection (PELT algorithm)
 changepoint = ["ruptures>=1.1"]
 
+# Tests that are delegated to arch: spa_test, reality_check_test and pp_test.
+# Also the GARCH fit of compute_local_volatility(method="garch").
+# 9.0 is the release the wrappers were checked against (its SPA studentizes in each
+# bootstrap draw); the cap is the next major, as for the core dependencies.
+arch = ["arch>=9.0,<10.0"]
+
 # Documentation
 docs = [
     "sphinx>=7.2",
@@ -93,6 +99,7 @@ all = [
     "temporalcv[benchmarks]",
     "temporalcv[gluonts]",
     "temporalcv[compare]",
+    "temporalcv[arch]",
 ]
 
 [project.urls]

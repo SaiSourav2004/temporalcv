@@ -32,7 +32,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,changepoint]"
+          pip install -e ".[dev,changepoint,arch]"
+          # spa_test, reality_check_test and pp_test are delegated to arch. Their tests
+          # are skipped where arch is absent, so its absence here must fail the step.
+          python -c "import arch"
 
       - name: Run tests
         run: pytest tests/ -v --cov=temporalcv --cov-report=xml --cov-fail-under=80 --ignore=tests/benchmarks/
@@ -67,14 +70,15 @@ jobs:
         # monash/m5) and the ruptures-gated changepoint example. Clear addopts
         # (--override-ini) so the project --cov flags don't leak in.
         # The repository's conftest.py skips the adapter examples where
-        # statsforecast is absent, so that the doctests pass on an install without
-        # the extra. Here they must run: the import below fails the step if the
-        # extra did not bring statsforecast, before anything could be skipped.
+        # statsforecast is absent, and the examples of the tests delegated to arch
+        # where arch is absent, so that the doctests pass on an install without the
+        # extras. Here they must run: the imports below fail the step if an extra
+        # did not bring its package, before anything could be skipped.
         env:
           MPLBACKEND: Agg
         run: |
           pip install -e ".[compare]"
-          python -c "import statsforecast"
+          python -c "import statsforecast, arch"
           pytest --doctest-modules src/temporalcv/ --override-ini="addopts=" -q -rs
 
   # The documentation's code against the package's signatures (issue #88). The script
