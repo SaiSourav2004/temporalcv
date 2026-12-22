@@ -192,6 +192,12 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Fixed
 
+- **Sliding nested cross-validation tunes the model in each outer window**
+  ([#171](https://github.com/brandon-behring/temporalcv/issues/171)).
+  With a 120-row sliding window and three requested inner folds, `NestedWalkForwardCV`
+  previously scored zero folds and selected the first candidate. It now scores all three
+  by expanding the inner training set within the outer window, keeping the forecast gap.
+
 - **The quadratic spectral kernel weighs every lag**
   ([#89](https://github.com/brandon-behring/temporalcv/issues/89); audit of 2026-12-08).
   `long_run_covariance`, `newey_west_se` and `newey_west_covariance` with

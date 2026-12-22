@@ -2198,7 +2198,7 @@ class NestedWalkForwardCV:
     horizon : int, default=1
         Forecast horizon. Used to enforce gap >= horizon in both loops.
     extra_gap : int, optional
-        Additional gap between train and test. Defaults to horizon if not specified.
+        Additional gap beyond the horizon. Defaults to zero.
     window_type : {"expanding", "sliding"}, default="expanding"
         Outer training window type. Within a sliding outer window, inner
         training sets expand from its left edge, preserving the forecast gap.
@@ -2454,8 +2454,7 @@ class NestedWalkForwardCV:
         # row of this outer training fold, so k of them fit when the earliest one
         # has its training rows. A sliding outer fold is already exactly
         # window_size rows long. Requiring that size again leaves no test row.
-        sliding = self.window_type == "sliding"
-        inner_size = None if sliding else self.window_size
+        inner_size = None if self.window_type == "sliding" else self.window_size
         min_train = inner_size if inner_size is not None else 1
         n_fitting = max(0, len(X) - (self.horizon + self.extra_gap) - min_train)
         n_actual_splits = min(self.n_inner_splits, n_fitting)

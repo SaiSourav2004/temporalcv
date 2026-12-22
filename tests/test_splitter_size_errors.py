@@ -497,14 +497,22 @@ class TestNestedInnerSearch:
         assert _inner_cv_warnings(model, 200) == []
         assert _inner_folds_scored(model) == [5, 5, 5]
 
-    def test_fewer_than_two_inner_folds_falls_back_as_before(self) -> None:
-        """A sliding outer fold holds ``window_size`` rows, which fit no inner fold."""
+    def test_sliding_outer_window_allows_inner_search(self) -> None:
         model = _nested(window_type="sliding", window_size=50)
+        assert _inner_cv_warnings(model, 200) == []
+        assert _inner_folds_scored(model) == [5, 5, 5]
+
+    @pytest.mark.parametrize(("size", "splits"), [(2, 0), (3, 1)])
+    def test_fewer_than_two_inner_folds_falls_back_as_before(self, size: int, splits: int) -> None:
+        """Reserve one training row and a one-row gap before counting validation rows."""
+        model = _nested(window_type="sliding", window_size=size)
         messages = _inner_cv_warnings(model, 200)
 
-        assert set(messages) == {
-            "Inner CV has only 0 splits. Returning first parameter combination."
-        }
+        assert (
+            messages
+            == [f"Inner CV has only {splits} splits. Returning first parameter combination."] * 3
+        )
+        assert model.best_params_per_fold_ == [{"alpha": 0.01}] * 3
         assert [d.get("warning") for d in model.get_result().inner_cv_results] == [
             "insufficient_inner_splits"
         ] * 3
