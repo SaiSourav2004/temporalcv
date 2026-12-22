@@ -38,8 +38,11 @@ For the three tests delegated to arch, the scripts and their outputs are in
   differentials as the test forms them, along the directions of the products that floating
   point keeps: where a bound on the rounding of the floating-point computation does not show
   them, they are computed in exact arithmetic, on integers formed from the significands and
-  powers of two of the loss differentials. A statistic below `2⁻¹⁰²²` is the float nearest
-  to it, and one beyond the largest float is infinity, with a warning. `horizon` is
+  powers of two of the loss differentials. Where a direction is left out, floating point
+  chooses the directions in coordinates that every exact change of the unit of the errors
+  shares, so that the errors times 2, 3 or 7 give the same statistic. A statistic below
+  `2⁻¹⁰²²` is the float nearest to it, and one beyond the largest float is infinity, with a
+  warning. `horizon` is
   keyword-only, as ADR 0003 asks of new parameters; its default of 1 gives the numbers of
   2.5.0. `GWTestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key. It is the last
   field of the dataclass, with the default 1. A result pickled by 2.5.0 loads without the new

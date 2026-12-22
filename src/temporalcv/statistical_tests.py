@@ -76,6 +76,7 @@ import functools
 import itertools
 import math
 import numbers
+import sys
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -2520,16 +2521,17 @@ def _root_mean_squares(products: np.ndarray) -> np.ndarray:
 
 def _gw_exact_products(
     values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: int
-) -> tuple[np.ndarray, list[Fraction]]:
+) -> tuple[np.ndarray, list[int]]:
     """
-    The products of ``_gw_products`` exactly, as Python integers and a factor for each column.
+    The products of ``_gw_products`` exactly, as Python integers, and the largest absolute
+    integer of each column (1 for a column of zeros).
 
-    Column ``c`` of ``_gw_products`` is column ``c`` of the integers times ``units[c]``,
-    rounded. The factors of each product are multiplied as integers and their powers of two
-    added (``_significands``), so that no product is lost, however far apart the sizes of
-    the products of a column are. ``units[c]`` is the power of two of the column's integers
-    over the power above its largest product, divided by the root mean square by which
-    ``_gw_products`` divides the column.
+    Each column of integers is the column of products times a power of two. The factors of
+    each product are multiplied as integers and their powers of two added (``_significands``),
+    so that no product is lost, however far apart the sizes of the products of a column are.
+    A column divided by its largest absolute integer is the column of products divided by
+    its largest absolute product: the same for the loss differentials in any unit into which
+    they convert exactly, such as ``7 d`` where every ``7 d[t]`` is a float.
 
     Examples
     --------
@@ -2539,32 +2541,30 @@ def _gw_exact_products(
     >>> import numpy as np
     >>> from fractions import Fraction
     >>> values, powers = np.full(4, 0.5), np.array([1, 1, 601, -599])
-    >>> integers, units = _gw_exact_products(values, powers, n_lags=1, horizon=1)
-    >>> first = [Fraction(int(x), int(integers[0, 0])) for x in integers[:, 0]]
-    >>> first == [1, 2**600, Fraction(1, 2**600)]
+    >>> integers, largest = _gw_exact_products(values, powers, n_lags=1, horizon=1)
+    >>> [Fraction(int(x), largest[0]) for x in integers[:, 0]] == [
+    ...     Fraction(1, 2**600), 1, Fraction(1, 2**1200)
+    ... ]
     True
-    >>> products = _gw_products(values, powers, n_lags=1, horizon=1)
-    >>> float(products[2, 0]), bool(float(int(integers[1, 0]) * units[0]) == products[1, 0])
-    (0.0, True)
+    >>> float(_gw_products(values, powers, n_lags=1, horizon=1)[2, 0])
+    0.0
     """
     current, instruments = _gw_factors(values, powers, n_lags, horizon)
-    scale = _root_mean_squares(_gw_unscaled_products(values, powers, n_lags, horizon))
     a, a_exponents = _significands(*current)
-    columns, units = [], []
-    for column, (b_values, b_powers) in enumerate(instruments):
+    columns, largest = [], []
+    for b_values, b_powers in instruments:
         b, b_exponents = _significands(b_values, b_powers)
         products, exponents = a * b, a_exponents + b_exponents
-        # The power of two that _products_over_largest_power takes the column relative to
-        largest = _largest_power(current[0] * b_values, current[1] + b_powers)
-        if largest is None:
-            columns.append(np.zeros(products.size, dtype=object))
-            units.append(Fraction(1))
-            continue
         nonzero = products != 0
+        if not np.any(nonzero):
+            columns.append(np.zeros(products.size, dtype=object))
+            largest.append(1)
+            continue
         lowest = int(np.min(exponents[nonzero]))
-        columns.append(products << np.where(nonzero, exponents - lowest, 0).astype(object))
-        units.append(Fraction(2) ** (lowest - largest) / Fraction(float(scale[column])))
-    return np.column_stack(columns), units
+        column = products << np.where(nonzero, exponents - lowest, 0).astype(object)
+        columns.append(column)
+        largest.append(max(abs(int(x)) for x in column))
+    return np.column_stack(columns), largest
 
 
 def _gw_factors(
@@ -2641,7 +2641,7 @@ def _uncentred_r_squared(products: np.ndarray) -> tuple[float, int]:
 def _gw_wald(
     products: np.ndarray,
     horizon: int,
-    exact: Callable[[], tuple[np.ndarray, list[Fraction]]] | None = None,
+    exact: Callable[[], tuple[np.ndarray, list[int]]] | None = None,
 ) -> tuple[float, bool, int, float]:
     """
     Wald statistic of Giacomini and White for forecasts ``horizon`` steps ahead.
@@ -2666,14 +2666,19 @@ def _gw_wald(
     on the directions kept, and the second returned value is ``True``.
 
     The decision and the statistic are those of exact arithmetic on the products as formed
-    (``exact``), along the directions kept: the basis that floating point chose, in the
-    coordinates of the columns divided by their root mean square as computed. They are first
+    (``exact``), along the directions kept. Where every direction is kept, the coordinates
+    do not matter. Where some are left out, which are depends on the coordinates, and the
+    directions are chosen again in coordinates shared by the loss differentials in every
+    unit into which they convert exactly: each column of exact products divided by its
+    largest, rounded once, then by its root mean square as computed. Such a change of unit
+    then changes neither the directions, nor the decision, nor the statistic. Both are first
     computed in floating point (``_gw_weighed``), in coordinates of mean square one along
     the directions kept, with a bound on each rounding: of the products, of the change of
     coordinates and of the sums. Where that bound does not settle the weights, or does not
-    put the statistic within ``2**-30`` of its own size of exact, both are computed in exact
-    arithmetic (``_gw_exact_wald``): on the products as integers, along the basis divided
-    exactly by the factor of each column (``_integer_basis``), and rounded once.
+    put the statistic within ``2**-30`` of its own size of exact, or the statistic is near
+    the largest float, both are computed in exact arithmetic (``_gw_exact_wald``): on the
+    products as integers, along the basis taken exactly into their coordinates
+    (``_integer_basis``), and rounded once.
 
     Parameters
     ----------
@@ -2682,9 +2687,8 @@ def _gw_wald(
     horizon : int
         The forecast horizon, at least 1.
     exact : callable, optional
-        Returns the products exactly, as integers and the factor that takes each column to
-        that of ``products`` (see ``_gw_exact_products``). Without it the products are
-        taken as exact.
+        Returns the products exactly, as integers, and the largest absolute integer of each
+        column (see ``_gw_exact_products``). Without it the products are taken as exact.
 
     Returns
     -------
@@ -2726,22 +2730,36 @@ def _gw_wald(
     n, q = products.shape
     eps = float(np.finfo(float).eps)
     _, singular, rows = np.linalg.svd(products, full_matrices=False)
-    varying = singular > max(n, q) * eps * singular[0]
+    cutoff = max(n, q) * eps * singular[0]
+    varying = singular > cutoff
     if not np.any(varying):
         return 0.0, False, 0, 0.0  # a loss differential of zero: nothing to weigh
+    integers: np.ndarray | None = None
+    units: list[Fraction] | None = None
+    if exact is not None and not np.all(singular > _GW_RECHOOSE * cutoff):
+        # A direction is left out, or nearly: choose the directions again in coordinates that
+        # every unit into which the data convert exactly shares. Each quotient is rounded once.
+        integers, largest = exact()
+        products = (integers / np.array(largest, dtype=object)).astype(float)
+        scale = _root_mean_squares(products)
+        products = products / scale
+        units = [Fraction(1, m) / Fraction(float(s)) for m, s in zip(largest, scale)]
+        _, singular, rows = np.linalg.svd(products, full_matrices=False)
+        varying = singular > max(n, q) * eps * singular[0]
     kept = singular[varying]
     rank = int(kept.size)
     # Along the directions kept, each of mean square one: there Gamma_0 is the identity.
     basis = rows[varying].T * (np.sqrt(n) / kept)
     # The coordinates are those of the exact products, each column divided exactly by its
-    # root mean square as computed, along the basis: the coordinates of the exact
-    # arithmetic below. The error of each, entry by entry: eps of each product where they
-    # were rounded (when formed, and when divided by their root mean square), gamma_q of
-    # the sum of the magnitudes of the terms of the matrix product, and for a product below
-    # the normal floats 2**-1074 times 2 sqrt(n) (it lost 2**-1075, and its column was
-    # divided by a root mean square of at least 1 / (2 sqrt(n))), with 2q * 2**-1074 for
-    # the underflow of the terms. The division by 1 - 2 gamma_q covers the rounding of the
-    # bound itself.
+    # root mean square as computed (and first by its largest, where the directions were
+    # chosen again), along the basis: the coordinates of the exact arithmetic below. The
+    # error of each, entry by entry: eps of each product where they were rounded twice
+    # (when formed or divided by the largest, and when divided by the root mean square),
+    # gamma_q of the sum of the magnitudes of the terms of the matrix product, and for a
+    # product below the normal floats 2**-1074 times 2 sqrt(n) (it lost 2**-1075 in each
+    # rounding, and its column was divided by a root mean square of at least
+    # 1 / (2 sqrt(n))), with 2q * 2**-1074 for the underflow of the terms. The division by
+    # 1 - 2 gamma_q covers the rounding of the bound itself.
     unit = eps / 2
     gamma_q = q * unit / (1 - q * unit)
     relative = gamma_q if exact is None else eps * (1 + eps) + gamma_q
@@ -2750,9 +2768,10 @@ def _gw_wald(
         2 * np.sqrt(n) * size.sum(axis=0) + 2 * q
     )
     weighing = _gw_weighed(products @ basis, error, horizon)
-    if weighing is not None:
+    if weighing is not None and weighing.statistic <= _GW_LARGEST:
         return weighing.statistic, weighing.used_bartlett, rank, weighing.r_squared
-    integers, units = (_as_integers(products), None) if exact is None else exact()
+    if integers is None:
+        integers = _as_integers(products) if exact is None else exact()[0]
     # Where every direction is kept, a basis changes neither the statistic nor the decision.
     weights = None if rank == q else _integer_basis(basis, units)
     statistic, used_bartlett, r_squared = _gw_exact_wald(integers, weights, horizon)
@@ -2761,26 +2780,31 @@ def _gw_wald(
 
 def _integer_basis(basis: np.ndarray, units: list[Fraction] | None) -> np.ndarray:
     """
-    ``diag(units) @ basis`` in exact arithmetic, times the positive integer that clears its
-    denominators: the basis in the coordinates of the integers of ``_gw_exact_products``.
+    ``diag(units) @ basis`` in exact arithmetic, each column times the positive integer that
+    clears its denominators: the basis in the coordinates of integers whose column ``c``
+    times ``units[c]`` is column ``c`` of the coordinates of ``basis``.
 
-    A positive factor changes neither the statistic nor the decision of ``_gw_exact_wald``.
-    Without ``units`` the basis is taken as it is.
+    The products along it are ``integers @ diag(units) @ basis``, each column times a
+    positive factor; such factors change neither the directions, nor the statistic, nor the
+    decision of ``_gw_exact_wald``. Without ``units`` the basis is taken as it is.
 
     Examples
     --------
     >>> import numpy as np
     >>> from fractions import Fraction
-    >>> _integer_basis(np.array([[0.5], [0.25]]), [Fraction(1, 3), Fraction(2)]).tolist()
-    [[1], [3]]
+    >>> basis = np.array([[0.5, 1.0], [0.25, 0.5]])
+    >>> _integer_basis(basis, [Fraction(1, 3), Fraction(2)]).tolist()
+    [[1, 1], [3, 3]]
     """
     q, r = basis.shape
-    entries = [
-        [Fraction(float(basis[c, j])) * (1 if units is None else units[c]) for j in range(r)]
-        for c in range(q)
-    ]
-    denominator = math.lcm(*(entry.denominator for row in entries for entry in row))
-    return np.array([[int(entry * denominator) for entry in row] for row in entries], dtype=object)
+    integer = np.zeros((q, r), dtype=object)
+    for j in range(r):
+        entries = [
+            Fraction(float(basis[c, j])) * (1 if units is None else units[c]) for c in range(q)
+        ]
+        denominator = math.lcm(*(entry.denominator for entry in entries))
+        integer[:, j] = [int(entry * denominator) for entry in entries]
+    return integer
 
 
 class _GWWeighing(NamedTuple):
@@ -2809,6 +2833,18 @@ _GW_ACCURACY = 2.0**-30
 # A form, or a bound on the smallest eigenvalue, below this goes to exact arithmetic: nearer
 # the smallest floats an underflow in the arithmetic of the bound could exceed it.
 _GW_SMALLEST = 2.0**-500
+
+# A statistic of floating point above this goes to exact arithmetic: within 2**-30 of its
+# own size of exact, it does not show whether the exact one is beyond the largest float.
+_GW_LARGEST = sys.float_info.max * (1 - 2.0**-28)
+
+# Where a singular value of the products is within this factor of the cutoff below which
+# its direction is left out, ``_gw_wald`` chooses the directions again in coordinates that
+# every exact change of unit shares. The products of two units differ from those
+# coordinates by a few units in the last place of each entry and of each column's scale,
+# far less than the margin: no unit keeps all directions where those coordinates leave
+# one out.
+_GW_RECHOOSE = 16
 
 
 def _gw_weighed(white: np.ndarray, error: np.ndarray, horizon: int) -> _GWWeighing | None:
@@ -3038,11 +3074,11 @@ def _certified_form(
     the trace of ``matrix`` (Theorems 8.5 and 10.3). A change ``phi`` of the matrix in norm
     changes the form by at most ``phi / sqrt(mu (mu - phi))`` times the geometric mean of
     the two forms; a change of the vector by ``delta`` changes the root of the form by at
-    most ``|delta| / sqrt(mu)``. An underflow in the solve changes the vector it solves for
-    by at most ``(k + 2 sqrt(d)) 2**-1075`` in each entry, ``d`` the largest diagonal entry,
-    and one in the form each square by ``2**-1075``. The errors compound: the root of the
-    exact form is within ``(1 + a)(1 + b)... - 1`` of the root computed, for the errors
-    ``a, b, ...`` of each step. A form or a ``mu`` below ``2**-500`` is not shown.
+    most ``|delta| / sqrt(mu)``. Underflow in the solve and in the sum of squares is allowed
+    for by ``_underflow_allowances``. The errors compound: the root of the exact form is
+    within ``(1 + a)(1 + b)... - 1`` of the root computed, for the errors ``a, b, ...`` of
+    each step. A form or a ``mu`` below ``2**-500`` is not shown, nor a bound that is not
+    a number.
 
     Examples
     --------
@@ -3090,7 +3126,7 @@ def _certified_form(
         except np.linalg.LinAlgError:
             return None
         mu = 0.75 * (estimate - norm - factoring - unit * largest)
-        if not mu > 1.0625 * lowest or not shown_above(mu):
+        if not mu >= _GW_SMALLEST or not mu > 1.0625 * lowest or not shown_above(mu):
             return None  # not positive definite, or not shown far enough from singular
     try:
         lower = np.linalg.cholesky(matrix)
@@ -3101,21 +3137,52 @@ def _certified_form(
     if not _GW_SMALLEST <= form < math.inf:
         return None  # near the smallest floats an underflow could exceed the bound
     gamma_k = gamma(k)
-    rho = phi / math.sqrt(mu * (mu - phi))
+    ratio = phi / mu  # below 2**-30: mu is at least 2**30 phi
+    rho = ratio / math.sqrt(1 - ratio)  # phi / sqrt(mu (mu - phi)), which can overflow
     above = (rho + rho * rho / (math.sqrt(rho * rho + 4) + 2)) / 2  # t - 1, t t' = 1
-    lost = math.sqrt(k) * (k + 2 * math.sqrt(largest)) * 2.0**-1075  # underflow in the solve
-    squares = 2 * k * 2.0**-1075 / form  # underflow in the sum of squares, relative to it
+    lost, squares = _underflow_allowances(k, largest, form)
     low = math.sqrt(form * (1 - squares) / (1 + gamma_k))  # at most the root of the form solved
-    eta = (float(np.sqrt(np.sum(deviation**2))) + lost) * (1 + above) / (math.sqrt(mu) * low)
+    # The length of the deviation, in a unit in which its squares neither overflow nor vanish
+    length = math.hypot(*(float(x) for x in deviation)) * (1 + 4 * unit)
+    eta = (length + lost) * (1 + above) / (math.sqrt(mu) * low)
     if not eta < 0.5:
         return None
     error = above
     for step in (eta / (1 - eta), (gamma_k + squares) / (1 - gamma_k - squares), unit):
         error = error + step + error * step  # (1 + error)(1 + step) - 1, without cancellation
     shortfall = error / (1 - gamma(4 * k + 64))  # the rounding of the steps of the bound
-    if (2 + shortfall) * shortfall > _GW_ACCURACY:
+    if not (2 + shortfall) * shortfall <= _GW_ACCURACY:
         return None
     return form
+
+
+def _underflow_allowances(k: int, largest: float, form: float) -> tuple[float, float]:
+    """
+    What underflow can cost the form of ``_certified_form``: the vector it solves for, and
+    the sum of the squares of its ``k`` entries, relative to ``form``.
+
+    A product or a sum that underflows is rounded by at most ``2**-1075``. The forward and
+    back substitution of a solve then moves each entry of the solution by at most
+    ``(k + 2 sqrt(d)) 2**-1075``, ``d`` the largest diagonal entry of the matrix, which is
+    ``sqrt(k) (k + 2 sqrt(d)) 2**-1075`` in length; each square and each addition of the
+    sum of squares moves it by at most ``2**-1075``, ``2 k 2**-1075`` in all. Both are
+    returned twice as large, as multiples of ``2**-1074`` (the smallest float, which is
+    ``2**-1075`` doubled), so that rounding cannot take one of at least that float below
+    its bound. One that is smaller is far below the rounding of the other steps of the
+    bound, which ``_certified_form`` allows for in its last step.
+
+    Examples
+    --------
+    For ``k = 4``, ``d = 1`` and a form of ``2**-500``: ``2 (4 + 2)`` and ``2 * 4 / 2**-500``
+    smallest floats.
+
+    >>> lost, squares = _underflow_allowances(4, 1.0, 2.0**-500)
+    >>> lost == 12 * 2.0**-1074, squares == 8 * 2.0**-574
+    (True, True)
+    """
+    lost = math.ldexp(math.sqrt(k) * (k + 2 * math.sqrt(largest)), -1074)
+    squares = math.ldexp(2 * k / form, -1074)
+    return lost, squares
 
 
 def _not_positive_definite(matrix: np.ndarray, bound: np.ndarray) -> bool:
@@ -3146,7 +3213,7 @@ def _not_positive_definite(matrix: np.ndarray, bound: np.ndarray) -> bool:
         + float(size @ (bound @ size))
         + (k + 1) ** 2 * 2.0**-1073
     ) / (1 - (count + 8) * unit)
-    return bool(value <= -allowance)
+    return bool(math.isfinite(allowance) and value <= -allowance)
 
 
 def _gw_exact_wald(
@@ -3156,8 +3223,8 @@ def _gw_exact_wald(
     The statistic, the choice of weights and the R-squared of ``_gw_wald``, exactly.
 
     ``products`` and ``basis``, where given, are Python integers: a positive factor for each
-    column of ``products``, or for all of ``basis``, changes neither the statistic nor the
-    decision. With ``W`` the products along ``basis``, ``b`` the sum of their rows, and
+    column of ``products`` or of ``basis`` changes neither the statistic nor the decision.
+    With ``W`` the products along ``basis``, ``b`` the sum of their rows, and
     ``P`` and ``S`` as in ``_gw_weighed`` (from cumulative sums, exact here), the matrix with
     unit weights is ``M = W'W + W'P + P'W``. Where it is positive definite, which
     elimination decides from the signs of its pivots, the statistic is ``b' M^-1 b``; where
@@ -3168,6 +3235,8 @@ def _gw_exact_wald(
 
     Raises
     ------
+    TypeError
+        If ``products`` or ``basis`` is not an array of Python integers (dtype object).
     numpy.linalg.LinAlgError
         If the columns of ``W`` are dependent in exact arithmetic, so that ``S'S`` is
         singular: ``_gw_wald`` keeps no direction whose singular value is near zero.
@@ -3183,32 +3252,41 @@ def _gw_exact_wald(
     >>> statistic == 32 / 14, used_bartlett, r_squared
     (True, True, 1.0)
     """
-    if basis is not None:
-        products = products @ basis
-    n, k = products.shape
+    if products.dtype != object or (basis is not None and basis.dtype != object):
+        raise TypeError("_gw_exact_wald takes Python integers, in arrays of dtype object")
+    n, q = products.shape
+
+    def along(matrix: np.ndarray) -> np.ndarray:
+        """``B' X B``: a matrix of the columns of ``products`` along ``basis``."""
+        return matrix if basis is None else np.asarray(basis.T @ matrix @ basis)
+
+    # The sums are formed on the columns of products, and only the q x q matrices taken
+    # along the basis, whose integers are long: W'W = B' (Z'Z) B, and so on.
     total = products.sum(axis=0)
+    if basis is not None:
+        total = basis.T @ total
     # cumulative[t] is the sum of the rows before row t, and the sum of all rows after n.
-    cumulative = np.zeros((n + horizon, k), dtype=object)
+    cumulative = np.zeros((n + horizon, q), dtype=object)
     cumulative[1 : n + 1] = np.cumsum(products, axis=0)
     cumulative[n + 1 :] = cumulative[n]
     rows = np.arange(n)
     before = cumulative[rows] - cumulative[np.maximum(rows - horizon + 1, 0)]
     gram = products.T @ products
     flow = products.T @ before
-    unit_form = _exact_form(gram + flow + flow.T, total)
+    unit_form = _exact_form(along(gram + flow + flow.T), total)
     if unit_form is not None:
         statistic, used_bartlett = unit_form, False
     else:
         ends = np.arange(1, n + horizon)
         windows = cumulative[ends] - cumulative[np.maximum(ends - horizon, 0)]
-        bartlett_form = _exact_form(windows.T @ windows, total)
+        bartlett_form = _exact_form(along(windows.T @ windows), total)
         if bartlett_form is None:
             raise np.linalg.LinAlgError(
                 "the products of instruments and loss differential along the directions "
                 "kept are dependent in exact arithmetic"
             )
         statistic, used_bartlett = horizon * bartlett_form, True
-    explained = _exact_form(gram, total)
+    explained = _exact_form(along(gram), total)
     if explained is None:
         raise np.linalg.LinAlgError(
             "the products of instruments and loss differential along the directions kept "
@@ -3276,18 +3354,24 @@ def _exact_form(matrix: np.ndarray, vector: np.ndarray) -> Fraction | None:
 
 def _rounded(value: Fraction) -> float:
     """
-    ``value``, at least zero, rounded once to the nearest float; infinity beyond the floats.
+    ``value``, at least zero, rounded once to the nearest float; infinity above the largest
+    float, including within half a unit of its last place above it, which would round to it.
 
     Examples
     --------
+    >>> import sys
     >>> from fractions import Fraction
     >>> _rounded(Fraction(1, 3)) == 1 / 3, _rounded(Fraction(2**1100))
     (True, inf)
+    >>> _rounded(Fraction(sys.float_info.max) + 1)
+    inf
     """
-    try:
-        return float(value)
-    except OverflowError:
+    if value > _LARGEST_FLOAT:
         return math.inf
+    return float(value)
+
+
+_LARGEST_FLOAT = Fraction(sys.float_info.max)
 
 
 def gw_test(
@@ -3406,10 +3490,15 @@ def gw_test(
     and uses the Bartlett weights 1 - j/h for that call, which give a positive
     definite matrix there. That choice, and the statistic to within 2**-30 of
     its size, are those of exact arithmetic on the loss differentials as
-    formed, along the directions kept, which floating point chooses. A
+    formed, along the directions kept, which floating point chooses. Where
+    a singular value is near the cutoff, it chooses them in coordinates that
+    every exact change of the unit of the errors shares (each column of exact
+    products divided by its largest, then by its root mean square), so that
+    such a change moves neither the directions nor the statistic. A
     statistic below the smallest normal float, 2**-1022, is the float nearest
-    to it; one beyond the largest float is infinity, with a warning, and its
-    p-value 0. Both are first computed in floating point, in coordinates of the
+    to it; one beyond the largest float is infinity, with a warning, and a
+    two-sided p-value of 0 (a one-sided one is 0 or 1, with the sign of the
+    mean). Both are first computed in floating point, in coordinates of the
     directions kept scaled so that Γ_0 is near the identity, with a bound on
     every rounding: of the products, of the change of coordinates and of the
     sums, entry by entry, so that two rows of which one is zero add nothing.
@@ -3688,8 +3777,8 @@ def gw_test(
     if math.isinf(gw_stat):
         warnings.warn(
             "GW test: the statistic is beyond the largest float, and is returned as "
-            "infinity with a p-value of 0: the mean of the products of instruments and loss "
-            "differential is that far from zero for their long-run covariance.",
+            "infinity: the mean of the products of instruments and loss differential is "
+            "that far from zero for their long-run covariance.",
             UserWarning,
             stacklevel=2,
         )

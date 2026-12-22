@@ -197,9 +197,14 @@ which floating point and exact arithmetic are compared (section 5).
   shown. Where neither is shown, the matrix and the statistic are computed in exact
   arithmetic and the statistic is rounded once: on the products as exact integers, formed
   from the significands and powers of two of the loss differentials, so that none is lost
-  however far apart their sizes, along the directions kept, each column divided exactly by
-  its root mean square as computed. Each earlier form of the weighing failed a case,
-  compared with exact arithmetic on the same errors; each case is now a test:
+  however far apart their sizes, along the directions kept. Where every direction is kept,
+  their coordinates do not matter. Where one is left out, or a singular value is within 16
+  times the cutoff, the directions are chosen again in coordinates that every exact change
+  of the unit of the errors shares: each column of exact products divided by its largest,
+  rounded once, then by its root mean square. The sums are formed on the columns of
+  integers, and only the `q × q` matrices taken along the basis. Each earlier form of the
+  weighing failed a case, compared with exact arithmetic on the same errors; each case is
+  now a test:
   - One bound for each column lost both directions of a series whose nonzero differentials are
     ten periods apart at `h = 10`, so that every lag covariance is zero: a statistic of 0
     (p = 1), where exact arithmetic gives 7 (p = 0.0302).
@@ -238,6 +243,20 @@ which floating point and exact arithmetic are compared (section 5).
     float was infinity without a warning, and a fixed multiple of the identity sent
     near-collinear products with ten lags to exact arithmetic, 440 ms for a call that now
     takes 29 ms. The eighth review found these.
+  - Through 510d8f1 the directions were chosen in each unit's products in floating point. A
+    series whose statistic rests on rows that cancel to about `2⁻¹⁰¹` gave Bartlett weights
+    and `1.6·10⁻¹²³` (p = 1) for its errors and for them times 2, 2.16 (p = 0.142) times 3,
+    and unit weights and 163 (p = `2.1·10⁻³⁷`) times 7; the eighth review's series gave 8
+    (p = 0.0047), and 1.20 (p = 0.273) times 3. Each now gives one statistic in the four
+    units, `5.1·10⁻⁸⁵` (p = 1) and 1.263 (p = 0.261). A statistic within half a unit of the
+    last place above the largest float was that float, without a warning; the warning gave a
+    p-value of 0 also to the one-sided alternative whose p-value is 1. The allowances for
+    underflow in the bound were `2.0**-1075`, which is zero; `μ(μ − φ)` overflowed above
+    `2⁵¹²`, which dropped the error of the matrix from the bound; and a multiple of the
+    identity from the estimate of the smallest eigenvalue was not held to `2⁻⁵⁰⁰`. With a
+    basis of fewer directions, exact arithmetic multiplied every row by it: a call on ten
+    values repeated a thousand times, with ten lags, took 1.96 s. The ninth review found
+    these.
 - **A decomposition that fails raises.** Through 2.5.0 a `LinAlgError` of the
   least-squares routine, which does not fail on singular matrices, returned a p-value of 1.0
   with a warning of a singular instrument matrix.
@@ -285,18 +304,23 @@ lags on 100 errors, have too few periods for the lags and raise.
 `gw_timing.py` times one call on two independent normal series, best of five, on one core of
 one machine, in milliseconds. The last column forces exact arithmetic (`--exact`) after the
 floating-point weighing, as a call that needs it pays both; at `h = 1` the weighing is not
-used, and the columns are the same path (`gw_timing_*.out`):
+used, and the columns are the same path (`gw_timing_*.out`). The last row is ten values
+repeated a thousand times, with ten lags at `h = 2` and absolute loss: its eleven products
+vary in ten directions, and every call reaches exact arithmetic along a basis of ten. At
+510d8f1, which multiplied every row by that basis, it took 1,986 ms
+(`gw_timing_510d8f1.out`):
 
 | n | h | `n_lags` | 2cfb9b5 | e33b73e | Now | Now, exact arithmetic |
 |---|---|---|---|---|---|---|
-| 250 | 1 | 1 | 0.285 | 0.285 | 0.282 | 0.286 |
-| 1,000 | 1 | 1 | 0.357 | 0.353 | 0.349 | 0.353 |
-| 250 | 4 | 1 | 0.415 | 0.524 | 0.544 | 1.088 |
-| 1,000 | 4 | 1 | 0.521 | 0.710 | 0.670 | 2.085 |
-| 2,000 | 12 | 1 | 0.862 | 1.577 | 0.828 | 3.399 |
-| 2,000 | 12 | 10 | 3.024 | 7.914 | 4.039 | 70.896 |
-| 10,000 | 30 | 10 | 29.072 | 87.504 | 21.356 | 285.120 |
-| 10,000 | 100 | 1 | 11.368 | 32.298 | 2.113 | 14.906 |
+| 250 | 1 | 1 | 0.285 | 0.285 | 0.284 | 0.290 |
+| 1,000 | 1 | 1 | 0.357 | 0.353 | 0.351 | 0.359 |
+| 250 | 4 | 1 | 0.415 | 0.524 | 0.549 | 1.058 |
+| 1,000 | 4 | 1 | 0.521 | 0.710 | 0.673 | 2.162 |
+| 2,000 | 12 | 1 | 0.862 | 1.577 | 0.830 | 3.604 |
+| 2,000 | 12 | 10 | 3.024 | 7.914 | 3.952 | 70.780 |
+| 10,000 | 30 | 10 | 29.072 | 87.504 | 20.891 | 294.881 |
+| 10,000 | 100 | 1 | 11.368 | 32.298 | 2.108 | 16.623 |
+| 10,000, ten values repeated | 2 | 10 | — | — | 404.882 | 408.091 |
 
 ## Not measured
 
@@ -309,7 +333,8 @@ used, and the columns are the same path (`gw_timing_*.out`):
 - Which directions of the products are kept is decided in floating point, from the singular
   values at a relative tolerance of `max(n, q)·ε`, as `np.linalg.lstsq` decides a rank; the
   comparisons with exact arithmetic start from those directions. Where a direction is left
-  out, the statistic is exact along the direction kept as floating point computed it, and
-  so is the root mean square of each column. A statistic that rests on a cancellation at the
-  level of their rounding can change with the unit of the errors: the series of the eighth
-  review gives 8 for its errors and for them times 2 or 7, and 1.20 for them times 3.
+  out, the statistic is exact along the direction kept as floating point computed it, in
+  coordinates that every exact change of the unit of the errors shares. A statistic that
+  rests on a cancellation at the level of the rounding of the loss differentials changes
+  where the errors change in their last digits: the series of the eighth review gives 1.263
+  for its errors times 1, 2, 3 or 7, and 8.0 times 0.1, which rounds them.

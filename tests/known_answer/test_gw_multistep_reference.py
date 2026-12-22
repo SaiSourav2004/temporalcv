@@ -27,7 +27,7 @@ import warnings
 from collections import Counter
 from collections.abc import Sequence
 from fractions import Fraction
-from typing import Any, Literal
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -36,6 +36,7 @@ from scipy import stats
 from temporalcv import statistical_tests
 from temporalcv.statistical_tests import (
     GWTestResult,
+    _certified_form,
     _gw_differential,
     _gw_exact_wald,
     _gw_products,
@@ -1109,67 +1110,155 @@ class TestTheExactArithmeticIsThatOfTheLossDifferentials:
         assert exact == Fraction(4) ** power / (2 + Fraction(4) ** power)
         assert result.statistic == float(exact) == expected
 
-    def test_a_statistic_beyond_the_floats_warns(self) -> None:
-        d = [0.0, 0.0, 2.0, -1.0, 1.0, 0.0, 0.0, 2.0**-511] + [0.0] * 44
+    U = 2.0**-47
+    BEFORE = [1 - 2 * U, 1 + 2 * U, 1 + U, -1 + U, 0.0, 0.0]
+    CANCELLING = {
+        "eighth review": BEFORE + [2.0**-104, 0.0, 0.0] * 8 + [0.0] * 25,
+        "ninth review": BEFORE + [23 * 2.0**-106, -46 * 2.0**-106, 23 * 2.0**-106] + [0.0] * 71,
+    }
 
-        exact, _ = statistic_of_rows(products_of([Fraction(x) for x in d], 2, 1), 2)
-        result, caught = self.call(d, 2)
-
-        assert exact > sys.float_info.max
-        assert result.statistic == math.inf and result.pvalue == 0.0
-        assert any("beyond the largest float" in message for message in caught)
-
-    @pytest.mark.parametrize("factor", [1.0, 3.0, 7.0])
-    def test_along_the_directions_kept_the_statistic_is_exact(
-        self, monkeypatch: pytest.MonkeyPatch, factor: float
-    ) -> None:
+    @pytest.mark.parametrize("case", sorted(CANCELLING))
+    def test_the_directions_are_chosen_in_coordinates_every_unit_shares(self, case: str) -> None:
         """
         Two columns of products that differ by about ``2**-45`` of their size, so that one
         direction is kept, along which the first rows cancel but for about ``2**-101``: the
-        statistic rests on the direction that floating point chose. Exact arithmetic follows
-        it, divided exactly by the root mean square of each column. Through the seventh
-        review that division was rounded, and the unit 7 moved the statistic from 8 to 0.17.
-        In other units the statistic may still differ, with the direction chosen.
+        statistic rests on the direction chosen. It is chosen in coordinates that the units
+        1, 2, 3 and 7 share, into which these differentials convert exactly: each column of
+        exact products divided by its largest, rounded once, then by its root mean square.
+        Along it the statistic is exact, here from this file's own arithmetic, and the same
+        in every unit. Through the eighth review the direction was chosen in each unit's
+        products in floating point: in the ninth review's case the unit 7 gave unit weights
+        and a statistic of 163 (p 2.1e-37), where the units 1 and 2 gave Bartlett weights and
+        1.6e-123 (p 1).
         """
-        seen: dict[str, Any] = {}
-        exact_products = statistical_tests._gw_exact_products
-        integer_basis = statistical_tests._integer_basis
-
-        def products(*args: Any) -> Any:
-            seen["products"] = exact_products(*args)
-            return seen["products"]
-
-        def basis(*args: Any) -> Any:
-            seen["float basis"] = args[0]
-            seen["basis"] = integer_basis(*args)
-            return seen["basis"]
-
-        monkeypatch.setattr(statistical_tests, "_gw_exact_products", products)
-        monkeypatch.setattr(statistical_tests, "_integer_basis", basis)
-        u = 2.0**-47
-        d = [1 - 2 * u, 1 + 2 * u, 1 + u, -1 + u, 0.0, 0.0] + [2.0**-104, 0.0, 0.0] * 8
-        d = [factor * x for x in d + [0.0] * 25]
-
-        result, _ = self.call(d, 2)
-
-        integers, units = seen["products"]
-        weights, float_basis = seen["basis"], seen["float basis"]
-        q, r = weights.shape
-        ratio = Fraction(int(weights[0, 0])) / (units[0] * Fraction(float(float_basis[0, 0])))
-        assert result.q == r == 1 and q == 2 and ratio > 0
-        for c in range(q):
-            assert Fraction(int(weights[c, 0])) == ratio * units[c] * Fraction(
-                float(float_basis[c, 0])
-            )
-        rows = [
-            [sum(Fraction(int(integers[s, c])) * int(weights[c, 0]) for c in range(q))]
-            for s in range(integers.shape[0])
+        d = self.CANCELLING[case]
+        exact = products_of([Fraction(x) for x in d], 2, 1)
+        largest = [max(abs(row[c]) for row in exact) for c in range(2)]
+        shared = np.array([[float(row[c] / largest[c]) for c in range(2)] for row in exact])
+        scale = np.sqrt(np.mean(shared**2, axis=0))
+        n = len(exact)
+        _, singular, rows = np.linalg.svd(shared / scale, full_matrices=False)
+        kept = singular > n * np.finfo(float).eps * singular[0]
+        basis = rows[kept].T * (np.sqrt(n) / singular[kept])
+        along = [
+            [
+                sum(
+                    row[c] / largest[c] / Fraction(float(scale[c])) * Fraction(float(basis[c, 0]))
+                    for c in range(2)
+                )
+            ]
+            for row in exact
         ]
-        statistic, fell_back = statistic_of_rows(rows, 2)
-        assert not fell_back
-        assert result.statistic == float(statistic)
-        if factor == 1.0:
-            assert result.statistic == 8.0
+        expected, fell_back = statistic_of_rows(along, 2)
+
+        results = [self.call([factor * x for x in d], 2) for factor in (1.0, 2.0, 3.0, 7.0)]
+
+        assert kept.tolist() == [True, False]
+        for result, caught in results:
+            assert result.q == 1
+            assert result.statistic == float(expected)
+            assert any("Bartlett weights are used" in message for message in caught) == fell_back
+        assert len({result.pvalue for result, _ in results}) == 1
+
+    @pytest.mark.parametrize(
+        "d",
+        [
+            [0.0, 0.0, 2.0, -1.0, 1.0, 0.0, 0.0, 2.0**-511] + [0.0] * 44,
+            [0.0, 0.0, 2.0, -1.0, 1.0, 0.0, 0.0, 2.0**-511, 0.0, 0.0, 5 * 2.0**-540] + [0.0] * 41,
+        ],
+        ids=["far beyond", "within half a unit"],
+    )
+    def test_a_statistic_beyond_the_floats_is_infinite_with_either_p_value(
+        self, d: list[float]
+    ) -> None:
+        """
+        A statistic beyond the largest float is infinity, with a warning, also where it is
+        within half a unit of the last place of that float, to which it would round: through
+        the ninth review that one was returned as the largest float, without a warning. Its
+        two-sided p-value is 0 and its one-sided ones 0 and 1, with the sign of the mean; the
+        warning gives none.
+        """
+        exact, _ = statistic_of_rows(products_of([Fraction(x) for x in d], 2, 1), 2)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+        pvalues, caught = {}, []
+        for alternative in ("two-sided", "less", "greater"):
+            with warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always")
+                result = gw_test(e1, e2, loss="absolute", horizon=2, alternative=alternative)
+            assert result.statistic == math.inf
+            pvalues[alternative] = result.pvalue
+            caught += [str(w.message) for w in seen if "beyond the largest float" in str(w.message)]
+
+        assert exact > sys.float_info.max
+        assert pvalues == {"two-sided": 0.0, "less": 1.0, "greater": 0.0}
+        assert len(caught) == 3 and not any("p-value" in message for message in caught)
+        if len(d) > 52:
+            assert float(exact) == sys.float_info.max
+
+
+class TestTheBoundsOfFloatingPoint:
+    """The bounds by which ``_gw_weighed`` shows a statistic, from the ninth review."""
+
+    @pytest.mark.parametrize("size", [2.0**-200, 1.0, 2.0**600])
+    def test_the_bound_is_the_same_at_every_size(self, size: float) -> None:
+        """
+        A 1 x 1 matrix known to ``6e-10`` of itself, and a vector to ``3e-10``: the form of
+        the exact ones is known to about ``1.2e-9``, more than ``2**-30``, and is not shown.
+        Through the ninth review ``mu (mu - phi)`` overflowed above ``2**512``, which dropped
+        the error of the matrix from the bound, and at ``2**600`` the form was shown. Known
+        to ``1e-12`` and exactly, it is shown at every size.
+        """
+        root = math.sqrt(size)
+
+        loose = _certified_form(
+            np.array([[size]]),
+            np.array([[size * 6e-10]]),
+            np.array([root]),
+            np.array([root * 3e-10]),
+        )
+        tight = _certified_form(
+            np.array([[size]]), np.array([[size * 1e-12]]), np.array([root]), np.zeros(1)
+        )
+
+        assert loose is None
+        assert tight == 1.0
+
+    def test_a_bound_on_the_eigenvalue_below_the_smallest_shown_is_not_used(self) -> None:
+        """
+        Where the first shift fails, three quarters of an estimate of the smallest eigenvalue
+        replace it. Through the ninth review that replacement was not held to ``2**-500``,
+        below which an underflow could exceed the bound: ``2**-501`` known to ``2**-532``
+        gave the form 2. Exact arithmetic now weighs it.
+        """
+        form = _certified_form(
+            np.array([[2.0**-501]]), np.array([[2.0**-532]]), np.array([2.0**-250]), np.zeros(1)
+        )
+
+        assert form is None
+
+    def test_underflow_is_allowed_for(self) -> None:
+        """Through the ninth review the allowances were ``2.0**-1075``, which is zero."""
+        lost, squares = statistical_tests._underflow_allowances(1, 0.0, 1.0)
+
+        assert 2.0**-1075 == 0.0
+        assert lost == 2.0**-1074 and squares == 2.0**-1073
+
+    def test_an_infinite_allowance_shows_nothing(self) -> None:
+        """
+        A matrix of ``-1e308`` overflows ``x' M x`` to minus infinity, and the allowance for
+        its rounding to infinity: no direction of negative curvature is shown. Through the
+        ninth review minus infinity was found below minus infinity, and the matrix not
+        positive definite whatever its bound. Below the overflow it is shown.
+        """
+        with np.errstate(over="ignore"):
+            for bound in (np.zeros((2, 2)), np.full((2, 2), np.inf)):
+                assert not statistical_tests._not_positive_definite(np.full((2, 2), -1e308), bound)
+        assert statistical_tests._not_positive_definite(np.full((2, 2), -1e300), np.zeros((2, 2)))
+
+    def test_exact_arithmetic_takes_only_integers(self) -> None:
+        """Floats would be truncated by the exact elimination: they raise instead."""
+        with pytest.raises(TypeError, match="Python integers"):
+            _gw_exact_wald(np.array([[1.5, 2.0], [2.0, 1.0]]), None, 2)
 
 
 class TestTheDirectionIsThatOfThePeriodsTested:

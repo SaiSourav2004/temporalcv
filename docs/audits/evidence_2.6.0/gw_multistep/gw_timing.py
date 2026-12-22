@@ -11,10 +11,15 @@ the best of five repeats of as many calls as take about 0.3 seconds, divided by 
 number. With ``--exact`` every call at a horizon runs the floating-point weighing
 (``_gw_weighed``) and then discards its result, so that it also weighs the products in
 exact arithmetic (``_gw_exact_wald``): the cost of a call that needs exact arithmetic. The
-script checks that each such call reached exact arithmetic. Every product varies in these
-series, so exact arithmetic works on the products themselves, not along a basis of fewer
-directions. Times depend on the machine; compare those of one run with another on the same
-one.
+script counts the calls of exact arithmetic and stops unless every call it timed made one.
+Every product varies in these series, so exact arithmetic works on the products themselves,
+not along a basis of fewer directions.
+
+The last line times a series whose products vary in fewer directions than there are
+products: ten values, repeated a thousand times, at horizon 2 with ten lags. Its calls reach
+exact arithmetic without ``--exact``, along a basis of ten directions (the case of the ninth
+review, which took 1.96 seconds a call at commit 510d8f1). Times depend on the machine;
+compare those of one run with another on the same one.
 """
 
 from __future__ import annotations
@@ -52,16 +57,39 @@ def time_cases(calls: Counter[str], exact: bool) -> None:
         def call(e1: np.ndarray = e1, e2: np.ndarray = e2, h: int = horizon, k: int = lags) -> None:
             statistical_tests.gw_test(e1, e2, n_lags=k, horizon=h)
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            before = calls["exact"]
-            call()
-            if exact and horizon > 1 and calls["exact"] == before:
-                raise SystemExit(f"n={n} h={horizon}: the call did not reach exact arithmetic")
-            once = min(timeit.repeat(call, number=1, repeat=3))
-            number = max(1, int(0.3 / max(once, 1e-6)))
-            best = min(timeit.repeat(call, number=number, repeat=5)) / number
+        best, made = best_time(call, calls)
+        if exact and horizon > 1 and made["exact"] != made["calls"]:
+            raise SystemExit(
+                f"n={n} h={horizon}: {made['exact']} of {made['calls']} calls reached exact "
+                "arithmetic"
+            )
         print(f"n={n:>6} h={horizon:>3} n_lags={lags:>2}: {best * 1e3:9.3f} ms")
+
+
+def best_time(call: Any, calls: Counter[str]) -> tuple[float, Counter[str]]:
+    """The best time of one call, and the number of calls made and of exact arithmetic."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        before = calls["exact"]
+        call()
+        once = min(timeit.repeat(call, number=1, repeat=3))
+        number = max(1, int(0.3 / max(once, 1e-6)))
+        best = min(timeit.repeat(call, number=number, repeat=5)) / number
+    return best, Counter(calls=1 + 3 + 5 * number, exact=calls["exact"] - before)
+
+
+def time_fewer_directions(calls: Counter[str]) -> None:
+    """Print the time of one call on products that vary in fewer directions than there are."""
+    d = np.tile(1 + 1e-8 * np.random.default_rng(124).standard_normal(10), 1000)
+    e1, e2 = np.where(d > 0, d, 0.0), np.where(d < 0, -d, 0.0)
+
+    def call() -> None:
+        statistical_tests.gw_test(e1, e2, n_lags=10, loss="absolute", horizon=2)
+
+    best, made = best_time(call, calls)
+    if made["exact"] != made["calls"]:
+        raise SystemExit(f"{made['exact']} of {made['calls']} calls reached exact arithmetic")
+    print(f"ten values repeated, n=10000 h=2 n_lags=10, absolute loss: {best * 1e3:9.3f} ms")
 
 
 def main() -> None:
@@ -73,26 +101,29 @@ def main() -> None:
         raise SystemExit("--exact needs a tree with _gw_weighed and _gw_exact_wald")
     digest = hashlib.sha256(Path(statistical_tests.__file__).read_bytes()).hexdigest()[:16]
     print(f"sha256 of the statistical_tests.py that was imported: {digest}")
-    if not exact:
-        time_cases(calls, exact)
-        return
-    weighed = statistical_tests._gw_weighed
-    exact_wald = statistical_tests._gw_exact_wald
+    weighed = getattr(statistical_tests, "_gw_weighed", None)
+    exact_wald = getattr(statistical_tests, "_gw_exact_wald", None)
 
-    def discarded(*args: Any) -> None:
-        weighed(*args)  # the floating-point attempt, as a call that needs exact arithmetic
+    def discarded(*args: Any, **kwargs: Any) -> None:
+        weighed(*args, **kwargs)  # the floating-point attempt, as a call that needs exact
 
-    def counted(*args: Any) -> Any:
+    def counted(*args: Any, **kwargs: Any) -> Any:
         calls["exact"] += 1
-        return exact_wald(*args)
+        return exact_wald(*args, **kwargs)
 
-    statistical_tests._gw_weighed = discarded
-    statistical_tests._gw_exact_wald = counted
+    if exact_wald is not None:
+        statistical_tests._gw_exact_wald = counted
+    if exact:
+        statistical_tests._gw_weighed = discarded
     try:
         time_cases(calls, exact)
+        if exact_wald is not None:
+            time_fewer_directions(calls)
     finally:
-        statistical_tests._gw_weighed = weighed
-        statistical_tests._gw_exact_wald = exact_wald
+        if weighed is not None:
+            statistical_tests._gw_weighed = weighed
+        if exact_wald is not None:
+            statistical_tests._gw_exact_wald = exact_wald
 
 
 if __name__ == "__main__":
