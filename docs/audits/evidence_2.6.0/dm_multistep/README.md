@@ -16,17 +16,23 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     the losses. Each error is taken as known to one unit in its last place. The loss
     differential of a period is then known to `6ε(e1² + e2²)` with squared loss and to
     `2ε(|e1| + |e2|)` with absolute loss (ε = 2⁻⁵²), and exactly where the two errors are
-    equal in size. The threshold `T` is the largest change those uncertainties could make to
-    the sum, bounded through the Cauchy–Schwarz inequality. The rounding of the function's own
-    arithmetic is bounded separately (`R`), and where the computed sum is within `R` of `T`
-    the sum is computed again in exact integer arithmetic.
+    equal in size. The threshold `T` is how far those uncertainties could lower the sum: a
+    bound through the Cauchy–Schwarz inequality, and where that does not settle the sign, a
+    bound through the gradient of the sum, which is far closer for a series that alternates.
+    A Bartlett sum is a positive semidefinite form, which the second-order part of a change
+    can raise but not lower. The rounding of the function's own arithmetic is bounded
+    separately (`R`).
+    Where the computed sum is within `R` of `T`, or `R` is more than 2⁻²⁰ of the sum, the
+    sum is computed again in exact integer arithmetic.
   - The loss differential is computed as `(e1 − e2)(e1 + e2)` for squared loss, after the
     errors are divided by a power of two: equal losses give exactly zero, in any unit.
   - Series built to cancel or to sit at the threshold are pinned in
     `tests/known_answer/test_dm_multistep_reference.py`: an exact zero in eight units, a long-run
     variance of 1/16 beside a variance of 4.4e12 (used), a zero that the rounded mean made positive,
     a sum that one unit in the last place moves past zero, losses that differ only in their
-    last digits, and the same decision in another unit and in reversed time.
+    last digits, the same decision in another unit and in reversed time, differentials far
+    below the errors whose variation the errors still fix, and errors at both ends of the
+    floats.
   - `compute_dm_influence` uses the same differential and the same variance.
 
 ## 1. Rejection rates when the hypothesis holds

@@ -442,6 +442,107 @@ class TestTheDecisionIsTheDatas:
         assert math.isfinite(result.statistic)
 
 
+class TestAVariationTheDataResolveIsUsed:
+    """
+    A differential far smaller than the errors, whose variation the errors still fix.
+
+    Each error is known to one unit in its last place, so each value of the differential
+    to about ``eps`` times the errors. Where those intervals leave no doubt about the
+    sign of the sum, the sum is used, as it is for the same differential at errors of 0.
+    """
+
+    @pytest.mark.parametrize("size", [2.0**40, 2.0**44])
+    def test_an_alternating_differential_far_below_the_errors(self, size: float) -> None:
+        """
+        Errors of size + 1 and size + 3 in turn against size: a differential of 1, 3, 1, ...
+
+        With unit weights at h = 2 the sum is -98 (32 times the long-run variance), and
+        the Bartlett weights give 1. Every value is known to within 2**-10 at 2**40 and
+        2**-6 at 2**44, which cannot carry the Bartlett sum to zero: the Bartlett weights
+        are used, as for the same differential at errors of 0.
+        """
+        e1, e2 = np.tile([size + 1, size + 3], 50), np.full(100, size)
+        differential = np.tile([1.0, 3.0], 50).tolist()
+
+        with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+            result = dm_test(e1, e2, h=2, loss="absolute")
+
+        assert 100 * exact_long_run(differential, 2) == -98
+        assert 100 * exact_long_run(differential, 2, weights="bartlett") == 1
+        expected = exact_statistic(differential, 2, weights="bartlett")
+        assert result.statistic == pytest.approx(expected, rel=1e-9)
+
+    @pytest.mark.parametrize("n", [4_000, 200_000])
+    def test_many_values_that_alternate_far_below_the_errors(self, n: int) -> None:
+        """
+        Errors of 2**46 + 1 and 2**46 + 3 in turn against 2**46, each value known to 1/16.
+
+        The Bartlett sum is 1 at every n. A bound on how far it can move that counts
+        the second-order term, 2 * n / 256, passes 1 at n = 4,000, and a bound on the
+        rounding of ``K c`` by cumulative sums, near 16 * n**3 * eps / 16, at n = 200,000.
+        Neither can lower the sum: the statistic is that of the same differential at
+        errors of 0, 2 * n with the correction of Harvey, Leybourne and Newbold.
+        """
+        size = 2.0**46
+        e1, e2 = np.tile([size + 1, size + 3], n // 2), np.full(n, size)
+
+        with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+            result = dm_test(e1, e2, h=2, loss="absolute")
+
+        expected = 2 * n * math.sqrt((n - 3 + 2 / n) / n)
+        assert result.statistic == pytest.approx(expected, rel=1e-9)
+
+    def test_values_whose_intervals_do_not_touch_vary(self) -> None:
+        """
+        Errors of 2**50 + 1 and 2**50 + 9 in turn against 2**50: 1, 9, 1, ... each within 1.
+
+        The intervals [0, 2] and [8, 10] do not meet, so the differential varies, and both
+        variances are used.
+        """
+        size = 2.0**50
+        e1, e2 = np.tile([size + 1, size + 9], 20), np.full(40, size)
+        at_zero = np.tile([1.0, 9.0], 20), np.zeros(40)
+
+        for method in ("hac", "self_normalized"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                result = dm_test(e1, e2, loss="absolute", variance_method=method)
+            reference = dm_test(*at_zero, loss="absolute", variance_method=method)
+            assert result.statistic == pytest.approx(reference.statistic, rel=1e-12)
+        assert result.statistic == pytest.approx(70.710678, rel=1e-6)
+
+    def test_a_variance_that_is_used_is_accurate(self) -> None:
+        """
+        A sum of 2 * a**2 under terms near 2, with a = 2**-21 + 2**-33, at h = 2.
+
+        Rounding the sum of squares near 2 loses about 5e-4 of 2 * a**2. The rounding is
+        within the threshold, but more than 2**-20 of the sum: the sum is computed exactly.
+        """
+        a = 2.0**-21 + 2.0**-33
+        d = 2.0**-25 + np.r_[1.0, -1.0, 0.0, a, 0.0, -a, np.zeros(26)]
+        e1, e2 = errors_with_absolute_loss_differential(d.tolist())
+
+        result = dm_test(e1, e2, h=2, loss="absolute")
+
+        assert 32 * exact_long_run(d.tolist(), 2) == 2 * Fraction(a) ** 2
+        assert result.statistic == pytest.approx(exact_statistic(d.tolist(), 2), rel=1e-9)
+
+    def test_identical_forecasts_need_no_exact_mean(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A differential of zeros is its own mean: no sum of all the values is formed."""
+
+        def refuse(values: object) -> float:
+            raise AssertionError("math.fsum was called")
+
+        e = np.random.default_rng(7).standard_normal(1000)
+        monkeypatch.setattr(math, "fsum", refuse)
+
+        with pytest.warns(UserWarning, match="variance is non-positive"):
+            result = dm_test(e, e.copy())
+
+        assert math.isnan(result.statistic)
+        assert result.mean_loss_diff == 0.0
+
+
 class TestLossesThatDifferInTheirLastDigits:
     """
     Two error series that differ by about one unit in their last place.
@@ -602,6 +703,44 @@ class TestTheUnitOfTheErrors:
         assert result.statistic == pytest.approx(
             dm_test(e1, e2, loss="absolute").statistic, rel=1e-12
         )
+
+    def test_products_that_vanish_beside_equal_errors(self) -> None:
+        """
+        Errors of 2**-550 against 0 after one period of equal errors of 2**-100.
+
+        Every product (e1 - e2) * (e1 + e2) of the 29 periods is 2**-1100, below the
+        smallest float. The differential is 0 and then 29 values of one size, as at any
+        unit: a statistic of 29.
+        """
+        e1, e2 = np.r_[2.0**-100, np.full(29, 2.0**-550)], np.r_[2.0**-100, np.zeros(29)]
+
+        result = dm_test(e1, e2)
+
+        scaled = dm_test(e1 * 2.0**100, e2 * 2.0**100)
+        reference = dm_test(np.r_[0.0, np.ones(29)], np.zeros(30))
+        assert (result.statistic, result.pvalue) == (scaled.statistic, scaled.pvalue)
+        assert (result.statistic, result.pvalue) == (reference.statistic, reference.pvalue)
+        assert result.statistic == pytest.approx(29.0, rel=1e-12)
+
+    @pytest.mark.parametrize(
+        ("first", "second", "factor"),
+        [
+            (np.tile([1.2e308, 1.4e308], 15), np.full(30, 1e308), 2.0**-600),
+            (np.tile([3.0, 5.0], 15) * 2.0**-1070, np.full(30, 2.0**-1070), 2.0**1000),
+        ],
+        ids=["near the largest float", "among the subnormal floats"],
+    )
+    def test_absolute_losses_at_the_ends_of_the_floats(
+        self, first: np.ndarray, second: np.ndarray, factor: float
+    ) -> None:
+        """The sum |e1| + |e2| of the uncertainty overflowed, and eps times it vanished."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = dm_test(first, second, loss="absolute")
+
+        moved = dm_test(first * factor, second * factor, loss="absolute")
+        assert result.statistic == pytest.approx(moved.statistic, rel=1e-12)
+        assert result.statistic == pytest.approx(16.155494, rel=1e-6)
 
 
 class TestTheHorizonIsAWholeNumber:

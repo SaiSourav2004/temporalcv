@@ -144,33 +144,47 @@ def read_hex_columns(path: Path) -> list[tuple[str, str, str, str]]:
         ]
 
 
-def install(source: Path, names: tuple[str, ...]) -> None:
+def install(source: Path, names: tuple[str, ...], target: Path = HERE) -> None:
     """
-    Copy the named files from ``source`` next to this script, replacing what is there.
+    Copy the named files from ``source`` into ``target``, replacing what is there.
 
-    Each file is first copied to a new file of a unique name in this folder, and only
-    when all copies have succeeded is each renamed over its target. A copy that fails
-    leaves every committed file whole and removes the copies. A rename does not write,
-    but three renames are not one step: a failure between them would leave some files
-    old and some new, and the comparison with R would show it.
+    Each file is first copied to a new file of a unique name in ``target``, with the
+    permissions of the file it replaces, and only when all copies have succeeded is each
+    renamed over its target. A copy that fails leaves every committed file whole. A
+    rename does not write, but three renames are not one step: a failure between them
+    would leave some files old and some new, and the comparison with R would show it.
+    Copies not renamed are removed in every case.
 
     Examples
     --------
-    >>> install(Path("."), ())  # nothing to copy
+    >>> import os, tempfile
+    >>> source, target = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    >>> _ = (source / "a.txt").write_text("new"), (target / "a.txt").write_text("old")
+    >>> os.chmod(target / "a.txt", 0o644)
+    >>> install(source, ("a.txt",), target)
+    >>> (target / "a.txt").read_text(), oct((target / "a.txt").stat().st_mode & 0o777)
+    ('new', '0o644')
+    >>> sorted(path.name for path in target.iterdir())
+    ['a.txt']
     """
-    copies: list[tuple[Path, str]] = []
+    copies: list[tuple[Path, Path]] = []
     try:
         for name in names:
-            handle, path = tempfile.mkstemp(prefix=f".{name}.", suffix=".new", dir=HERE)
+            handle, path = tempfile.mkstemp(prefix=f".{name}.", suffix=".new", dir=target)
             os.close(handle)
-            copies.append((Path(path), name))
+            copies.append((Path(path), target / name))
             shutil.copyfile(source / name, path)
-    except BaseException:
+            if (target / name).exists():
+                shutil.copymode(target / name, path)
+            else:  # mkstemp makes the file readable by its owner only
+                umask = os.umask(0)
+                os.umask(umask)
+                os.chmod(path, 0o666 & ~umask)
+        for path, destination in copies:
+            path.replace(destination)
+    finally:
         for path, _ in copies:
             path.unlink(missing_ok=True)
-        raise
-    for path, name in copies:
-        path.replace(HERE / name)
 
 
 def main() -> int:

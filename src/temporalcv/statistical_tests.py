@@ -685,7 +685,9 @@ def _each_uncertainty(
             size = first * first + second * second
             uncertainty = np.ldexp(6.0 * eps * size, 2 * unit - exponent)
         else:
-            uncertainty = np.ldexp(2.0 * eps * (first + second), -exponent)
+            # 2 * eps = 2**-51, applied with the change of unit so that nothing overflows
+            # or vanishes before the sum
+            uncertainty = np.ldexp(first, -exponent - 51) + np.ldexp(second, -exponent - 51)
         np.copyto(uncertainty, 0.0, where=equal)  # also where the scaling overflowed
     return np.asarray(uncertainty)
 
@@ -715,9 +717,9 @@ def _quick_squared_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _
         largest_square += _largest_magnitude(total, "e1 + e2") ** 2
         raw *= total
     largest = _largest_magnitude(raw, "the differential")
-    if largest == 0.0:
+    if largest == 0.0 and np.array_equal(np.abs(errors_1), np.abs(errors_2)):
         return _Differential(raw, 0, 0.0, 0.0, lambda: np.zeros(n))
-    if largest < 2.0**-900:
+    if largest < 2.0**-900:  # also every product vanished where |e1| != |e2|
         return None
     scale = math.frexp(largest)[1]
     with np.errstate(under="ignore"):
@@ -807,18 +809,26 @@ def _absolute_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Diffe
     eps = float(np.finfo(float).eps)
     raw = np.abs(errors_1)
     second = np.abs(errors_2)
-    with np.errstate(over="ignore"):
-        sizes = (float(raw.sum()) + float(second.sum())) * (1.0 + 2.0 * n * eps)
-    largest_size = (float(raw.max(initial=0.0)) + float(second.max(initial=0.0))) * (1.0 + eps)
+    top_1, top_2 = float(raw.max(initial=0.0)), float(second.max(initial=0.0))
+    # The sum of the sizes, in a unit 2**unit where it cannot overflow
+    unit = 0
+    if n * max(top_1, top_2) >= 2.0**1000:
+        unit = math.frexp(max(top_1, top_2))[1]
+        sizes = float(np.ldexp(raw, -unit).sum()) + float(np.ldexp(second, -unit).sum())
+    else:
+        sizes = float(raw.sum()) + float(second.sum())
+    sizes *= 1.0 + 2.0 * n * eps
     raw -= second
     largest = _largest_magnitude(raw, "the differential")
     scale = math.frexp(largest)[1]
     _times_power_of_two(raw, -scale)
+    # 2 * eps = 2**-51, applied with the change of unit
+    largest_size = _ldexp_or_infinity(top_1, -scale - 51) + _ldexp_or_infinity(top_2, -scale - 51)
     return _Differential(
         raw,
         scale,
-        _ldexp_or_infinity(2.0 * eps * sizes, -scale),
-        _ldexp_or_infinity(2.0 * eps * largest_size, -scale),
+        _ldexp_or_infinity(sizes, unit - scale - 51),
+        largest_size * (1.0 + eps),
         lambda: _each_uncertainty(errors_1, errors_2, "absolute", scale),
     )
 
@@ -871,10 +881,10 @@ def _scaled_loss_differential(
     >>> differential.values.tolist(), differential.exponent  # 9 - 1 = 8 = 0.5 * 2**4
     ([0.5, 0.0], 4)
 
-    The squares of errors of 2**500 overflow, and those of 2**-600 vanish. The differences
+    The squares of errors of 2**600 overflow, and those of 2**-600 vanish. The differences
     of the squares are found all the same:
 
-    >>> big, small = 2.0**500, 2.0**-600
+    >>> big, small = 2.0**600, 2.0**-600
     >>> differential = _scaled_loss_differential(
     ...     np.array([big, 3 * small]), np.array([big, small]), "squared"
     ... )
@@ -925,7 +935,8 @@ def _centred(d: np.ndarray) -> _Centring:
     The second pass subtracts the mean of what the first left over, so that the error of
     the mean subtracted is of the order of ``n * eps`` times the variation of ``d``, not
     times its size. Where the values cancel so far that this does not fix the mean to
-    four digits, the mean reported is the exactly rounded sum (``math.fsum``) over ``n``.
+    four digits, the mean reported is a sum over ``n``: the exactly rounded sum
+    (``math.fsum``) of the exactly rounded sums of blocks of 65,536 values.
 
     Examples
     --------
@@ -947,13 +958,17 @@ def _centred(d: np.ndarray) -> _Centring:
     # rounds each value by at most eps/2 of |second| more than of the value itself.
     shift = (n + 2) * eps * (math.sqrt(sum_of_squares / n) + abs(second))
     mean = first + second
-    if abs(mean) <= 1e4 * shift:
-        mean = math.fsum(d.tolist()) / n
+    if sum_of_squares == 0.0:
+        mean = float(d[0])  # every value is the mean
+    elif abs(mean) <= 1e4 * shift:
+        # Blocks keep the lists small; a series of up to 65,536 values is one block.
+        blocks = [math.fsum(d[i : i + 65536].tolist()) for i in range(0, n, 65536)]
+        mean = math.fsum(blocks) / n
     return _Centring(centred, mean, shift, sum_of_squares)
 
 
 def _precision_bounds(
-    n: int, h: int, centring: _Centring, uncertainty_sum: float, uncertainty_squares: float
+    n: int, h: int, centring: _Centring, uncertainty_squares: float
 ) -> tuple[float, float]:
     """
     Two bounds for a sum of autocovariances ``S = c' K c`` up to lag ``h - 1``.
@@ -963,10 +978,11 @@ def _precision_bounds(
     ``L = 2h - 1``, so its eigenvalues are at most ``L`` in absolute value.
 
     The first bound, the threshold, is how far ``S`` can move when each value of the
-    series moves by at most ``u_i``. To first order the change is ``2 u' P K c``, with
-    ``P`` the centring: at most ``2 * L * (|u| * |c| + sum(u) * sum(|c|) / n)``, by
-    Cauchy-Schwarz for the first part and ``|1'Kc| <= L * sum(|c|)`` for the second. To
-    second order it is at most ``L * |u|**2``. ``sum(|c|)`` is at most ``sqrt(n) * |c|``.
+    series moves by at most ``u_i``. A change ``delta`` of the series changes ``S`` by
+    ``2 delta' P K c + delta' P K P delta``, with ``P`` the centring, an orthogonal
+    projection. The first term is at most ``2 * |u| * L * |c|`` by Cauchy-Schwarz, and
+    the second at most ``L * |u|**2``. ``_gradient_threshold`` is a closer bound, for
+    when this one does not settle the sign.
 
     The second bound is how far the computed ``S`` can be from the exact ``S`` of the
     given series: the rounding of the sums of products (each within ``n * eps * S_0``),
@@ -984,8 +1000,8 @@ def _precision_bounds(
         The number of lags, counting lag 0.
     centring : _Centring
         The centred series, the bound on the error of its mean, and its sum of squares.
-    uncertainty_sum, uncertainty_squares : float
-        Upper bounds on ``sum(u)`` and ``sum(u**2)``.
+    uncertainty_squares : float
+        An upper bound on ``sum(u**2)``.
 
     Returns
     -------
@@ -1000,9 +1016,9 @@ def _precision_bounds(
 
     >>> import numpy as np
     >>> centring = _Centring(np.array([1.0, -1.0]), 0.0, 0.0, 2.0)
-    >>> threshold, _ = _precision_bounds(2, 1, centring, 0.02, 2e-4)
-    >>> round(threshold, 6)  # 2 * (sqrt(2e-4) * sqrt(2) + 0.02 * 2 / 2) + 2e-4
-    0.0802
+    >>> threshold, _ = _precision_bounds(2, 1, centring, 2e-4)
+    >>> round(threshold, 6)  # 2 * sqrt(2e-4) * sqrt(2) + 2e-4
+    0.0402
     """
     eps = float(np.finfo(float).eps)
     lags = 2 * h - 1
@@ -1011,16 +1027,89 @@ def _precision_bounds(
     # The exact centred values are within shift + eps * |c_i| of the computed ones.
     norm = math.sqrt(s0) * (1.0 + (n + 1) * eps) + math.sqrt(n) * shift
     total = math.sqrt(n) * norm
-    threshold = lags * (
-        2.0 * (math.sqrt(uncertainty_squares) * norm + uncertainty_sum * total / n)
-        + uncertainty_squares
-    )
+    threshold = lags * (2.0 * math.sqrt(uncertainty_squares) * norm + uncertainty_squares)
     rounding = 2.0 * (
         lags * (n + 2 * h + 3) * eps * s0
         + 4.0 * (h - 1) * shift * (total + n * shift)
         + lags * shift * (n * shift + 2.0 * eps * total)
     )
     return (threshold if math.isfinite(threshold) else math.inf), rounding
+
+
+def _band_sums(c: np.ndarray, h: int, bartlett: bool) -> np.ndarray:
+    """
+    ``K @ c`` for the band matrix ``K`` of the long-run variance, without forming ``K``.
+
+    ``(K c)_i`` is the sum of ``w_{i-j} * c_j`` over ``|i - j| < h``, with unit weights
+    or Bartlett's ``1 - |i - j| / h``: a convolution with ``2h - 1`` weights. Each value
+    is a sum of at most ``2h - 1`` products, so its rounding error is at most
+    ``2h * eps`` times the sum of their magnitudes, in whatever order they are added.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> c = np.array([1.0, -1.0, 2.0, 0.0])
+    >>> _band_sums(c, 2, False).tolist()  # c_{i-1} + c_i + c_{i+1}
+    [0.0, 2.0, 1.0, 2.0]
+    >>> _band_sums(c, 2, True).tolist()  # c_{i-1} / 2 + c_i + c_{i+1} / 2
+    [0.5, 0.5, 1.5, 1.0]
+    """
+    weights = np.ones(2 * h - 1) if not bartlett else 1.0 - np.abs(np.arange(1 - h, h)) / h
+    full = np.convolve(c, weights)  # n + 2h - 2 values; (K c)_i is at i + h - 1
+    return np.asarray(full[h - 1 : h - 1 + c.size])
+
+
+def _gradient_threshold(
+    centring: _Centring, uncertainty: np.ndarray, h: int, bartlett: bool
+) -> float:
+    """
+    How far ``S = c' K c`` can fall when each value of the series moves by ``u_i``.
+
+    The change is ``2 delta' P K c + delta' P K P delta`` exactly (``_precision_bounds``).
+    The first term is at least ``-2 * sum(u_i * |(P K c)_i|)``, by the gradient itself,
+    which is far below the bound by Cauchy-Schwarz where ``K c`` is small: for a series
+    that alternates, Bartlett's ``K c`` is zero but at the ends. The second term is at
+    least ``-(2h - 1) * sum(u**2)`` with unit weights. With Bartlett's weights it is
+    never negative: their ``K`` is a section of Fejer's kernel, which is positive
+    semidefinite, so the second term can raise their sum but not lower it. The bound
+    allows for the rounding of ``K c`` and for the error of the mean in ``c``.
+
+    Examples
+    --------
+    Values alternating between -1 and 1, each known to 0.01, at ``h = 2``:
+
+    >>> import numpy as np
+    >>> c = np.tile([-1.0, 1.0], 50)
+    >>> centring = _Centring(c, 0.0, 0.0, 100.0)
+    >>> u = np.full(100, 0.01)
+    >>> round(_gradient_threshold(centring, u, 2, True), 4)  # K c is -0.5 and 0.5 at the ends
+    0.02
+    >>> round(_gradient_threshold(centring, u, 2, False), 4)  # 2 * 0.01 * 98 + 3 * 100 * 1e-4
+    1.99
+    """
+    c = centring.values
+    n = c.size
+    eps = float(np.finfo(float).eps)
+    with np.errstate(over="ignore", invalid="ignore"):
+        band = _band_sums(c, h, bartlett)
+        gradient = band - band.mean()
+        first = 2.0 * float(np.einsum("i,i->", uncertainty, np.abs(gradient)))
+        squares = float(np.einsum("i,i->", uncertainty, uncertainty))
+        total_u = float(uncertainty.sum())
+    norm = h if bartlett else 2 * h - 1  # the largest sum of the weights in a row of K
+    second = 0.0 if bartlett else norm * squares
+    # Each computed (K c)_i is within 4h eps norm max|c| of the exact one, and their mean
+    # within that and n eps max|K c|; the exact centred values are within shift + eps |c_i|
+    # of the computed ones, which moves P K c by at most twice norm times that.
+    largest = float(np.abs(c).max(initial=0.0))
+    rounding = 4.0 * h * eps * norm * largest
+    slack = (
+        2.0 * rounding
+        + n * eps * float(np.abs(band).max(initial=0.0))
+        + 2.0 * norm * (centring.shift + eps * largest)
+    )
+    threshold = (first + second) * (1.0 + 4.0 * (n + 2) * eps) + 2.0 * slack * total_u
+    return threshold if math.isfinite(threshold) else math.inf
 
 
 def _exact_long_run_sums(d: np.ndarray, h: int) -> tuple[Fraction, Fraction]:
@@ -1065,6 +1154,10 @@ def _exact_long_run_sums(d: np.ndarray, h: int) -> tuple[Fraction, Fraction]:
     return unit, bartlett
 
 
+# An accepted sum must be known to this relative accuracy; otherwise it is computed exactly.
+_ACCURACY = 2.0**-20
+
+
 def _above_the_precision(
     value: float, threshold: float, rounding: float, exact: Callable[[], Fraction]
 ) -> float | None:
@@ -1072,8 +1165,9 @@ def _above_the_precision(
     Return the sum when it is above ``threshold``, and ``None`` when it is not.
 
     ``value`` was computed in floating point and is within ``rounding`` of the exact sum.
-    Only where that does not settle the comparison is the exact sum computed; it is then
-    the value returned.
+    The exact sum is computed where that does not settle the comparison, or where
+    ``rounding`` is more than ``_ACCURACY`` of ``value``, so that a sum that is used is
+    known to six digits; it is then the value returned.
 
     Parameters
     ----------
@@ -1098,8 +1192,10 @@ def _above_the_precision(
     5.0
     >>> _above_the_precision(1.2, 1.0, 0.5, lambda: Fraction(3, 4)) is None
     True
+    >>> _above_the_precision(5.0, 1.0, 0.5, lambda: Fraction(21, 4))  # 0.5 is 10% of 5
+    5.25
     """
-    if value - rounding > threshold:
+    if value - rounding > threshold and rounding <= _ACCURACY * value:
         return value
     if value + rounding <= threshold:
         return None
@@ -1125,15 +1221,17 @@ def _dm_variance_of_mean(
     positive and ``d`` varies, the Bartlett weights ``1 - k / h`` are used instead,
     which cannot give a negative one, and the second returned value is ``True``.
 
-    "Positive" means more than a positive float. The sum must exceed what it can move
+    "Positive" means more than a positive float. The sum must exceed how far it can fall
     when every value of ``d`` moves within its uncertainty (``_precision_bounds``):
     below that, the data do not tell it from zero. A threshold from bounds on the sum
     and the largest of the uncertainties settles nearly every case; where it does not,
-    the threshold is computed again from the uncertainty of each value. Where the sum
-    computed in floating point is within its own rounding error of the threshold, it is
-    computed again in exact arithmetic, so that the rounding of this function does not
-    decide. If even the sum with Bartlett weights is not above the threshold, the
-    variation of ``d`` is within its precision, and the variance returned is zero.
+    the threshold is computed again from the uncertainty of each value and the gradient
+    of the sum (``_gradient_threshold``). Where the sum computed in floating point is
+    within its own rounding error of the threshold, or that error is more than
+    ``_ACCURACY`` of the sum, it is computed again in exact arithmetic: the rounding of
+    this function neither decides nor shows in the variance. If even the sum with
+    Bartlett weights is not above the threshold, the variation of ``d`` is within its
+    precision, and the variance returned is zero.
 
     Parameters
     ----------
@@ -1197,39 +1295,40 @@ def _dm_variance_of_mean(
         [centring.sum_of_squares]
         + [float(np.einsum("i,i->", centred[k:], centred[: n - k])) for k in range(1, h)]
     )
-    # Bounds on the sum and the sum of squares of the uncertainties: sum(u**2) is at most
+    # A bound on the sum of squares of the uncertainties: sum(u**2) is at most
     # max(u) * sum(u), and a little more is allowed for the rounding of the largest.
     largest = differential.uncertainty_max * (1.0 + 8.0 * eps)
-    quick, rounding = _precision_bounds(
-        n, h, centring, differential.uncertainty_sum, largest * differential.uncertainty_sum
-    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        squares = largest * differential.uncertainty_sum
+    quick, rounding = _precision_bounds(n, h, centring, squares)
     found: dict[str, Any] = {}
 
-    def threshold() -> float:
-        if "threshold" not in found:
-            each = differential.uncertainty()
-            with np.errstate(over="ignore", invalid="ignore"):
-                squares = float(np.einsum("i,i->", each, each))
-            found["threshold"] = _precision_bounds(n, h, centring, float(each.sum()), squares)[0]
-        return float(found["threshold"])
+    def threshold(bartlett: bool) -> float:
+        key = f"threshold, bartlett={bartlett}"
+        if key not in found:
+            if "each" not in found:
+                found["each"] = differential.uncertainty()
+            closer = _gradient_threshold(centring, found["each"], h, bartlett)
+            found[key] = min(quick, closer)  # both bound the same change
+        return float(found[key])
 
     def exact_sums() -> tuple[Fraction, Fraction]:
         if "exact" not in found:
             found["exact"] = _exact_long_run_sums(d, h)
         return cast(tuple[Fraction, Fraction], found["exact"])
 
-    def positive(value: float, exact: Callable[[], Fraction]) -> float | None:
-        if value - rounding > quick:
+    def positive(value: float, bartlett: bool, exact: Callable[[], Fraction]) -> float | None:
+        if value - rounding > quick and rounding <= _ACCURACY * value:
             return value
-        return _above_the_precision(value, threshold(), rounding, exact)
+        return _above_the_precision(value, threshold(bartlett), rounding, exact)
 
-    chosen = positive(float(sums[0] + 2.0 * sums[1:].sum()), lambda: exact_sums()[0])
+    chosen = positive(float(sums[0] + 2.0 * sums[1:].sum()), False, lambda: exact_sums()[0])
     if chosen is not None:
         return chosen / (n * n), False
     if h == 1:
         return 0.0, False  # the variation of d is within its precision
     bartlett = float(sums[0] + 2.0 * ((1.0 - np.arange(1, h) / h) * sums[1:]).sum())
-    chosen = positive(bartlett, lambda: exact_sums()[1])
+    chosen = positive(bartlett, True, lambda: exact_sums()[1])
     if chosen is not None:
         return chosen / (n * n), True
     return 0.0, False  # even the Bartlett estimate is within the precision of d

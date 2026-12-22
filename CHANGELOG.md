@@ -42,10 +42,14 @@ For the three tests delegated to arch, the scripts and their outputs are in
     to zero. The same data in another unit, or in reversed time, therefore get the same
     weights. Where the sum computed in floating point is within its rounding error of that
     threshold, it is computed again in exact integer arithmetic, so that the rounding of the
-    function's own arithmetic does not decide. Over the 660,000 samples of the size study
-    below, the threshold sent no positive sum to Bartlett weights, no sum came within the
-    rounding error of it, and the exact arithmetic was never needed
-    (`docs/audits/evidence_2.6.0/dm_multistep/threshold_margin.py`).
+    function's own arithmetic does not decide. So it is where that rounding error is more
+    than 2**-20 of the sum, so that a variance that is used is known to six digits. Over
+    the 660,000 samples of the size study below, the threshold sent no positive sum to
+    Bartlett weights, no sum came within the rounding error of it, and the exact arithmetic
+    was never needed (`docs/audits/evidence_2.6.0/dm_multistep/threshold_margin.py`). It
+    is needed where a long-run variance is a small remainder of large sums, as for a series
+    that alternates or is differenced once too often; for 100,000 values it took 50 to
+    170 ms.
   - Errors that differ only in their last digits give a loss differential within the
     precision of the losses: `dm_test` warns and returns `nan` with a p-value of 1.0, at
     every horizon and with both variance methods. Release 2.5.0 returned a statistic: 60
