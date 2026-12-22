@@ -9,6 +9,7 @@ Knowledge Tier: [T2] - Influence functions with HAC adjustment
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -182,9 +183,9 @@ class TestLossDifferencesThatAgreeInMostDigits:
 class TestBlocksWhoseLossesAreEqualUpToTheirPrecision:
     """
     A block's sum is known to the uncertainty of its losses (each error taken as known to one
-    unit in its last place, as in ``dm_test``), its share of that of the mean, and the
-    rounding of the sum. Where every block is within that of the mean, the blocks' losses
-    are equal up to their precision: every score is zero and no block is flagged.
+    unit in its last place, as in ``dm_test``) and the rounding of the sum. Where one mean is
+    within that of every block's sum, the blocks' losses are equal up to their precision:
+    every score is zero and no block is flagged.
     """
 
     def test_equal_block_sums(self) -> None:
@@ -277,9 +278,81 @@ class TestBlocksWhoseLossesAreEqualUpToTheirPrecision:
         scores = result.block_influence
         assert scores[0] > 0 and np.all(scores[1:] < 0)
         assert scores[1:9].tolist() == [scores[1]] * 8
-        assert scores[9] == pytest.approx(scores[1], rel=1e-5)
-        assert scores[0] / scores[1] == pytest.approx(-9.0, rel=1e-4)
+        assert scores[9] == pytest.approx(scores[1], rel=1e-5, abs=0)
+        assert scores[0] / scores[1] == pytest.approx(-9.0, rel=1e-12)
         assert result.block_high_mask.tolist() == [True] + [False] * 9
+
+    def test_a_difference_in_a_long_series(self) -> None:
+        """
+        Squared errors of 1 and 0 in turn against 0 and 1, 8,192 periods at h = 2, the first
+        raised by 2**-39: the first block sums to 2**-38, some 2,700 times the precision of
+        its losses, and lies 64 standard deviations from the others. A bound on the rounding
+        of the mean, which grows with n, took it for rounding, and every score was zero.
+        """
+        errors1, errors2 = np.array([1.0, 0.0] * 4096), np.array([0.0, 1.0] * 4096)
+        errors1[0] += 2.0**-39
+
+        result = compute_dm_influence(errors1, errors2, h=2, loss="squared")
+
+        scores = result.block_influence
+        expected = Fraction(2) ** -38 * (1 - Fraction(2, 8192)) / 8190
+        assert scores[0] == pytest.approx(float(expected) * math.sqrt(8192), rel=1e-12, abs=0)
+        assert scores[1:].tolist() == [scores[1]] * 4095
+        assert result.block_high_mask.tolist() == [True] + [False] * 4095
+
+    def test_a_small_block_beside_large_ones_keeps_its_sign(self) -> None:
+        """
+        A differential of zeros but for 2**53 and -2**53 in periods 0 and 128, 1 in every
+        eighth period from 8 to 120, and 1/64 in period 3, at h = 1. Period 3 is below the
+        mean, (15 + 1/64) / 256: its exact score is -0.0027. Its centred value, beside the
+        two large values that absorbed the mean, gave +0.00098.
+        """
+        d = np.zeros(256)
+        d[0], d[128] = 2.0**53, -(2.0**53)
+        d[8:128:8] = 1.0
+        d[3] = 1 / 64
+
+        result = compute_dm_influence(np.maximum(d, 0), np.maximum(-d, 0), h=1, loss="absolute")
+
+        expected = (Fraction(1, 64) - (15 + Fraction(1, 64)) / 256) / 255 * 16
+        assert result.block_influence[3] == pytest.approx(float(expected), rel=1e-12, abs=0)
+        assert float(expected) == pytest.approx(-0.0026999081, rel=1e-8)
+
+    def test_the_uncertainty_of_one_block_does_not_make_others_equal(self) -> None:
+        """
+        Absolute errors of A + 8 against A, then A against A + 8 (A = 2**55), then 1 against 0
+        in period 2 and 0 against 1 in period 4, at h = 2. The first block's differentials,
+        8 and -8, are known to 32 each; the next two blocks sum to 1 and -1, known to 1e-16:
+        no one mean is within the precision of both. Crediting the first block's uncertainty
+        to the mean, and the mean's to every block, made them equal and every score zero.
+        """
+        big = 2.0**55
+        errors1, errors2 = np.zeros(30), np.zeros(30)
+        errors1[:3] = [big + 8, big, 1.0]
+        errors2[:2] = [big, big + 8]
+        errors2[4] = 1.0
+
+        result = compute_dm_influence(errors1, errors2, h=2, loss="absolute")
+
+        scores = result.block_influence
+        assert scores[1] == -scores[2] == pytest.approx(math.sqrt(30) / 28, rel=1e-12, abs=0)
+        assert result.block_high_mask.tolist() == [False, True, True] + [False] * 12
+
+    def test_equal_losses_far_larger_than_the_others_overflow_nothing(self) -> None:
+        """
+        Absolute errors of 2**800 in both models in every fourth period, beside errors of
+        2**-273 that differ: a bound on the uncertainty that counted the equal losses
+        overflowed in the unit of the differential, and np.errstate(over="raise") raised.
+        """
+        a, b = 2.0**800, 2.0**-273
+        errors1, errors2 = np.array([a, b, 0.0, 0.0] * 10), np.array([a, 0.0, b, 0.0] * 10)
+
+        default = compute_dm_influence(errors1, errors2, h=2, loss="absolute")
+        with np.errstate(over="raise"):
+            strict = compute_dm_influence(errors1, errors2, h=2, loss="absolute")
+
+        assert strict.block_influence.tolist() == default.block_influence.tolist()
+        assert default.n_high_influence_blocks == 0
 
 
 class TestTheInfluenceFunctionChecksWhatDMTestChecks:

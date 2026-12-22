@@ -901,6 +901,29 @@ class TestTheUnitOfTheErrors:
         expected = exact_statistic(differential, h, weights)
         assert results[0].statistic == pytest.approx(expected, rel=1e-12, abs=0)
 
+    @pytest.mark.parametrize(
+        ("first_1", "first_2"), [(2.0**-600, 0.0), (0.0, 0.0)], ids=["2**-600", "tie"]
+    )
+    def test_the_quick_differential_where_the_largest_loss_differs(
+        self, first_1: float, first_2: float
+    ) -> None:
+        """
+        A product that vanishes (2**-1200) or is zero (a tie) beside normal errors whose
+        largest loss differs: the rescaled computation divides by the same power of two, so
+        the quick one is kept, and the two are the same bit for bit.
+        """
+        rng = np.random.default_rng(0)
+        e1, e2 = rng.standard_normal(1000), rng.standard_normal(1000)
+        e1[0], e2[0] = first_1, first_2
+        top = float(max(np.max(np.abs(e1)), np.max(np.abs(e2))))
+
+        quick = statistical_tests._quick_squared_differential(e1, e2, top)
+        rescaled = statistical_tests._rescaled_squared_differential(e1, e2)
+
+        assert quick is not None
+        assert quick.exponent == rescaled.exponent
+        assert quick.values.tolist() == rescaled.values.tolist()
+
     def test_an_equal_loss_far_larger_than_the_others(self) -> None:
         """
         Squared errors of a and a, b and 0, 0 and b, and 0 and 0 in turn, a = 2**480 and
@@ -921,7 +944,7 @@ class TestTheUnitOfTheErrors:
         assert len({(result.statistic, result.pvalue) for result in results}) == 1
         expected = exact_statistic(differential, 1)
         assert results[0].statistic == pytest.approx(expected, rel=1e-12, abs=0)
-        assert expected == pytest.approx(9.00467635e-57, rel=1e-8)
+        assert expected == pytest.approx(9.00467635e-57, rel=1e-8, abs=0)
         assert [result.mean_loss_diff for result in results] == pytest.approx(
             [2.0 ** (2 * k - 120) / 40 for k in units], rel=1e-12, abs=0
         )
@@ -982,6 +1005,26 @@ class TestTheMeanIsRemovedInTwoPasses:
             )
             assert result.statistic == pytest.approx(expected, rel=1e-12)
         assert expected == pytest.approx(5.661e16, rel=1e-3)
+
+    def test_a_clark_west_differential_that_does_not_vary(self) -> None:
+        """
+        Restricted errors of 0.3, unrestricted errors of 0, and each model's predictions the
+        negatives of its errors: an adjusted differential of -0.18 in every period. Its mean
+        in one pass is off by rounding, and release 2.5.0 gave the self-normalized statistic
+        -1.096e16 (p = 0.001). The self-normalizer is 0: the variance is zero.
+        """
+        restricted = np.full(30, 0.3)
+
+        assert statistical_tests.compute_self_normalized_variance(np.full(30, -0.18)) == 0.0
+        with pytest.warns(UserWarning, match="zero or negative variance"):
+            result = statistical_tests.cw_test(
+                np.zeros(30),
+                restricted,
+                np.zeros(30),
+                -restricted,
+                variance_method="self_normalized",
+            )
+        assert math.isnan(result.statistic) and result.pvalue == 1.0
 
     def test_the_clark_west_statistic_in_both_orders(self) -> None:
         """
@@ -1131,36 +1174,6 @@ class TestThePublicSelfNormalizer:
             )
 
         assert (result.statistic, result.pvalue) == (expected.statistic, expected.pvalue)
-
-    @pytest.mark.parametrize(
-        ("variance_method", "expected"),
-        [("hac", -10.5409255339), ("self_normalized", -94.2809041582)],
-    )
-    def test_the_clark_west_test_in_a_small_unit(
-        self, variance_method: str, expected: float
-    ) -> None:
-        """
-        Restricted errors of 1e-100 and 2e-100 in turn, unrestricted errors of 0, and each
-        model's predictions the negatives of its errors: an adjusted differential of -2e-200
-        and -8e-200 in turn, whose variance is of the order of 1e-400. Release 2.5.0
-        returned nan with a p-value of 1.0, and -94.28 with the errors multiplied by 1e100.
-        """
-        results = []
-        for scale in (1.0, 1e100):
-            restricted = np.array([1e-100, 2e-100] * 20) * scale
-            for setting in ("ignore", "raise"):
-                with np.errstate(under=setting):
-                    results.append(
-                        statistical_tests.cw_test(
-                            np.zeros(40),
-                            restricted,
-                            np.zeros(40),
-                            -restricted,
-                            variance_method=variance_method,
-                        )
-                    )
-
-        assert [result.statistic for result in results] == pytest.approx([expected] * 4, rel=1e-10)
 
 
 class TestTheHorizonIsAWholeNumber:

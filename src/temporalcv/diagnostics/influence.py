@@ -17,7 +17,9 @@ References
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, ClassVar, Literal
 
 import numpy as np
@@ -27,7 +29,6 @@ from temporalcv._typing import ArrayLike
 from temporalcv._validation import check_option
 from temporalcv.statistical_tests import (
     _centred,
-    _Differential,
     _dm_variance_of_mean,
     _scaled_loss_differential,
     _underflow_ignored,
@@ -88,60 +89,110 @@ class InfluenceDiagnostic:
         return result_to_dict(self)
 
 
-def _blocks_equal_within_precision(
-    sums: np.ndarray,
-    rounding: np.ndarray,
-    starts: np.ndarray,
-    lengths: np.ndarray,
-    differential: _Differential,
-) -> bool:
+def _block_sums(values: np.ndarray, block_size: int) -> tuple[np.ndarray, np.ndarray]:
     """
-    Whether every block's centred sum is within its precision of zero.
+    The sum of each block of ``block_size`` consecutive values, and a bound on its error.
 
-    The precision of a block's sum is the rounding of the sum, plus what the precision of
-    the errors lets the sum move: the uncertainties of the block's own values, and its share
-    of those of the mean, ``len(block) / n`` of their total. Where every block is within it,
-    the blocks' losses are equal up to their precision, and what their sums differ by is
-    the rounding of the losses and of the sums.
-
-    Parameters
-    ----------
-    sums : np.ndarray
-        The sum of the centred values of each block, in the unit of ``differential.values``.
-    rounding : np.ndarray
-        A bound on the rounding of each sum, in the same unit.
-    starts : np.ndarray
-        The first row of each block.
-    lengths : np.ndarray
-        The number of rows of each block.
-    differential : _Differential
-        The loss differential and the uncertainty of its values.
+    The last block holds the values that remain. Where the blocks are at least as many as
+    their size, each sum is compensated: the rounding of every addition is recovered
+    exactly and added back, so that a sum is within ``eps * |sum|``, plus
+    ``(block_size * eps)**2`` times the sum of the block's magnitudes, of the exact sum.
+    Otherwise each block is summed exactly rounded (``math.fsum``). Either way a sum does
+    not depend on how far the values cancel.
 
     Examples
     --------
-    Four values each known to 1e-16, in two blocks of two: a block's sum is known to
-    2e-16 from its own values and to 2e-16 from the mean.
-
     >>> import numpy as np
-    >>> from temporalcv.statistical_tests import _Differential
-    >>> values = np.array([0.5, -0.5, 0.5, -0.5])
-    >>> differential = _Differential(values, 0, 4e-16, 1e-16, lambda: np.full(4, 1e-16))
-    >>> starts, lengths = np.array([0, 2]), np.array([2.0, 2.0])
-    >>> sums = np.array([3e-16, -3e-16])
-    >>> _blocks_equal_within_precision(sums, np.zeros(2), starts, lengths, differential)
+    >>> big = 2.0**53
+    >>> values = np.array([big, 1.0, -big, big, -big, 0.5, 0.25, 0.0, 0.0])
+    >>> _block_sums(values, 3)[0].tolist()  # from left to right: 0.0, 0.5 and 0.25
+    [1.0, 0.5, 0.25]
+    >>> _block_sums(values[:6], 3)[0].tolist()  # two blocks of three, each with math.fsum
+    [1.0, 0.5]
+    """
+    n = values.size
+    eps = float(np.finfo(float).eps)
+    starts = range(0, n, block_size)
+    if block_size > len(starts):  # few long blocks
+        sums = np.array([math.fsum(values[s : s + block_size].tolist()) for s in starts])
+        return sums, eps * np.abs(sums)
+    padded = np.zeros(len(starts) * block_size)
+    padded[:n] = values
+    rows = padded.reshape(len(starts), block_size)
+    total = np.zeros(len(starts))
+    error = np.zeros(len(starts))
+    for column in rows.T:
+        new = total + column
+        back = new - total
+        error += (total - (new - back)) + (column - back)  # the rounding of total + column
+        total = new
+    sums = total + error
+    sizes = np.sum(np.abs(rows), axis=1)
+    return sums, eps * np.abs(sums) + (block_size * eps) ** 2 * sizes
+
+
+def _blocks_equal_within_precision(
+    sums: np.ndarray, widths: np.ndarray, lengths: np.ndarray
+) -> bool:
+    """
+    Whether one mean lies within the precision of every block's sum.
+
+    The exact sum of a block's losses can be any value within ``widths`` of ``sums``,
+    each block's apart from the others'. The blocks can have one mean, and their losses
+    are equal up to their precision, where the intervals ``(sums ± widths) / lengths``
+    have a point in common. The mean is free: its uncertainty is the same for every
+    block, and cannot make blocks whose means differ equal.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> lengths, widths = np.array([1.0, 2.0]), np.array([0.25, 0.25])
+    >>> _blocks_equal_within_precision(np.array([1.0, 2.5]), widths, lengths)
     True
-    >>> _blocks_equal_within_precision(sums * 2, np.zeros(2), starts, lengths, differential)
+    >>> _blocks_equal_within_precision(np.array([1.0, 3.0]), widths, lengths)
     False
     """
-    magnitude = np.abs(sums)
-    # A first bound that needs no uncertainty of each value: none exceeds the largest.
-    if np.any(magnitude > rounding + 2.0 * lengths * differential.uncertainty_max):
-        return False
-    uncertainty = differential.uncertainty()
-    n = uncertainty.size
-    own = np.add.reduceat(uncertainty, starts)
-    precision = rounding + own + lengths / n * float(np.sum(uncertainty))
-    return bool(np.all(magnitude <= precision))
+    lower = np.max((sums - widths) / lengths)
+    upper = np.min((sums + widths) / lengths)
+    return bool(lower <= upper)
+
+
+def _mean_in_two_parts(values: np.ndarray) -> tuple[float, float]:
+    """
+    The mean of ``values`` rounded, and the float nearest what that rounding left out.
+
+    The values are added in pairs, then the pairs in pairs, and so on; the rounding of
+    each addition is recovered exactly (TwoSum) and the roundings are added at the end, so
+    that the two parts of the total are within about ``(log2(n) * eps)**2`` times the sum
+    of the magnitudes of the exact total. The rest of the division is exact arithmetic.
+
+    Examples
+    --------
+    The mean of nine values of 1 + 9 * eps and 34 of 1 is 1 + 81/43 * eps: the nearest
+    float is 1 + 2 * eps, and -5/43 * eps remains.
+
+    >>> import numpy as np
+    >>> eps = 2.0**-52
+    >>> mean, correction = _mean_in_two_parts(np.array([1 + 9 * eps] * 9 + [1.0] * 34))
+    >>> (mean - 1) / eps, round(correction / eps * 43, 12)
+    (2.0, -5.0)
+    """
+    partial = np.array(values, dtype=float)
+    roundings = []
+    while partial.size > 1:
+        if partial.size % 2:
+            partial = np.append(partial, 0.0)
+        first, second = partial[0::2], partial[1::2]
+        added = first + second
+        back = added - first
+        roundings.append((first - (added - back)) + (second - back))
+        partial = added
+    rest = math.fsum(float(np.sum(r)) for r in roundings)
+    total = float(partial[0]) + rest
+    rest = (float(partial[0]) - total) + rest
+    mean = total / values.size
+    correction = (Fraction(total) - Fraction(mean) * values.size + Fraction(rest)) / values.size
+    return mean, float(correction)
 
 
 @_underflow_ignored
@@ -307,28 +358,36 @@ def compute_dm_influence(
     lengths = np.array([end - start for start, end in block_indices], dtype=float)
 
     # Leave-block-out: the mean of all n values less the mean of the others, times sqrt(n).
-    # That difference is the sum of the block's centred values over the number of the
-    # others, which keeps it accurate where the two means nearly cancel. Positive influence
-    # means removing the block decreases the DM statistic.
-    sums = np.add.reduceat(centred, starts)
-    sizes = np.add.reduceat(np.abs(centred), starts)
-    # Each centred value is off by at most the error of the mean (shift) and eps of itself,
-    # and the sum by eps of the sizes for each term: twice that bounds the rounding.
-    eps = float(np.finfo(float).eps)
-    rounding = 2.0 * (lengths * centring.shift + (lengths + 1.0) * eps * sizes)
-    if _blocks_equal_within_precision(sums, rounding, starts, lengths, differential):
-        # Losses equal up to their precision are equal losses, as in dm_test: the sums
-        # differ by rounding only, which must not pass for influence.
-        sums = np.zeros(n_blocks)
-    # Otherwise some block's sum exceeds its precision. A score that is not zero is then
-    # at least about eps * len(block) / n in this unit, whose square does not vanish.
-    scaled_block_influence = sums / (n - lengths) * np.sqrt(n)
+    # That difference is the block's sum less its share of the total, over the number of
+    # the others: computed so, it stays accurate where the two means nearly cancel.
+    # Positive influence means removing the block decreases the DM statistic.
+    sums, rounding = _block_sums(scaled, block_size)
+    # The precision of a block's sum: its rounding, and the uncertainty of its losses, each
+    # error taken as known to one unit in its last place, as in dm_test.
+    widths = rounding + np.add.reduceat(differential.uncertainty(), starts)
+    if _blocks_equal_within_precision(sums, widths, lengths):
+        # Losses equal up to their precision are equal losses: what the sums differ by is
+        # the rounding of the losses, which must not pass for influence.
+        centred_sums = np.zeros(n_blocks)
+    else:
+        # A block's centred sum: the sum of its values less their share of the mean. Each
+        # value as centred in two passes is off by at most the error of that mean,
+        # centring.shift: where a block's sum is within that of zero, the values are
+        # centred again on the mean to twice the precision of a float.
+        centred_sums, centred_rounding = _block_sums(centred, block_size)
+        if np.any(np.abs(centred_sums) <= lengths * centring.shift + centred_rounding):
+            mean, correction = _mean_in_two_parts(scaled)
+            centred_sums = _block_sums((scaled - mean) - correction, block_size)[0]
+    scaled_block_influence = centred_sums / (n - lengths) * np.sqrt(n)
 
-    # Flag high-influence blocks, in the unit of the scaled differential: in the unit of
-    # the losses the standard deviation of the scores can overflow.
-    block_std = np.std(scaled_block_influence)
+    # Flag high-influence blocks in the unit of the largest score: in the unit of the
+    # losses the standard deviation of the scores can overflow, and in that of the
+    # differential the squares of the scores can vanish.
+    top = float(np.max(np.abs(scaled_block_influence)))
+    relative = np.ldexp(scaled_block_influence, -math.frexp(top)[1])
+    block_std = np.std(relative)
     if block_std > 0:
-        block_high_mask = np.abs(scaled_block_influence) > influence_threshold * block_std
+        block_high_mask = np.abs(relative) > influence_threshold * block_std
     else:
         block_high_mask = np.zeros(n_blocks, dtype=bool)
     with np.errstate(over="ignore", under="ignore"):  # as in_loss_units: to 0 or infinity

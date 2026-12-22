@@ -756,12 +756,12 @@ def _quick_squared_differential(
     difference that falls among the subnormal floats is exact. Both are divided by
     ``2**u``, the power of two just above the largest error ``top``, before their product
     is taken, so that no product overflows. Returns ``None`` where a product falls below
-    ``2**-1022`` while ``|e1| != |e2|``, which happens when an error whose loss differs is
-    far smaller than ``top``: that product lost digits to underflow, and in another unit it
-    would not. ``_rescaled_squared_differential`` takes such errors: it divides by the
-    largest of the errors whose losses differ. Where this function returns values, no
-    product lost digits, and they are those of that function, bit for bit. Also returns
-    ``None`` where the largest value is below ``2**(2u - 900)``.
+    ``2**-1022`` while ``|e1| != |e2|`` and every error whose loss differs is below
+    ``2**(u - 1)``: that product lost digits to underflow, and
+    ``_rescaled_squared_differential``, which divides by the largest of the errors whose
+    losses differ, keeps them. Where this function returns values, they are those of that
+    function, bit for bit. Also returns ``None`` where the largest value is below
+    ``2**(2u - 900)``.
 
     The bounds on the uncertainties come from ``(e1 - e2)**2 + (e1 + e2)**2``, which is
     ``2 * (e1**2 + e2**2)``: a sum of squares in one pass, and the largest factors.
@@ -786,10 +786,18 @@ def _quick_squared_differential(
     if largest < 2.0**-900:  # also every product vanished where |e1| != |e2|
         return None
     np.abs(raw, out=total)  # the sums are no longer needed
-    if total.min() < 2.0**-1022 and np.any(
-        (total < 2.0**-1022) & (np.abs(errors_1) != np.abs(errors_2))
-    ):
-        return None  # a product lost digits to underflow (a zero where |e1| = |e2| is exact)
+    if total.min() < 2.0**-1022:
+        # Products below the normal floats: zeros where |e1| = |e2|, which are exact, or
+        # products that lost digits. Those matter only where _rescaled_squared_differential
+        # divides by a smaller power of two, where every error whose loss differs is below
+        # 2**(u - 1); otherwise its arithmetic is this one.
+        small = np.flatnonzero(total < 2.0**-1022)
+        if np.any(np.abs(errors_1[small]) != np.abs(errors_2[small])):
+            first, second = np.abs(errors_1), np.abs(errors_2)
+            differ = first != second
+            np.maximum(first, second, out=first)
+            if np.max(first, where=differ, initial=0.0) < 2.0 ** (u - 1):
+                return None
     scale = math.frexp(largest)[1]
     with np.errstate(under="ignore"):
         raw *= 2.0**-scale
@@ -1602,9 +1610,8 @@ def _self_normalizer_in_a_unit(d: np.ndarray) -> tuple[float, int]:
 
     ``d`` is divided by ``2**exponent``, the power of two just above its largest value:
     exact, but for values below ``2**-1022`` of it. The values are then below 1 and the
-    partial sums below ``2n``, so that no square overflows, and a square that vanishes is
-    below ``2**-1074`` of the largest's. The arithmetic is in the type of ``d``; the
-    result, at most 1, is returned in double precision.
+    partial sums below ``2n``, so that no square overflows. The arithmetic is in the type
+    of ``d``; the result, below ``4n``, is returned in double precision.
 
     Examples
     --------
@@ -2639,23 +2646,13 @@ def cw_test(
     d_adjusted = d_unadjusted - adjustment
     mean_d_adjusted = float(np.mean(d_adjusted))
 
-    # The statistic is computed on the adjusted differential divided by the power of two
-    # just above its largest value, which is exact but for values below 2**-1022 of it: it
-    # does not depend on the unit, and no variance of small or large values vanishes or
-    # overflows. A value that vanishes in the division is far below the largest.
-    top = float(np.max(np.abs(d_adjusted)))
-    unit = math.frexp(top)[1] if math.isfinite(top) and top > 0 else 0
-    with np.errstate(under="ignore"):
-        d_unit = np.ldexp(d_adjusted, -unit)
-        mean_unit = float(np.mean(d_unit))
-
-    # Compute variance of adjusted loss differential, in that unit
+    # Compute variance of adjusted loss differential
     if variance_method == "hac":
         # HAC variance with bandwidth h-1 for MA(h-1) structure
         bandwidth = max(0, h - 1)
-        variance = _dm_hac_variance(d_unit, bandwidth=bandwidth)
+        variance = _dm_hac_variance(d_adjusted, bandwidth=bandwidth)
     else:  # self_normalized
-        variance = compute_self_normalized_variance(d_unit)
+        variance = compute_self_normalized_variance(d_adjusted)
 
     # The Harvey et al. (1997) factor corrects the HAC variance at h > 1. It does
     # not apply to the self-normalized statistic.
@@ -2687,9 +2684,9 @@ def cw_test(
     # Compute test statistic
     if self_normalized:
         # sqrt(n) * mean / sqrt(V): the self-normalizer is not divided by n.
-        cw_stat = np.sqrt(n) * mean_unit / np.sqrt(variance)
+        cw_stat = np.sqrt(n) * mean_d_adjusted / np.sqrt(variance)
     else:
-        cw_stat = mean_unit / np.sqrt(variance)
+        cw_stat = mean_d_adjusted / np.sqrt(variance)
 
     if harvey_applied:
         # Adjustment factor: sqrt((n + 1 - 2h + h(h-1)/n) / n)

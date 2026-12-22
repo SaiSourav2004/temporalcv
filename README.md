@@ -102,10 +102,10 @@ wrong, how to avoid it until it is fixed, and links the evidence.
   [changelog](https://github.com/brandon-behring/temporalcv/blob/main/CHANGELOG.md) gives the old
   and the new value of each. Results computed with 2.4.1 or earlier can differ.
 - **Open, scheduled for 2.6.0 and 2.7.0:** `spa_test` and `reality_check_test`, `pp_test`, `dm_test`
-  and `gw_test` at h > 1, `pt_test` with 3 classes, `compare_horizons`, `AdaptiveConformalPredictor`,
-  `BellmanConformalPredictor`, `ResidualBootstrap`, `BootstrapUncertainty`, `gate_theoretical_bounds`,
-  `gate_suspicious_improvement` on series with little persistence, `compute_pr_auc`, the
-  quadratic-spectral HAC kernel, and the M4 benchmark table.
+  and `gw_test` at h > 1, `cw_test`, `pt_test` with 3 classes, `compare_horizons`,
+  `AdaptiveConformalPredictor`, `BellmanConformalPredictor`, `ResidualBootstrap`,
+  `BootstrapUncertainty`, `gate_theoretical_bounds`, `gate_suspicious_improvement` on series with
+  little persistence, `compute_pr_auc`, the quadratic-spectral HAC kernel, and the M4 benchmark table.
 - **Open, found on 2026-12-21 and not yet scheduled:** HAC tests with the automatic bandwidth on
   persistent series, `moving_block_bootstrap` with its default block length,
   `gate_residual_diagnostics` on autocorrelated residuals, `gate_temporal_boundary` with negative

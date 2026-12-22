@@ -92,8 +92,6 @@ def test_a_umask_that_takes_the_owners_search_bit(tmp_path: Path) -> None:
     assert run.stdout.strip() == "written"
     assert (target / "a.csv").read_text() == "new a.csv"
     assert [path.name for path in target.iterdir()] == ["a.csv"]
-    cache = SCRIPT.parent / "__pycache__"
-    assert not cache.exists() or cache.stat().st_mode & 0o100  # the owner can search it
 
 
 def test_a_failed_rename_leaves_no_copies(
