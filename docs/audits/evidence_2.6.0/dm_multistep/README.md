@@ -16,11 +16,12 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     the losses. Each error is taken as known to one unit in its last place. The loss
     differential of a period is then known to `6ε(e1² + e2²)` with squared loss and to
     `2ε(|e1| + |e2|)` with absolute loss (ε = 2⁻⁵²), and exactly where the two errors are
-    equal in size. The threshold `T` is how far those uncertainties could lower the sum: a
+    equal in size. Below 2⁻¹⁰²² the last place of a float is 2⁻¹⁰⁷⁴ whatever its size, and
+    the precision of a subnormal error is taken from that. The threshold `T` is how far those uncertainties could lower the sum: a
     bound through the Cauchy–Schwarz inequality, and where that does not settle the sign, a
     bound through the gradient of the sum, which is far closer for a series that alternates.
-    A Bartlett sum is a positive semidefinite form, which the second-order part of a change
-    can raise but not lower. The rounding of the function's own arithmetic is bounded
+    A Bartlett sum, and any sum at `h = 1`, is a positive semidefinite form, which the
+    second-order part of a change can raise but not lower. The rounding of the function's own arithmetic is bounded
     separately (`R`).
     Where the computed sum is within `R` of `T`, or `R` is more than 2⁻²⁰ of the sum, the
     sum is computed again in exact integer arithmetic.
@@ -31,8 +32,9 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     variance of 1/16 beside a variance of 4.4e12 (used), a zero that the rounded mean made positive,
     a sum that one unit in the last place moves past zero, losses that differ only in their
     last digits, the same decision in another unit and in reversed time, differentials far
-    below the errors whose variation the errors still fix, and errors at both ends of the
-    floats.
+    below the errors whose variation the errors still fix, errors at both ends of the
+    floats, subnormal errors that differ in their last place, and the same result under
+    `np.errstate(under="raise")`.
   - `compute_dm_influence` uses the same differential and the same variance.
 
 ## 1. Rejection rates when the hypothesis holds
@@ -102,11 +104,12 @@ is positive (`r_parity_2.5.0.out`, `r_parity_branch.out`):
 ## 3. How near the samples come to the threshold
 
 `threshold_margin.py` draws the loss differentials of the size study (the 33 cells of
-section 1, 20,000 samples each, from its own seed) and compares each sum with `T` and `R`
-(`threshold_margin.out`):
+section 1, 20,000 samples each, from its own seed), takes from `dm_test` whether it used the
+sum with unit weights, and compares each sum with `T` and `R` (`threshold_margin.out`):
 
-- 408 of the 660,000 sums were not above `T` and used Bartlett weights. Each of the 408 was
-  zero or negative: the threshold sent no positive sum to Bartlett weights.
+- `dm_test` did not take 408 of the 660,000 sums as positive, and used Bartlett weights for
+  them. Each of the 408 was zero or negative: the threshold sent no positive sum to Bartlett
+  weights.
 - No sum came within `R` of `T`, and the exact arithmetic was never called. The closest sum
   was 1.3e9 times `R` away from `T`.
 

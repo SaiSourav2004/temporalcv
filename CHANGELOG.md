@@ -48,8 +48,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
     Bartlett weights, no sum came within the rounding error of it, and the exact arithmetic
     was never needed (`docs/audits/evidence_2.6.0/dm_multistep/threshold_margin.py`). It
     is needed where a long-run variance is a small remainder of large sums, as for a series
-    that alternates or is differenced once too often; for 100,000 values it took 50 to
-    170 ms.
+    that alternates or is differenced once too often: for 100,000 values it took about 40
+    and 140 ms, where release 2.5.0 took under 1 ms.
   - Errors that differ only in their last digits give a loss differential within the
     precision of the losses: `dm_test` warns and returns `nan` with a p-value of 1.0, at
     every horizon and with both variance methods. Release 2.5.0 returned a statistic: 60
@@ -210,7 +210,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `mean_loss_diff` is returned in the unit of the errors; squared errors of 1e154 and 0 in
   turn gave a mean of `inf` and now give 5e307. A loss differential far smaller than the
   errors is divided by its own size as well: errors of 1 with differences of a few times
-  2**-660 gave `nan`.
+  2**-660 gave `nan`. Under `np.errstate(under="raise")` the function, and
+  `compute_dm_influence`, return what they return under NumPy's default settings: for 60
+  errors of the order of 1e-200 at `h = 2`, release 2.5.0 raised `FloatingPointError`
+  there and returned `nan` without it.
 - **The R reference of `dm_test` was not R's output**
   ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
   committed CSV held rounded numbers that R does not return for the script's data, and the

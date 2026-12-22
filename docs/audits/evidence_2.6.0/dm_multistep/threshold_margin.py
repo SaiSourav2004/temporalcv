@@ -9,8 +9,9 @@ sum). Where the sum computed in floating point is within its own rounding bound 
 arithmetic, which is slow. This script draws the loss differentials of the audit's size
 study (E1: three designs, n = 50, 100, 200 and 1,000, h = 2, 4 and 8) and counts, per cell:
 
-- the samples whose sum is not above ``T`` (they use Bartlett weights), and among them those
-  whose sum is positive (the threshold, not the sign, sent them to Bartlett weights);
+- the samples whose sum ``dm_test`` did not take as positive (they use Bartlett weights),
+  and among them those whose sum is positive (the threshold, not the sign, sent them to
+  Bartlett weights). The decision is ``dm_test``'s own, exact arithmetic included;
 - the samples whose sum is within ``R`` of ``T`` (they need exact arithmetic);
 - the smallest distance of any sum from ``T``, in units of ``R``.
 
@@ -70,10 +71,11 @@ def run_cell(job: tuple[str, int, int, int]) -> tuple[str, int, int, int, int, i
     dgp, n, h, seed = job
     audit = load_audit_script()
     calls = [0]
+    counting = [False]
     exact = st._exact_long_run_sums
 
     def counted(d: np.ndarray, lag: int):  # type: ignore[no-untyped-def]
-        calls[0] += 1
+        calls[0] += counting[0]
         return exact(d, lag)
 
     st._exact_long_run_sums = counted  # type: ignore[assignment]
@@ -82,16 +84,25 @@ def run_cell(job: tuple[str, int, int, int]) -> tuple[str, int, int, int, int, i
     closest = math.inf
     for _ in range(REPS):
         d = audit.draw_d(rng, dgp, n, h)
+        e1, e2 = np.maximum(d, 0), np.maximum(-d, 0)
+        counting[0] = True
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            st.dm_test(np.maximum(d, 0), np.maximum(-d, 0), h=h, loss="absolute")
+            st.dm_test(e1, e2, h=h, loss="absolute")
+        counting[0] = False
+        # dm_test's decision: was the sum with unit weights taken as positive?
+        differential = st._scaled_loss_differential(e1, e2, "absolute")
+        variance, used_bartlett = st._dm_variance_of_mean(
+            differential.values, h, differential, st._centred(differential.values)
+        )
+        unit_taken = variance > 0 and not used_bartlett
         unit, bartlett, threshold_unit, threshold_bartlett, rounding = sums_and_bounds(d, h)
-        not_above += unit - rounding <= threshold_unit
-        positive_not_above += unit > 0 and unit - rounding <= threshold_unit
+        not_above += not unit_taken
+        positive_not_above += unit > 0 and not unit_taken
         for value, threshold in ((unit, threshold_unit), (bartlett, threshold_bartlett)):
             near += abs(value - threshold) <= rounding
             closest = min(closest, abs(value - threshold) / rounding)
-            if unit - rounding > threshold_unit:
+            if unit_taken:
                 break  # the Bartlett sum is not consulted
     return dgp, n, h, not_above, positive_not_above, near, calls[0], closest
 

@@ -42,16 +42,16 @@ def test_the_permissions_of_a_replaced_file_are_kept(
     make_reference: ModuleType, tmp_path: Path
 ) -> None:
     source, target = folders(tmp_path, ("a.csv",))
-    os.chmod(target / "a.csv", 0o644)
+    os.chmod(target / "a.csv", 0o640)
     (source / "b.txt").write_text("new b.txt")
+    control = tmp_path / "control.txt"
+    control.write_text("a file created as any other")
 
     make_reference.install(source, ("a.csv", "b.txt"), target)
 
     assert (target / "a.csv").read_text() == "new a.csv"
-    assert (target / "a.csv").stat().st_mode & 0o777 == 0o644
-    umask = os.umask(0)
-    os.umask(umask)
-    assert (target / "b.txt").stat().st_mode & 0o777 == 0o666 & ~umask
+    assert (target / "a.csv").stat().st_mode & 0o777 == 0o640
+    assert (target / "b.txt").stat().st_mode & 0o777 == control.stat().st_mode & 0o777
 
 
 def test_a_failed_rename_leaves_no_copies(

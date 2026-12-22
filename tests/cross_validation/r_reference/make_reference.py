@@ -36,7 +36,6 @@ e1_ds1 to e1_ds5    60 to 200  the audit's data sets
 from __future__ import annotations
 
 import csv
-import os
 import shutil
 import subprocess
 import sys
@@ -148,12 +147,13 @@ def install(source: Path, names: tuple[str, ...], target: Path = HERE) -> None:
     """
     Copy the named files from ``source`` into ``target``, replacing what is there.
 
-    Each file is first copied to a new file of a unique name in ``target``, with the
-    permissions of the file it replaces, and only when all copies have succeeded is each
+    The copies are first written to a new folder inside ``target``. Each is created as
+    any new file is, so the umask of the process applies, and takes the permissions of
+    the file it replaces where there is one. Only when all copies have succeeded is each
     renamed over its target. A copy that fails leaves every committed file whole. A
     rename does not write, but three renames are not one step: a failure between them
     would leave some files old and some new, and the comparison with R would show it.
-    Copies not renamed are removed in every case.
+    The folder is removed in every case.
 
     Examples
     --------
@@ -167,24 +167,18 @@ def install(source: Path, names: tuple[str, ...], target: Path = HERE) -> None:
     >>> sorted(path.name for path in target.iterdir())
     ['a.txt']
     """
-    copies: list[tuple[Path, Path]] = []
+    staging = Path(tempfile.mkdtemp(prefix=".install.", dir=target))
     try:
         for name in names:
-            handle, path = tempfile.mkstemp(prefix=f".{name}.", suffix=".new", dir=target)
-            os.close(handle)
-            copies.append((Path(path), target / name))
-            shutil.copyfile(source / name, path)
+            copy = staging / name
+            with (source / name).open("rb") as original, copy.open("xb") as new:
+                shutil.copyfileobj(original, new)
             if (target / name).exists():
-                shutil.copymode(target / name, path)
-            else:  # mkstemp makes the file readable by its owner only
-                umask = os.umask(0)
-                os.umask(umask)
-                os.chmod(path, 0o666 & ~umask)
-        for path, destination in copies:
-            path.replace(destination)
+                shutil.copymode(target / name, copy)
+        for name in names:
+            (staging / name).replace(target / name)
     finally:
-        for path, _ in copies:
-            path.unlink(missing_ok=True)
+        shutil.rmtree(staging)
 
 
 def main() -> int:
