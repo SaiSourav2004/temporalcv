@@ -81,7 +81,7 @@ from typing import Any, ClassVar, Literal, cast
 import numpy as np
 from scipy import stats
 
-from temporalcv._optional import import_arch
+from temporalcv._optional import arch_scale, import_arch
 from temporalcv._serialization import _jsonify, result_to_dict
 from temporalcv._typing import ArrayLike, as_array
 from temporalcv._validation import as_vector
@@ -3244,8 +3244,11 @@ class SPATestResult:
     """
     Result from Hansen's Superior Predictive Ability test.
 
-    The three p-values differ in which models are recentred in the bootstrap, and
-    they are ordered: ``pvalue_lower <= pvalue_consistent <= pvalue_upper``.
+    The three p-values differ in which models are recentred at zero in the
+    bootstrap, and they are ordered:
+    ``pvalue_lower <= pvalue_consistent <= pvalue_upper``. No model is removed: a
+    model that is not recentred keeps its negative mean loss differential, so it
+    seldom sets the maximum, but it can.
 
     Attributes
     ----------
@@ -3256,14 +3259,12 @@ class SPATestResult:
         The consistent p-value, the one Hansen (2005) recommends. Equal to
         ``pvalue_consistent``.
     pvalue_consistent : float
-        Consistent p-value: a model is left out of the null distribution when its
-        mean loss differential is below -sqrt((omega_k^2 / n) * 2 log log n).
+        Consistent p-value: a model keeps its negative mean when its mean loss
+        differential is below -sqrt((omega_k^2 / n) * 2 log log n); every other
+        model is recentred at zero.
     pvalue_lower : float
-        Lower p-value: every model that is worse than the benchmark in sample is
-        left out. Liberal.
-    pvalue_upper : float
-        Upper p-value: no model is left out, as in the Reality Check, but with a
-        studentized statistic. Conservative.
+        Lower p-value: every model that is worse than the benchmark in sample
+        keeps its negative mean. Liberal.
     best_model : str
         Name of model with lowest mean loss
     individual_statistics : dict
@@ -3276,13 +3277,17 @@ class SPATestResult:
         Mean block length used for the stationary bootstrap
     n : int
         Number of observations
+    pvalue_upper : float
+        Upper p-value: every model is recentred at zero, as in the Reality Check,
+        but with a studentized statistic. Conservative.
 
     Notes
     -----
     [T1] Hansen, P.R. (2005). A Test for Superior Predictive Ability.
     Journal of Business & Economic Statistics, 23(4), 365-380.
 
-    ``SCHEMA_VERSION`` 2 adds ``pvalue_upper``.
+    ``SCHEMA_VERSION`` 2 adds ``pvalue_upper``. It is the last field, so that the
+    ten fields of version 1 keep their positions.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 2
@@ -3291,13 +3296,13 @@ class SPATestResult:
     pvalue: float
     pvalue_consistent: float
     pvalue_lower: float
-    pvalue_upper: float
     best_model: str
     individual_statistics: dict[str, float]
     mean_losses: dict[str, float]
     n_bootstrap: int
     block_size: int
     n: int
+    pvalue_upper: float
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable mapping of this result."""
@@ -3337,10 +3342,7 @@ class _SnoopingInputs:
         p-values of losses on an ordinary scale are the same with and without it.
         """
         d = self.loss_differentials
-        smallest = float(np.abs(d - d.mean(axis=0)).mean(axis=0).min())
-        if not math.isfinite(smallest) or smallest <= 0.0:
-            return 1.0
-        return math.ldexp(1.0, math.frexp(smallest)[1] - 1)
+        return arch_scale(float(np.abs(d - d.mean(axis=0)).mean(axis=0).min()))
 
     @property
     def mean_losses(self) -> dict[str, float]:
@@ -3351,8 +3353,14 @@ class _SnoopingInputs:
 
     @property
     def best_model(self) -> str:
-        """The model with the lowest mean loss."""
-        return self.names[int(np.argmin(self.model_losses.mean(axis=0)))]
+        """
+        The model with the lowest mean loss.
+
+        It is found as the largest mean loss differential. The differential is taken
+        row by row, so a large loss that every model shares cancels before the sum;
+        the mean losses themselves can round to one number in that case.
+        """
+        return self.names[int(np.argmax(self.loss_differentials.mean(axis=0)))]
 
 
 def _is_integer(value: object) -> bool:
@@ -3420,18 +3428,20 @@ def _snooping_inputs(
     if not _is_integer(n_bootstrap) or n_bootstrap < 1:
         raise ValueError(f"n_bootstrap must be a positive integer, got {n_bootstrap!r}")
 
-    columns = []
+    # Names and columns from one pass: a mapping may iterate in another order than items().
+    names, columns = [], []
     for name, errors in model_errors_dict.items():
         column = as_vector(errors, f"model_errors_dict[{name!r}]", allow_empty=True)
         if len(column) != n:
             raise ValueError(f"Model {name} has {len(column)} errors, expected {n}")
+        names.append(name)
         columns.append(column)
     model_errors = np.column_stack(columns)
     _require_usable_errors(benchmark, model_errors, loss)
 
     transform = np.square if loss == "squared" else np.abs
     inputs = _SnoopingInputs(
-        names=tuple(model_errors_dict),
+        names=tuple(names),
         benchmark_loss=transform(benchmark),
         model_losses=transform(model_errors),
         block_size=_snooping_block_size(block_size, h, n),
@@ -3439,6 +3449,7 @@ def _snooping_inputs(
     )
     _require_varying_differentials(inputs)
     _require_comparable_spreads(inputs)
+    _warn_about_few_distinct_values(inputs)
     return inputs
 
 
@@ -3483,20 +3494,39 @@ def _require_usable_errors(benchmark: np.ndarray, model_errors: np.ndarray, loss
 
 def _require_varying_differentials(inputs: _SnoopingInputs) -> None:
     """
-    Raise ``ValueError`` naming each model whose loss differential is constant.
+    Raise ``ValueError`` naming each model whose loss differential does not vary.
 
     A model identical to the benchmark has a differential of zero in every period.
     Its variance is zero, a studentized statistic does not exist, and the p-values
     of the other models are not reliable while it is included.
+
+    "Does not vary" means: within the rounding error of the losses. Each
+    differential is a difference of two losses and is known to a few units in their
+    last place only. A differential that stays within 64 such units of its median in
+    every period is noise around a constant; its statistic would be the ratio of two
+    rounding errors.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> loss = np.arange(1.0, 41.0)
+    >>> _require_varying_differentials(_SnoopingInputs(("m",), loss, loss[:, None], 6, 100))
+    Traceback (most recent call last):
+        ...
+    ValueError: The loss differential of ['m'] is constant up to the rounding error of the \
+losses, for example because the model is identical to the benchmark. Its variance is 0 and \
+its test statistic does not exist. Remove these models before testing.
     """
     d = inputs.loss_differentials
-    constant = np.ptp(d, axis=0) <= 8 * np.finfo(float).eps * np.abs(d).max(axis=0)
+    resolution = 64 * np.finfo(float).eps * (inputs.benchmark_loss[:, None] + inputs.model_losses)
+    constant = (np.abs(d - np.median(d, axis=0)) <= resolution).all(axis=0)
     if constant.any():
         names = [name for name, flag in zip(inputs.names, constant) if flag]
         raise ValueError(
-            f"The loss differential of {names} is constant, for example because the model is "
-            "identical to the benchmark. Its variance is 0 and its test statistic does not "
-            "exist. Remove these models before testing."
+            f"The loss differential of {names} is constant up to the rounding error of the "
+            "losses, for example because the model is identical to the benchmark. Its "
+            "variance is 0 and its test statistic does not exist. Remove these models "
+            "before testing."
         )
 
 
@@ -3529,6 +3559,51 @@ def _require_comparable_spreads(inputs: _SnoopingInputs) -> None:
         )
 
 
+# Below this number of distinct values a loss differential counts as discrete.
+_MIN_DISTINCT_DIFFERENTIALS = 20
+
+
+def _warn_about_few_distinct_values(inputs: _SnoopingInputs) -> None:
+    """
+    Warn when a loss differential takes few distinct values, as with 0/1 losses.
+
+    The bootstrap means of such a differential lie on a grid, and a draw can equal
+    the observed statistic exactly. arch counts a tie as "not larger", so the
+    p-value leaves the ties out, and rounding in the data (other units, say) can
+    move draws across the tie. With a differential of -1, 0 or 1 whose mean is 0,
+    multiplying the errors by 0.1 moved the p-value by 0.14 when 10 of 500
+    observations were not zero, and by 0.03 when 250 were
+    (``docs/audits/evidence_2.6.0/arch_delegation/units_and_ties.py``).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import warnings
+    >>> hits = (np.arange(40) % 2).astype(float)
+    >>> inputs = _SnoopingInputs(("m",), hits, hits[::-1].copy()[:, None], 6, 100)
+    >>> with warnings.catch_warnings(record=True) as caught:
+    ...     warnings.simplefilter("always")
+    ...     _warn_about_few_distinct_values(inputs)
+    >>> len(caught)
+    1
+    """
+    d = inputs.loss_differentials
+    few = {
+        name: int(np.unique(d[:, k]).size)
+        for k, name in enumerate(inputs.names)
+        if np.unique(d[:, k]).size < _MIN_DISTINCT_DIFFERENTIALS
+    }
+    if few:
+        warnings.warn(
+            f"The loss differentials of {sorted(few)} take few distinct values "
+            f"({sorted(few.values())}). Bootstrap draws can then equal the observed statistic "
+            "exactly; such ties are counted as not exceeding it, so the p-value leaves them "
+            "out and can change with the rounding of the data.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
 def _stationary_bootstrap_variance(x: np.ndarray, block_size: int) -> np.ndarray:
     """
     Long-run variance of each column of ``x`` that the stationary bootstrap implies.
@@ -3549,7 +3624,10 @@ def _stationary_bootstrap_variance(x: np.ndarray, block_size: int) -> np.ndarray
     True
     """
     n = x.shape[0]
+    # Centred twice, as arch does: the second pass removes the rounding error of the
+    # first, which matters when the spread is small next to the level.
     centred = x - x.mean(axis=0)
+    centred = centred - centred.mean(axis=0)
     # Autocovariances R(0..n-1) of every column from one padded FFT (no wrap-around).
     spectrum = np.fft.rfft(centred, n=2 * n, axis=0)
     autocov = np.fft.irfft(spectrum.real**2 + spectrum.imag**2, n=2 * n, axis=0)[:n] / n
@@ -3781,8 +3859,10 @@ def spa_test(
     Three p-values allow sensitivity analysis, and
     ``pvalue_lower <= pvalue_consistent <= pvalue_upper``:
     - pvalue (= pvalue_consistent): the one Hansen recommends
-    - pvalue_lower: liberal; ignores every model that is worse in sample
-    - pvalue_upper: conservative; ignores no model, like the Reality Check
+    - pvalue_lower: liberal; a model that is worse in sample keeps its negative
+      mean in the bootstrap, so it seldom sets the maximum
+    - pvalue_upper: conservative; every model is recentred at zero, like the
+      Reality Check
 
     Two conventions are arch's and differ from the 2005 paper. arch estimates the
     standard error again in each bootstrap draw (Hansen uses the one of the
@@ -3804,10 +3884,12 @@ def spa_test(
     in none of 500 simulated data sets. The statistic was also sqrt(n) too large.
 
     The result does not depend on the units of the errors: multiplying every
-    error by one constant changes no p-value and not the statistic. arch alone
-    does depend on them for losses of the order of 1e-16 or less, where its lower
-    bound on the standard error (machine epsilon) acts, so the losses are divided
-    by a power of two before they reach arch.
+    error by a power of two changes nothing, and by another constant only what
+    its rounding changes. arch alone does depend on the units for losses of the
+    order of 1e-16 or less, where its lower bound on the standard error (machine
+    epsilon) acts, so the losses are divided by a power of two before they reach
+    arch. One exception is warned about: losses with few distinct values, such
+    as 0/1 losses, for which bootstrap draws can tie with the observed statistic.
 
     Examples
     --------

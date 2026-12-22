@@ -3472,16 +3472,6 @@ class TestRealityCheckTest:
         assert result1.pvalue == result2.pvalue
         assert result1.statistic == result2.statistic
 
-    def test_insufficient_data_raises(self) -> None:
-        """Should raise with insufficient data."""
-        from temporalcv.statistical_tests import reality_check_test
-
-        benchmark = np.array([1.0, 2.0, 3.0])
-        models = {"A": np.array([1.1, 2.1, 3.1])}
-
-        with pytest.raises(ValueError, match="at least"):
-            reality_check_test(benchmark, models)
-
 
 # =============================================================================
 # SPA Test (Hansen 2005)
@@ -3591,7 +3581,10 @@ class TestSPATest:
 
         assert spa.best_model == "better"
         assert spa.pvalue < 0.05
-        assert rc.pvalue > spa.pvalue
+        # Both p-values below recentre every model at zero, so that studentization is
+        # the only difference between them (0.008 against 0.448 on these data).
+        assert spa.pvalue_upper < 0.05
+        assert rc.pvalue > 0.05
 
     def test_reproducibility(self) -> None:
         """Same seed should give same result."""
@@ -3604,15 +3597,35 @@ class TestSPATest:
 
         assert result1.pvalue == result2.pvalue
 
-    def test_insufficient_data_raises(self) -> None:
-        """Should raise with insufficient data."""
-        from temporalcv.statistical_tests import spa_test
+
+class TestDataSnoopingInputChecksNeedNoArch:
+    """The inputs are checked before arch is imported, so these run on a base install."""
+
+    @pytest.mark.parametrize("name", ["reality_check_test", "spa_test"])
+    def test_insufficient_data_raises(self, name: str) -> None:
+        """Three observations raise ``ValueError``, with or without arch."""
+        import temporalcv.statistical_tests as module
 
         benchmark = np.array([1.0, 2.0, 3.0])
         models = {"A": np.array([1.1, 2.1, 3.1])}
 
-        with pytest.raises(ValueError, match="at least"):
-            spa_test(benchmark, models)
+        with pytest.raises(ValueError, match="at least 30 observations"):
+            getattr(module, name)(benchmark, models)
+
+    @pytest.mark.parametrize("name", ["reality_check_test", "spa_test"])
+    def test_the_check_comes_before_the_import(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With arch made unimportable, invalid input still gets its own message."""
+        import sys
+
+        import temporalcv.statistical_tests as module
+
+        monkeypatch.setitem(sys.modules, "arch", None)
+        monkeypatch.setitem(sys.modules, "arch.bootstrap", None)
+
+        with pytest.raises(ValueError, match="at least 30 observations"):
+            getattr(module, name)(np.zeros(3), {"A": np.ones(3)})
 
 
 @requires_arch

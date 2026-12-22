@@ -10,6 +10,7 @@ scipy 1.18.1 and statsmodels 0.15.0.
 | `compare_releases.py` | `python compare_releases.py` | `compare_2.5.0.out`, `compare_2.6.0_branch.out` | The three functions on fixed data, once with release 2.5.0 installed and once with this branch |
 | `size_and_power.py` | `python size_and_power.py` | `size_and_power_2.5.0.out`, `size_and_power_2.6.0_branch.out` | Rejection rates at 5%: the designs and seeds of `tests/monte_carlo/test_arch_delegation_size.py` |
 | `block_length_rule.py` | `python block_length_rule.py 2000` | `block_length_rule.out` | Size of arch's SPA under the two default block lengths, which decided the default |
+| `units_and_ties.py` | `python units_and_ties.py` | `units_and_ties.out` | arch alone on data in very small units, against the wrappers; and how far exact ties move a p-value |
 | `e5_design.py` | (imported) | | The data design of the audit's experiment E5, copied from the frozen record |
 
 Run them from this folder, so that `e5_design` imports. The branch's outputs print
@@ -54,6 +55,29 @@ The standard error of each rate is 0.005 to 0.008. With `floor(sqrt(n))` the rat
 6.0% and 7.0%; with `floor(n^(1/3))` it rises with the persistence of the errors. Neither rule
 reaches the nominal 5% exactly: five models on the least favourable null are a hard case at these
 sample sizes.
+
+**Units** (`units_and_ties.py`). arch compares standard errors with machine epsilon, an absolute
+number. The wrappers divide the data by a power of two first.
+
+| Case | arch alone | The wrapper |
+|---|---|---|
+| SPA statistic, errors of the order of 1 | 3.159 | 3.159 |
+| SPA statistic, the same errors × 2⁻³⁰ | 0.0013 | 3.159 |
+| Phillips–Perron statistic, a random walk of the order of 1 | −1.064 | −1.064 |
+| Phillips–Perron statistic, the same series × 2⁻⁵² | −2.8e32 | −1.064 |
+
+**Ties** (the same script). The loss differential is −1, 0 or 1 with a mean of exactly 0, so
+many bootstrap draws equal the observed statistic; arch counts a tie as not exceeding it.
+Multiplying the errors by 0.1 breaks the ties by rounding:
+
+| Observations that are not zero, of 500 | p, errors × 1 | p, errors × 0.1 |
+|---|---|---|
+| 2 | 0.349 | 0.657 |
+| 10 | 0.428 | 0.564 |
+| 50 | 0.467 | 0.516 |
+| 250 | 0.491 | 0.520 |
+
+The two functions warn when a loss differential takes fewer than 20 distinct values.
 
 ## Not shown here
 

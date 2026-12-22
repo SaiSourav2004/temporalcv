@@ -37,7 +37,7 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 from statsmodels.tsa.stattools import adfuller, kpss
 
-from temporalcv._optional import import_arch
+from temporalcv._optional import arch_scale, import_arch
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 from temporalcv._validation import as_vector, check_option, require_finite
@@ -365,8 +365,17 @@ def pp_test(
         raise ValueError(f"bandwidth must be a non-negative integer or None, got {bandwidth!r}")
 
     unitroot = import_arch("unitroot", needed_by="pp_test")
+    # The statistic does not depend on the units of the series, but arch's arithmetic
+    # does for values of the order of 1e-16, so the series is divided by a power of two
+    # near its mean absolute change. The division is exact; with a constant or a trend
+    # in the regression the statistic still differs from arch's on the raw series in
+    # its last digits.
+    scaled = arr / arch_scale(float(np.abs(np.diff(arr)).mean()))
     test = unitroot.PhillipsPerron(
-        arr, lags=None if bandwidth is None else int(bandwidth), trend=regression, test_type="tau"
+        scaled,
+        lags=None if bandwidth is None else int(bandwidth),
+        trend=regression,
+        test_type="tau",
     )
     # A test that cannot be computed (a constant series, an exact trend, more lags than
     # values) raises arch's InfeasibleTestException here, which is a ValueError.

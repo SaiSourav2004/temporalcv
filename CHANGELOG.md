@@ -16,10 +16,12 @@ For the three tests delegated to arch, the scripts and their outputs are in
 - **The `arch` extra: `pip install "temporalcv[arch]"`** (audit of 2026-12-08, C11 EXT-03, option A).
   It brings arch 9.0 or later, below 10. `spa_test`, `reality_check_test` and `pp_test` are
   computed by arch from this release and need it; `compute_local_volatility(method="garch")` uses
-  it as before. The `all` extra includes it.
-- **`SPATestResult.pvalue_upper`**, Hansen's upper p-value: no model is left out of the null
-  distribution. The three p-values are ordered, `pvalue_lower <= pvalue_consistent <= pvalue_upper`.
-  `SPATestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key.
+  it as before. The `all` extra includes it. The three tests are checked against arch 9: with an
+  older arch installed they raise `ImportError` naming the installed version.
+- **`SPATestResult.pvalue_upper`**, Hansen's upper p-value: every model is recentred at zero in
+  the bootstrap. The three p-values are ordered, `pvalue_lower <= pvalue_consistent <= pvalue_upper`.
+  `SPATestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key. It is the last field of the
+  dataclass, so that the ten fields of 2.5.0 keep their positions.
 - **`pp_test(bandwidth=...)`**, the number of lags of the long-run variance. The default is arch's,
   `12 · (n / 100)^(1/4)` rounded up. `StationarityTestResult.lags_used` reports it (it was 0).
 
@@ -41,8 +43,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
   bootstrap implies at that block length.
 - **`spa_test` and `reality_check_test` refuse six inputs with `ValueError`** where 2.5.0 returned
   a number:
-  - a model whose loss differential is constant, such as a copy of the benchmark (its standard
-    error was set to 1e-10 without a warning);
+  - a model whose loss differential is constant up to the rounding error of the losses, such
+    as a copy of the benchmark (its standard error was set to 1e-10 without a warning);
   - a model named `"benchmark"` (it overwrote the benchmark's entry of `mean_losses`);
   - errors that hold NaN (2.5.0 returned a p-value of 0.000 with a NaN statistic and no warning)
     or an infinity;
@@ -55,12 +57,22 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `AttributeError`. Errors whose largest absolute value is above 1e150, or below 1e-140 with
   squared loss, raise `ValueError` asking for another unit; so does a model whose loss
   differential is more than 1e150 times the smallest spread among the models.
-- **`spa_test` and `reality_check_test` do not depend on the units of the errors.** The losses
-  are divided by a power of two before they reach arch, which is exact. arch alone bounds each
-  standard error from below by machine epsilon: with errors of the order of 1e-9 its statistic
-  on one data set is 0.0013 where it is 3.159 on the unit scale, and its p-value moves.
+- **`spa_test`, `reality_check_test` and `pp_test` do not depend on the units of the data.**
+  The losses, and the series of `pp_test`, are divided by a power of two before they reach arch,
+  which is exact. arch alone compares standard errors with machine epsilon: with errors of the
+  order of 1e-9 its SPA statistic on one data set is 0.0013 where it is 3.159 on the unit scale,
+  and with a random walk of the order of 1e-16 its Phillips–Perron statistic is −2.8e32 where
+  it is −1.064.
+- **`spa_test` and `reality_check_test` warn when a loss differential takes fewer than 20 distinct
+  values**, as with 0/1 losses. Bootstrap draws can then equal the observed statistic exactly;
+  arch counts such a tie as not exceeding it, so the p-value leaves the ties out and can change
+  with the rounding of the data. With a differential of −1, 0 or 1 whose mean is 0, multiplying the errors by 0.1
+  (which breaks the ties by rounding) moves the p-value by 0.14 when 10 of 500 observations are
+  not zero, and by 0.03 when 250 are (`units_and_ties.py`).
 - **`best_model` is the model with the lowest mean loss**, as the result types document. `spa_test`
-  returned the model with the largest studentized statistic, which can be another one.
+  returned the model with the largest studentized statistic, which can be another one. It is found
+  as the largest mean loss differential, taken row by row, so that a large loss which every model
+  shares does not decide it by rounding.
 - **`pp_test` on a series it cannot test.** NaN or an infinity raises `ValueError` naming `series`
   (it raised statsmodels' `MissingDataError`). A series that is exactly the trend `regression`
   removes raises `ValueError`; with `regression="ct"` a straight line returned a statistic of

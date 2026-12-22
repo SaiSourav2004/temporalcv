@@ -17,15 +17,19 @@ Each class says what 2.5.0 returned.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
+import types
+import warnings
 from typing import Any
 
 import numpy as np
 import pytest
 
 from temporalcv import pp_test, reality_check_test, spa_test
-from temporalcv.statistical_tests import _stationary_bootstrap_variance
+from temporalcv._optional import import_arch
+from temporalcv.statistical_tests import SPATestResult, _stationary_bootstrap_variance
 
 HAS_ARCH = importlib.util.find_spec("arch") is not None
 requires_arch = pytest.mark.skipif(
@@ -431,6 +435,26 @@ class TestInputsThatAreRefused:
         with pytest.raises(ValueError, match=r"loss differential of \['copy'\] is constant"):
             test(benchmark, models)
 
+    def test_a_differential_that_is_constant_up_to_rounding(self, test: Any) -> None:
+        """
+        The squared-loss differential of b and sqrt(b**2 - 1) is 1 in exact arithmetic.
+
+        In floating point it is 1 plus noise of the order of 1e-13. Before the check the
+        SPA statistic of this model was 1.7e14 with a p-value of 0.
+        """
+        benchmark = np.arange(1.0, 41.0)
+
+        with pytest.raises(ValueError, match="constant up to the rounding error"):
+            test(benchmark, {"shifted": np.sqrt(benchmark**2 - 1)})
+
+    def test_a_differential_that_varies_by_a_few_units_in_the_last_place(self, test: Any) -> None:
+        """One observation differs by 2e-15 from a differential of 1: nine units in the last place."""
+        model = np.zeros(40)
+        model[0] = 2e-15
+
+        with pytest.raises(ValueError, match="constant up to the rounding error"):
+            test(np.ones(40), {"m": model}, loss="absolute")
+
     def test_a_model_named_benchmark(self, test: Any) -> None:
         """2.5.0 overwrote the benchmark's entry of ``mean_losses`` with the model's."""
         benchmark, models = e5_errors("D2", n=60)
@@ -483,6 +507,171 @@ class TestInputsThatAreRefused:
 # ---------------------------------------------------------------------------------------
 # Without arch: an ImportError that names the extra, never another number
 # ---------------------------------------------------------------------------------------
+
+
+@requires_arch
+class TestNamesStayWithTheirErrors:
+    """What a result says about a model comes from that model's errors."""
+
+    def test_a_mapping_that_iterates_in_another_order_than_its_items(self) -> None:
+        """Before the fix the names came from ``iter(mapping)`` and the columns from ``items()``."""
+
+        class SortedKeys(dict):  # type: ignore[type-arg]
+            def __iter__(self):  # type: ignore[no-untyped-def]
+                return iter(sorted(self.keys()))
+
+        rng = np.random.default_rng(2)
+        benchmark = rng.standard_normal(100)
+        models = SortedKeys()
+        models["Z"] = 0.5 * rng.standard_normal(100)
+        models["A"] = 2.0 * rng.standard_normal(100)
+
+        result = spa_test(benchmark, models, n_bootstrap=50, random_state=0)
+
+        assert result.best_model == "Z"
+        assert result.mean_losses["Z"] == pytest.approx(np.mean(models["Z"] ** 2))
+        assert result.mean_losses["A"] == pytest.approx(np.mean(dict.__getitem__(models, "A") ** 2))
+
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_a_loss_that_every_model_shares_does_not_change_the_best_model(self, test: Any) -> None:
+        """
+        One observation in which every error is 1e10: each mean squared loss rounds to 1e18.
+
+        Ranked by those means the worse model came first. The loss differential is taken
+        row by row, where the shared loss cancels.
+        """
+        rng = np.random.default_rng(1)
+        noise = 0.3 * rng.standard_normal(100)
+        benchmark, worse, better = 1.0 + noise, 2.0 + 0.5 * noise, 0.7 * noise
+        for errors in (benchmark, worse, better):
+            errors[0] = 1e10
+
+        result = test(
+            benchmark, {"worse": worse, "better": better}, n_bootstrap=100, random_state=0
+        )
+
+        assert result.mean_losses["worse"] == result.mean_losses["better"] == 1e18
+        assert result.best_model == "better"
+        assert result.individual_statistics["better"] > 0 > result.individual_statistics["worse"]
+
+
+class TestLossesWithFewDistinctValues:
+    """Bootstrap draws can tie with the observed statistic; the functions say so."""
+
+    @requires_arch
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_zero_one_losses_warn(self, test: Any) -> None:
+        rng = np.random.default_rng(3)
+        benchmark_miss = (rng.random(500) < 0.45).astype(float)
+        model_miss = (rng.random(500) < 0.40).astype(float)
+
+        with pytest.warns(UserWarning, match=r"\['m'\] take few distinct values \(\[3\]\)"):
+            result = test(benchmark_miss, {"m": model_miss}, n_bootstrap=200, random_state=0)
+
+        assert 0.0 <= result.pvalue <= 1.0
+
+    @requires_arch
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_continuous_losses_do_not_warn(self, test: Any) -> None:
+        benchmark, models = e5_errors("D2", n=60)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            test(benchmark, models, n_bootstrap=50, random_state=0)
+
+    @requires_arch
+    def test_the_tie_that_the_warning_is_about(self) -> None:
+        """
+        A differential of -1 and +1 in two of 500 observations: its mean is exactly 0.
+
+        Multiplying the errors by 0.1 rounds the two losses differently, the mean is no
+        longer exactly 0, and the draws that tied move to one side: the p-value goes from
+        0.0465 to 0.899. Multiplying by 0.5 is exact and changes nothing.
+        """
+        benchmark, model = np.zeros(500), np.zeros(500)
+        benchmark[:2], model[:2] = [0.0, 4.0], [1.0, 3.0]
+        options = {"loss": "absolute", "n_bootstrap": 2000, "random_state": 0}
+
+        with pytest.warns(UserWarning, match="few distinct values"):
+            unit = spa_test(benchmark, {"m": model}, **options)
+            halved = spa_test(0.5 * benchmark, {"m": 0.5 * model}, **options)
+            tenth = spa_test(0.1 * benchmark, {"m": 0.1 * model}, **options)
+
+        assert halved.pvalue == unit.pvalue
+        assert abs(tenth.pvalue - unit.pvalue) > 0.5
+
+
+class TestAnArchThatIsTooOld:
+    """arch below 9.0 is refused at the call; these run with and without arch installed."""
+
+    @pytest.fixture
+    def arch_8(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = types.ModuleType("arch")
+        fake.__version__ = "8.0.0"  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "arch", fake)
+        for submodule in ("bootstrap", "unitroot"):
+            monkeypatch.setitem(sys.modules, f"arch.{submodule}", types.ModuleType(submodule))
+
+    def test_import_arch_names_the_installed_version(self, arch_8: None) -> None:
+        with pytest.raises(ImportError, match="needs arch 9.0 or later, and version '8.0.0'"):
+            import_arch("bootstrap", needed_by="spa_test")
+
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_the_data_snooping_tests_raise(self, test: Any, arch_8: None) -> None:
+        benchmark, models = e5_errors("D2", n=60)
+
+        with pytest.raises(ImportError, match="needs arch 9.0 or later"):
+            test(benchmark, models)
+
+    def test_pp_test_raises(self, arch_8: None) -> None:
+        with pytest.raises(ImportError, match="pp_test needs arch 9.0 or later"):
+            pp_test(np.cumsum(np.random.default_rng(0).standard_normal(60)))
+
+
+class TestTheFieldsOfTheSpaResult:
+    """``pvalue_upper`` is the last field, so that the fields of 2.5.0 keep their positions."""
+
+    FIELDS_OF_2_5_0 = (
+        "statistic",
+        "pvalue",
+        "pvalue_consistent",
+        "pvalue_lower",
+        "best_model",
+        "individual_statistics",
+        "mean_losses",
+        "n_bootstrap",
+        "block_size",
+        "n",
+    )
+
+    def test_the_new_field_is_appended(self) -> None:
+        names = tuple(field.name for field in dataclasses.fields(SPATestResult))
+
+        assert names == (*self.FIELDS_OF_2_5_0, "pvalue_upper")
+
+    def test_a_state_pickled_by_2_5_0_loads_into_the_right_fields(self) -> None:
+        """A frozen dataclass with slots pickles its field values as a list, in order."""
+        state = [
+            3.2,
+            0.04,
+            0.04,
+            0.01,
+            "A",
+            {"A": 3.2},
+            {"A": 0.5, "benchmark": 0.8},
+            1000,
+            10,
+            200,
+        ]
+        loaded = object.__new__(SPATestResult)
+
+        loaded.__setstate__(state)  # type: ignore[attr-defined]
+
+        assert loaded.best_model == "A"
+        assert loaded.pvalue_lower == 0.01
+        assert loaded.n == 200
+        with pytest.raises(AttributeError):
+            _ = loaded.pvalue_upper
 
 
 class TestWithoutArch:
@@ -546,8 +735,10 @@ class TestPhillipsPerronIsThatOfArch:
 
         result = pp_test(series, regression=regression)  # type: ignore[arg-type]
 
-        assert result.statistic == reference.stat
-        assert result.pvalue == reference.pvalue
+        # pp_test divides the series by a power of two first. With a constant or a trend
+        # in the regression that changes the last digits (3e-14 relative on these data).
+        assert result.statistic == pytest.approx(reference.stat, rel=1e-10)
+        assert result.pvalue == pytest.approx(reference.pvalue, rel=1e-8)
         assert result.lags_used == reference.lags == 15
         assert result.critical_values == pytest.approx(reference.critical_values)
 
@@ -558,7 +749,7 @@ class TestPhillipsPerronIsThatOfArch:
 
         result = pp_test(series, bandwidth=4)
 
-        assert result.statistic == PhillipsPerron(series, lags=4).stat
+        assert result.statistic == pytest.approx(PhillipsPerron(series, lags=4).stat, rel=1e-10)
         assert result.lags_used == 4
 
     @pytest.mark.parametrize(
@@ -575,6 +766,35 @@ class TestPhillipsPerronIsThatOfArch:
         """arch's exception for these is a ``ValueError``, and its message names the cause."""
         with pytest.raises(ValueError, match=message):
             pp_test(series, **options)
+
+    @pytest.mark.parametrize("regression", ["n", "c", "ct"])
+    @pytest.mark.parametrize("factor", [2.0**-200, 2.0**-52, 2.0**200])
+    def test_the_units_of_the_series_do_not_matter(self, regression: str, factor: float) -> None:
+        series = np.cumsum(np.random.default_rng(0).standard_normal(30))
+
+        unit = pp_test(series, regression=regression)
+        other = pp_test(factor * series, regression=regression)
+
+        assert other.statistic == unit.statistic
+        assert other.pvalue == unit.pvalue
+        assert other.lags_used == unit.lags_used
+
+    def test_a_factor_that_is_not_a_power_of_two(self) -> None:
+        series = np.cumsum(np.random.default_rng(0).standard_normal(30))
+
+        assert pp_test(1e-20 * series).statistic == pytest.approx(
+            pp_test(series).statistic, rel=1e-9
+        )
+
+    def test_arch_alone_depends_on_the_units(self) -> None:
+        """The case that motivates the rescaling: a random walk of the order of 1e-16."""
+        from arch.unitroot import PhillipsPerron
+
+        series = np.cumsum(np.random.default_rng(0).standard_normal(30))
+
+        assert PhillipsPerron(series).pvalue == pytest.approx(0.731056, abs=1e-6)
+        assert PhillipsPerron(2.0**-52 * series).stat < -1e30
+        assert pp_test(2.0**-52 * series).pvalue == pytest.approx(0.731056, abs=1e-6)
 
     def test_it_is_no_longer_the_dickey_fuller_test_without_lags(self) -> None:
         """
