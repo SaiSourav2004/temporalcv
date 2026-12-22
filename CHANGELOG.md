@@ -17,6 +17,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_temporal_splitter(KFold(3, shuffle=True, random_state=0))` returned `None`; in a normal
   run it raised `AssertionError` for the lookahead. Each check is now an `if` test that raises
   `AssertionError` with the same message, so the two runs agree. Nothing changes in a normal run.
+- **`run_benchmark_suite(checkpoint_dir=...)` returns a stored result only for the same run**
+  ([#136](https://github.com/brandon-behring/temporalcv/issues/136); audit of 2026-12-08, 03
+  CODE-16). A checkpoint was found by the dataset's name alone.
+  - Three synthetic datasets (seeds 0, 1, 2), all named `synthetic_ar1`, with `NaiveAdapter` and a
+    new checkpoint directory: 2.5.0 returned the MAE of the first for all three (0.417391,
+    0.417391, 0.417391); the values are 0.417391, 0.318401 and 0.142642, as without checkpoints.
+  - A second run in the same directory that asked for `SeasonalNaiveAdapter(season_length=4)`
+    received the stored result of `Naive` (MAE 0.417391, where the model asked for has 0.237808).
+    Another `primary_metric`, `aggregation_mode`, `include_dm_test` or adapter parameter did not
+    cause a new computation either.
+  - A checkpoint now carries a key: a SHA-256 hash of the dataset's name, horizon and train and
+    test values, of each adapter's class, names and parameters, of the three settings, and of
+    the version of temporalcv. The file is named `<dataset>-<first 16 characters of the key>.json`
+    and stores the whole key, which is compared on load. A run that differs in any of these
+    computes its result and writes its own file; the same run resumes as before.
+  - A checkpoint file written by 2.5.0 has no key and is not used. A `UserWarning` names the file
+    each time until it is deleted.
+  - `save_checkpoint` and `load_checkpoint` gain an optional keyword `key`. Without it they read
+    and write as before. `load_checkpoint(path, key=...)` warns and returns `None` for a file with
+    another key or none. `list_checkpoints` names each dataset once, in sorted order.
 
 ### Changed
 
