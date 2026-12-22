@@ -49,10 +49,12 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     score is zero: the blocks' losses are equal up to their precision. Otherwise, where a
     block's centred sum is within the error of the mean of two passes, the values are
     centred again on a mean to twice the precision of a float, the rounding of each
-    subtraction kept. The scores are taken relative to the largest centred sum before any
-    division. A flag whose score is within the precision of the threshold is not decided by
-    the data, and can differ with the order of the values in a block; so is every flag where
-    the scores of some blocks are within their precision of any value near zero.
+    subtraction kept. The flags compare the scores relative to the largest centred sum, and
+    each returned score is formed from its own centred sum, so that none vanishes on the way.
+    A block of one value, the last block included, is its own sum, with no rounding. A flag
+    whose score is within the precision of the threshold is not decided by the data, and
+    can differ with the order of the values in a block; so is every flag where the scores of
+    some blocks are within their precision of any value near zero.
 
 ## 1. Rejection rates when the hypothesis holds
 
