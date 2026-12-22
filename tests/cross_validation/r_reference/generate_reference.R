@@ -1,141 +1,74 @@
 #!/usr/bin/env Rscript
-# =============================================================================
-# Generate Reference Values for Cross-Validation Tests
-# =============================================================================
+# Run forecast::dm.test on the error series in dm_data.csv and write what R returns.
 #
-# This script generates baseline values from R's forecast package for
-# cross-validation against temporalcv's Python implementation.
+# Usage: Rscript generate_reference.R <directory>     (make_reference.py calls it)
 #
-# Requirements:
-#   install.packages("forecast")
+# Input, written by make_reference.py:
+#   dm_data.csv       case, i, e1, e2. The errors are C99 hexadecimal floats, so that R
+#                     reads the same bits that Python wrote; a decimal would be rounded
+#                     by R's own parser.
+# Output, committed as R wrote it:
+#   dm_reference.csv  one row for each case, horizon, loss power and alternative, printed
+#                     with 17 significant digits:
+#                     - statistic, pvalue: dm.test(varestimator = "acf"), R's default;
+#                     - fell_back_to_h1: whether that variance estimate was not positive,
+#                       in which case R repeats the test at h = 1 and the two columns
+#                       hold that result;
+#                     - statistic_bartlett, pvalue_bartlett:
+#                       dm.test(varestimator = "bartlett").
+#   r_session.txt     the versions of R and of forecast that produced the file.
+#   dm_echo.csv       the data as R read them, in hexadecimal. make_reference.py compares
+#                     it with what it wrote; it is not committed.
 #
-# Usage:
-#   Rscript generate_reference.R
-#
-# Output:
-#   - dm_reference.csv: Diebold-Mariano test reference values
-#
-# Note:
-# The generated CSVs should be committed to the repository.
-# Python tests read these pre-computed values (no R required in CI).
-# =============================================================================
+# dm.test warns in one known case: its variance estimate is not positive and it repeats
+# the test at h = 1. That warning sets fell_back_to_h1. Any other warning stops the script
+# (options(warn = 2)), so that it cannot pass for the known one.
+suppressPackageStartupMessages(library(forecast))
+options(warn = 2)
+FALLBACK <- "Variance is negative, proceeding with horizon"
 
-library(forecast)
+args <- commandArgs(trailingOnly = TRUE)
+dir <- if (length(args) > 0) args[1] else "."
+data <- read.csv(file.path(dir, "dm_data.csv"), stringsAsFactors = FALSE,
+                 colClasses = c("character", "integer", "character", "character"))
+data$e1_value <- as.numeric(data$e1)
+data$e2_value <- as.numeric(data$e2)
 
-set.seed(42)
-
-# =============================================================================
-# DM Test Reference Values
-# =============================================================================
-
-# Generate reproducible test cases
-generate_dm_reference <- function() {
-  results <- data.frame()
-
-  # Test Case 1: IID errors, equal performance (null true)
-  n <- 100
-  e1 <- rnorm(n, 0, 1)
-  e2 <- rnorm(n, 0, 1)
-
-  dm <- dm.test(e1, e2, alternative = "two.sided", h = 1, power = 2)
-  results <- rbind(results, data.frame(
-    case = "iid_equal",
-    n = n,
-    h = 1,
-    alternative = "two.sided",
-    statistic = dm$statistic,
-    pvalue = dm$p.value,
-    seed = 42
-  ))
-
-  # Test Case 2: Model 1 clearly better
-  set.seed(43)
-  e1 <- rnorm(n, 0, 0.5)  # Smaller errors
-  e2 <- rnorm(n, 0, 1.5)  # Larger errors
-
-  dm <- dm.test(e1, e2, alternative = "two.sided", h = 1, power = 2)
-  results <- rbind(results, data.frame(
-    case = "model1_better",
-    n = n,
-    h = 1,
-    alternative = "two.sided",
-    statistic = dm$statistic,
-    pvalue = dm$p.value,
-    seed = 43
-  ))
-
-  # Test Case 3: Multi-step horizon (h=4)
-  set.seed(44)
-  e1 <- rnorm(n, 0, 1)
-  e2 <- rnorm(n, 0.3, 1)  # Biased
-
-  dm <- dm.test(e1, e2, alternative = "two.sided", h = 4, power = 2)
-  results <- rbind(results, data.frame(
-    case = "h4_horizon",
-    n = n,
-    h = 4,
-    alternative = "two.sided",
-    statistic = dm$statistic,
-    pvalue = dm$p.value,
-    seed = 44
-  ))
-
-  # Test Case 4: One-sided test
-  set.seed(45)
-  e1 <- rnorm(n, 0, 0.8)
-  e2 <- rnorm(n, 0, 1.2)
-
-  dm <- dm.test(e1, e2, alternative = "greater", h = 1, power = 2)
-  results <- rbind(results, data.frame(
-    case = "one_sided_greater",
-    n = n,
-    h = 1,
-    alternative = "greater",
-    statistic = dm$statistic,
-    pvalue = dm$p.value,
-    seed = 45
-  ))
-
-  # Test Case 5: Small sample (n=30)
-  set.seed(46)
-  n_small <- 30
-  e1 <- rnorm(n_small, 0, 1)
-  e2 <- rnorm(n_small, 0, 1.5)
-
-  dm <- dm.test(e1, e2, alternative = "two.sided", h = 1, power = 2)
-  results <- rbind(results, data.frame(
-    case = "small_sample",
-    n = n_small,
-    h = 1,
-    alternative = "two.sided",
-    statistic = dm$statistic,
-    pvalue = dm$p.value,
-    seed = 46
-  ))
-
-  # Test Case 6: MAE (power=1)
-  set.seed(47)
-  e1 <- rnorm(n, 0, 1)
-  e2 <- rnorm(n, 0, 1.3)
-
-  dm <- dm.test(e1, e2, alternative = "two.sided", h = 1, power = 1)
-  results <- rbind(results, data.frame(
-    case = "mae_power1",
-    n = n,
-    h = 1,
-    alternative = "two.sided",
-    statistic = dm$statistic,
-    pvalue = dm$p.value,
-    seed = 47
-  ))
-
-  return(results)
+rows <- list()
+for (case in unique(data$case)) {
+  e1 <- data$e1_value[data$case == case]
+  e2 <- data$e2_value[data$case == case]
+  for (h in c(1L, 2L, 4L, 8L)) for (power in c(1, 2))
+    for (alternative in c("two.sided", "less", "greater")) {
+      fell_back <- FALSE
+      result <- withCallingHandlers(
+        dm.test(e1, e2, alternative = alternative, h = h, power = power,
+                varestimator = "acf"),
+        warning = function(w) {
+          if (!grepl(FALLBACK, conditionMessage(w), fixed = TRUE))
+            stop("dm.test warned of something else: ", conditionMessage(w))
+          fell_back <<- TRUE
+          invokeRestart("muffleWarning")
+        }
+      )
+      bartlett <- dm.test(e1, e2, alternative = alternative, h = h, power = power,
+                          varestimator = "bartlett")
+      rows[[length(rows) + 1]] <- data.frame(
+        case = case, n = length(e1), h = h, power = power, alternative = alternative,
+        statistic = sprintf("%.17g", unname(result$statistic)),
+        pvalue = sprintf("%.17g", result$p.value),
+        fell_back_to_h1 = fell_back,
+        statistic_bartlett = sprintf("%.17g", unname(bartlett$statistic)),
+        pvalue_bartlett = sprintf("%.17g", bartlett$p.value)
+      )
+    }
 }
-
-# Generate and save
-dm_ref <- generate_dm_reference()
-write.csv(dm_ref, "dm_reference.csv", row.names = FALSE)
-
-cat("Generated dm_reference.csv with", nrow(dm_ref), "test cases\n")
-cat("\nPreview:\n")
-print(dm_ref)
+write.csv(do.call(rbind, rows), file.path(dir, "dm_reference.csv"), row.names = FALSE,
+          quote = FALSE)
+write.csv(data.frame(case = data$case, i = data$i, e1 = sprintf("%a", data$e1_value),
+                     e2 = sprintf("%a", data$e2_value)),
+          file.path(dir, "dm_echo.csv"), row.names = FALSE, quote = FALSE)
+writeLines(c(R.version.string,
+             paste("forecast", as.character(packageVersion("forecast")))),
+           file.path(dir, "r_session.txt"))
+cat("rows written:", length(rows), "\n")

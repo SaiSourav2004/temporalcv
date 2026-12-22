@@ -30,6 +30,65 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Changed
 
+- **`dm_test`: what happens when the variance is not positive, and a limit on `h`.**
+  - With unit weights the sum of autocovariances can be zero or negative at `h > 1` (in up to
+    1.3% of samples of 50 observations at `h = 8`, in none of 200). The function then warns
+    and uses Bartlett weights for that call, and its result equals R's
+    `dm.test(varestimator = "bartlett")`. R's default repeats the test at `h = 1` instead.
+    Release 2.5.0 returned a statistic of `nan` and a p-value of 1.0 when its own estimate
+    was not positive; that remains only for a loss differential that does not vary.
+  - "Not positive" includes a sum too close to zero to be told from it at the precision of
+    the losses: one that a change of one unit in the last place of every error could carry
+    to zero. The same data in another unit, or in reversed time, therefore get the same
+    weights. Where the sum computed in floating point is within its rounding error of that
+    threshold, it is computed again in exact integer arithmetic, so that the rounding of the
+    function's own arithmetic does not decide. So it is where that rounding error is more
+    than 2**-20 of the sum, so that a variance that is used is known to six digits. Over
+    the 660,000 samples of the size study below, the threshold sent no positive sum to
+    Bartlett weights, no sum came within the rounding error of it, and the exact arithmetic
+    was never needed (`docs/audits/evidence_2.6.0/dm_multistep/threshold_margin.py`). It
+    is needed where a long-run variance is a small remainder of large sums, as for a series
+    that alternates or is differenced once too often: for 100,000 values it took about 40
+    and 140 ms, where release 2.5.0 took under 1 ms.
+  - Errors that differ only in their last digits give a loss differential within the
+    precision of the losses: `dm_test` warns and returns `nan` with a p-value of 1.0, at
+    every horizon and with both variance methods. Release 2.5.0 returned a statistic: 60
+    standard normal errors against the same errors moved by up to two units in their last
+    place gave −0.358 (p = 0.72) at `h = 1` and −0.953 (p = 0.80) with
+    `variance_method="self_normalized"`.
+  - `h` at or above the number of observations raises `ValueError`. Release 2.5.0 returned
+    a statistic of −0.0 with a p-value of 1.0 at `h = n`, and `nan` above it.
+  - The warning about a long horizon is now worded for the horizon: it fires, as before,
+    when `h − 1` exceeds a quarter of the observations.
+  - `h` must be a whole number. `2.0` and NumPy integers are accepted and become an `int`
+    (`np.int8(100)` with 300 observations raised `OverflowError`); `2.5`, `nan` and `inf`
+    raise `ValueError`; a string, `True` or `False` raises `TypeError` naming `h` (`h=True`
+    was taken for 1). Release 2.5.0 returned a statistic of `nan` for `h=nan`, and with
+    `variance_method="self_normalized"` accepted any of them.
+  - Errors whose loss is not finite raise `ValueError` (squares overflow above about 1e154),
+    and so do errors that are `nan` or infinite, naming the series. Release 2.5.0 returned
+    `nan` for the statistic and for the p-value.
+- **`compute_dm_influence` divides its observation scores by the variance of `dm_test`.** Through
+  2.5.0 it used Bartlett weights, and at `h = 1` lags up to `4·(n/100)^(2/9)`, which `dm_test` never
+  used. The scores of one call all change by the same factor, so the same observations are flagged,
+  except where the old variance was zero and nothing was flagged (and where the losses agree in most
+  digits, under "Fixed"): for a differential of 1.5, −0.5, 1.5, … (30 values) at `h = 2` every score
+  was 0, and is now ±5.477. Without the Harvey adjustment, score *i* is `(d_i − mean) · DM / (mean ·
+  sqrt(n))`. The flags are set on the loss differences themselves (more than `influence_threshold`
+  standard deviations from their mean), which is the same rule and does not depend on the variance.
+  `h` must be a whole number, as in `dm_test` (`np.int8(3)` overflowed inside the variance, and
+  `3.0` raised `TypeError`), and must be below the number of observations (`h = 30` with 30 errors
+  was accepted). Errors whose loss is not finite raise `ValueError`: one error of 1e200 among 40
+  gave scores of zero, block scores of `nan` and no flag. So do `nan` and infinite errors in either
+  series: a `nan` in `errors2` gave scores of zero at `h = 1` and `h = 3`.
+  - The block scores are computed on the differential divided by a power of two, as in
+    `dm_test`. Each is formed from its own centred block sum and returned in the unit of the
+    losses, so a score that the unit of the losses can hold does not vanish on the way, and
+    their spread is taken relative to the largest. It was taken in the unit of the losses,
+    where its square overflowed: for errors of 0 and then 29 of 1e105, against zeros, no
+    block was flagged, and at 1e154 the block scores were `nan`. The first block is now
+    flagged at both sizes, as it is for errors of 0 and then 29 of 1.
+
 - **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
   names the extra. They have no in-house fallback: a fallback would be a second implementation
   with other numbers. Through 2.5.0 they ran without arch and returned the numbers under "Fixed".
@@ -133,6 +192,90 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Fixed
 
+- **`dm_test` at a horizon above 1 rejected a true hypothesis too often**
+  ([#123](https://github.com/brandon-behring/temporalcv/issues/123); audit of 2026-12-08, C04
+  STAT-07, 16 E1). The variance weighted the autocovariances of the loss differential by
+  Bartlett's `1 − k/h`. It now gives each autocovariance up to lag `h − 1` the weight one and
+  the divisor `n`, which is the default of R's `forecast::dm.test`. Results at `h = 1` do not
+  change. Rejection rates at the 5% level under the hypothesis (20,000 samples per cell):
+
+  | | 2.5.0 | Now |
+  |---|---|---|
+  | n = 50, 100, 200 and h = 2, 4, 8 (27 cells) | 0.067 to 0.139 | 0.048 to 0.121 |
+  | n = 1,000 (6 cells) | 0.072 to 0.108 | 0.049 to 0.053 |
+
+  On the audit's four data sets with `h > 1` the statistic moves from 1.495914 to 1.361261,
+  from −1.600552 to −1.506784, from 0.397471 to 0.373711 and from −1.058412 to −0.938788.
+  With few observations for each step of the horizon the test is still too liberal (0.105 to
+  0.121 at n = 50 and h = 8); the docstring carries the table.
+  `variance_method="self_normalized"` does not repair that (0.066 to 0.101 in the same cells,
+  10,000 samples each, and 0.39 against 0.16 at n = 30 and h = 29), and the texts that
+  recommended it for long horizons no longer do.
+- **`dm_test` on a loss differential that is constant and not zero** returned a statistic of
+  the order of 1e16 with a p-value of 0 when the constant was not a binary fraction (errors
+  of 0.1 against 0: 1.94e16 at `h = 1`). The mean, once rounded, differed from the values in
+  the last bit, and that passed for variation. It now warns and returns `nan` with a p-value
+  of 1.0, as it did for a differential of zero. Both variance methods.
+- **`dm_test` in very small or very large units.** The statistic does not depend on the
+  unit of the errors, and now neither does the result: the errors are divided by a power of
+  two before the losses are taken. With squared loss, errors of 1 and 2 against 1 at
+  `h = 2`, multiplied by 1e-81, gave `nan` with a p-value of 1.0, and multiplied by 1e77
+  gave `nan` for both. A power of two as the factor now changes no bit of the statistic,
+  unless errors are below 2**-1022 (about 2.2e-308) before or after. Such floats are known
+  only to 2**-1074, whatever their size, so a variation that they leave unresolved (`nan`)
+  can be resolved in a larger unit.
+  `mean_loss_diff` is returned in the unit of the errors; squared errors of 1e154 and 0 in
+  turn gave a mean of `inf` and now give 5e307. A loss differential far smaller than the
+  errors is divided by its own size as well: errors of 1 with differences of a few times
+  2**-660 gave `nan`. Under `np.errstate(under="raise")` the function, and
+  `compute_dm_influence`, return what they return under NumPy's default settings: for 60
+  errors of the order of 1e-200 at `h = 2`, release 2.5.0 raised `FloatingPointError`
+  there and returned `nan` without it. It raised as well for errors in extended precision
+  (`np.longdouble`) that round to a float below 2**-1022 when converted.
+- **`dm_test(variance_method="self_normalized")` and `compute_self_normalized_variance` on values
+  that agree in most digits.** The partial sums were those of the values less a mean computed in one
+  pass, whose rounding is of the order of the variation of such values and decided the result. The
+  mean is now removed in two passes, the second removing what the first left. For 40 absolute errors
+  of 1 and 1 + 9·2**-52 in turn, against zeros, the statistic was 1.295e16, and 1.771e16 for the
+  same errors in reverse order; it is 5.661e16 for both, the value of exact arithmetic.
+  `compute_self_normalized_variance` of `[1, 1 + 9·2**-52] * 2` was 9.24e-32 and is 1.248e-31, its
+  value for the same series less 1. It also computes in double precision at least, keeping the
+  digits of a wider type such as `np.longdouble`, on the values divided by a power of two near the
+  largest: four float32 values of ±1e-23 gave 0.0, and give 1.25e-47, and `[1e154, -1e154] * 2` gave
+  `inf`, and gives 1.25e307. A result beyond the range of floats overflows or underflows as NumPy's
+  settings say: `[1e200, -1e200] * 2` in `np.longdouble` gave `inf` without a warning, and
+  `np.errstate(over="raise")` now turns it into an error, as for doubles. Values that vanish on the
+  way to a result that does not are ignored under any setting.
+  `cw_test(variance_method="self_normalized")` calls it: for 40 errors of 1 + k·2**-52 (k from 0 to
+  9) against zeros, with equal predictions, its statistic was 1.042e16, and 6.145e15 in reverse
+  order; it is 1.871e16 for both, the value of exact arithmetic. For an adjusted differential that
+  does not vary (30 restricted errors of 0.3, unrestricted errors of 0, each model's predictions the
+  negatives of its errors) it was −1.096e16 with a p-value of 0.001, from the rounding of the mean:
+  the self-normalizer is now 0, and the test warns of a zero variance and returns `nan` with a
+  p-value of 1.0. The HAC variance of `cw_test` still removes the mean in one pass
+  ([#179](https://github.com/brandon-behring/temporalcv/issues/179)).
+- **`compute_dm_influence` on loss differences that agree in most digits.** Its scores and flags are
+  computed from the differences less their mean removed in two passes, as in `dm_test`. For 43
+  absolute errors of 1, the first nine raised by 9·2**-52, against zeros, release 2.5.0 flagged
+  those nine at 2.185 standard deviations from the mean, and flagged all 43 blocks. The nine lie
+  √(34/9) = 1.944 standard deviations from the mean, and nothing is flagged. A block's score is now
+  the sum of its centred values over the number of the other values, times √n: the difference of the
+  two means that it was, without their cancellation. The sum is compensated (the rounding of each
+  addition is added back), and where it is within the error of the mean of two passes, the values
+  are centred again on a mean computed to twice the precision of a float, the rounding of each
+  subtraction kept, so that a value far larger than the mean does not absorb it. Where one mean is
+  within the precision of every block's sum (the uncertainty of its losses, each error taken as
+  known to one unit in its last place as in `dm_test`, and the rounding of the sum), the blocks'
+  losses are equal up to their precision, and every score is zero.
+- **The R reference of `dm_test` was not R's output**
+  ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
+  committed CSV held rounded numbers that R does not return for the script's data, and the
+  tests compared signs only. `tests/cross_validation/r_reference` now holds twelve pairs of
+  error series as hexadecimal floats, R's own output for them (R 4.5.2, forecast 9.1.0; 288
+  rows at h = 1, 2, 4 and 8) and the script that wrote both. The tests assert the statistic
+  to 1e-10 and the p-value to an absolute 1e-15 on the 270 rows where R's variance estimate
+  is positive. Release 2.5.0 met that at `h = 1` only: at `h = 8` it differed from R by up
+  to 3.46 in the statistic and 0.11 in the p-value.
 - **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
   series, and `run_gates_stratified` does so in each regime**
   ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better

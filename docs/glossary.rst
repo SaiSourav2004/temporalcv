@@ -58,7 +58,8 @@ Statistical Terms
    HAC
       **Heteroskedasticity and Autocorrelation Consistent** variance estimation.
       Used in the DM test to account for serial correlation in forecast errors.
-      The DM test uses a Bartlett kernel with ``h - 1`` lags.
+      The DM test uses the autocovariances up to lag ``h - 1``, each with weight one.
+      When their sum is not positive it warns and uses Bartlett weights for that call.
       See :func:`temporalcv.long_run_covariance` and :func:`temporalcv.newey_west_se`.
 
    DM test

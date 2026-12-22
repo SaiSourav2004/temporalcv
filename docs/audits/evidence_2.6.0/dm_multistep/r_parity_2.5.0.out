@@ -1,0 +1,12 @@
+temporalcv: release 2.5.0; reference: R version 4.5.2 (2025-10-31), forecast 9.1.0
+sha256 of the statistical_tests.py that was imported: cb2b9069df64b002
+rows where R's variance estimate is positive: against R's default
+h | rows | max abs diff, statistic | max abs diff, p-value | rows with a warning
+1 | 72 | 7.105e-15 | 3.886e-16 | 0
+2 | 66 | 5.881e-01 | 7.410e-02 | 0
+4 | 66 | 2.204e-01 | 7.593e-02 | 0
+8 | 66 | 3.456e+00 | 1.113e-01 | 0
+rows where it is not: against R's varestimator = "bartlett"
+2 | 6 | 1.197e+01 | 3.429e-01 | 0
+4 | 6 | 1.704e+01 | 4.699e-01 | 0
+8 | 6 | nan | 1.000e+00 | 3

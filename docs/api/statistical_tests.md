@@ -44,7 +44,7 @@ graph TD
 
 - **Ignoring h in multi-step forecasts**
   - `dm_test(errors1, errors2, h=5)` for 5-step forecasts
-  - HAC variance needs correct horizon for bandwidth
+  - The variance uses the autocovariances up to lag `h − 1`: without `h` it leaves them out
 
 - **Comparing horizons with the errors of one horizon**
   - The errors of an h-step forecast are a different series for each h: compute them for each
@@ -228,7 +228,7 @@ def dm_test(
 |-----------|------|---------|-------------|
 | `errors_1` | `np.ndarray` | required | Errors from model 1 (`actual - prediction`) |
 | `errors_2` | `np.ndarray` | required | Errors from model 2 (baseline) |
-| `h` | `int` | `1` | Forecast horizon |
+| `h` | `int` | `1` | Forecast horizon, below the number of observations |
 | `loss` | `str` | `"squared"` | Loss function: `"squared"` or `"absolute"` |
 | `alternative` | `str` | `"two-sided"` | `"two-sided"`, `"less"`, or `"greater"` |
 | `harvey_correction` | `bool` | `True` | Apply small-sample adjustment (HAC only) |
@@ -236,7 +236,8 @@ def dm_test(
 
 **Returns**: `DMTestResult`
 
-**Raises**: `ValueError` if fewer than 30 samples
+**Raises**: `ValueError` if fewer than 30 samples, if `h` is not a whole number from 1 to
+below their number, or if a loss is not finite (the square of an error above about 1e154)
 
 **Alternative hypotheses**:
 - `"two-sided"`: Models have different accuracy
@@ -247,8 +248,53 @@ def dm_test(
 
 | Method | Pros | Cons | When to Use |
 |--------|------|------|-------------|
-| `"hac"` | Higher power | Requires bandwidth selection, can be negative | Default, well-tuned bandwidth |
-| `"self_normalized"` | No bandwidth, always positive, less size distortion under strong autocorrelation | Lower power; p-value approximate, with a floor of 0.01 | Uncertain bandwidth, autocorrelated loss differentials |
+| `"hac"` | Higher power | Too liberal with few observations for each step of the horizon; at h > 1 the estimate can be non-positive | Default |
+| `"self_normalized"` | No bandwidth, always positive | Lower power; p-value approximate, with a floor of 0.01; at h > 1 its measured size is close to that of `"hac"`, not better (below) | When a variance that cannot be negative is wanted |
+
+**The variance at h > 1**:
+
+- The errors of an `h`-step forecast are correlated up to lag `h − 1`. The variance of the mean
+  loss differential is `(γ₀ + 2(γ₁ + … + γₕ₋₁)) / n`, where `γₖ` is the lag-`k` autocovariance
+  with divisor `n`. Each autocovariance has weight one.
+- This is the default of R's `forecast::dm.test` (`varestimator = "acf"`). On twelve shared data
+  sets, at h = 1, 2, 4 and 8, with both losses and the three alternatives, `dm_test` equals R
+  to 1e-10 in the statistic and 1e-15 in the p-value wherever R's variance estimate is
+  positive: 270 of 288 rows (`tests/cross_validation/`).
+- Until 2.5.0 the weights were Bartlett's, `1 − k/h`. With them the test rejected a true
+  hypothesis in 7 to 14% of samples at the 5% level, and still in 7 to 11% of samples of 1,000
+  observations.
+- With unit weights the sum can be zero or negative. `dm_test` then warns and uses Bartlett
+  weights for that call. R repeats its test at h = 1 instead. A sum that a change of one
+  unit in the last place of every error could carry to zero counts as zero, so the same
+  data in another unit, or in reversed time, get the same weights. Errors that differ only
+  in their last digits give no statistic and a p-value of 1, with a warning.
+
+Rejection rates at the 5% level when the hypothesis holds (Harvey adjustment on; the loss
+differential is a moving average of order `h − 1`; 20,000 samples per cell; three designs, two
+of them at n = 1,000):
+
+| h | n = 50 | n = 100 | n = 200 | n = 1,000 |
+|---|---|---|---|---|
+| 2 | 0.053 to 0.057 | 0.048 to 0.054 | 0.050 to 0.051 | 0.050 |
+| 4 | 0.070 to 0.075 | 0.057 to 0.065 | 0.053 to 0.055 | 0.049 to 0.050 |
+| 8 | 0.105 to 0.121 | 0.079 to 0.081 | 0.060 to 0.063 | 0.053 |
+
+The test is too liberal when there are few observations for each step of the horizon, and
+`variance_method="self_normalized"` does not repair that. In the same designs (10,000 samples
+per cell; `docs/audits/evidence_2.6.0/dm_multistep/sn_size.out`):
+
+| h | n | Observations per step | `"hac"` | `"self_normalized"` |
+|---|---|---|---|---|
+| 4 | 50 | 12.5 | 0.068 to 0.075 | 0.058 to 0.076 |
+| 8 | 100 | 12.5 | 0.075 to 0.081 | 0.058 to 0.070 |
+| 8 | 50 | 6.2 | 0.110 to 0.123 | 0.066 to 0.101 |
+| 12 | 60 | 5 | 0.1429 | 0.1152 |
+| 29 | 30 | 1 | 0.1573 | 0.3855 |
+
+Below about 25 observations for each step, a rejection is weak evidence under either method.
+Multiplying every error by a power of two changes no bit of the statistic, unless errors are below
+`2**-1022` (about 2.2e-308) before or after: such floats are known only to `2**-1074`, so a
+variation can be resolved in one unit and not in the other.
 
 **Example**:
 
@@ -529,8 +575,9 @@ The two are not equal:
 | Value on the series above, `m = 3` | 0.012220 | 0.012187 |
 | Default number of lags | `floor(4 · (n/100)^(2/9))`, at least 1 | the `"newey_west"` rule of `optimal_bandwidth` |
 
-`dm_test`, `cw_test` and `compute_dm_influence` keep using the first estimator internally
-through 2.x, and raise no warning. Release 3.0.0 moves them to the second.
+`cw_test` keeps using the first estimator internally through 2.x, and raises no warning.
+`dm_test` and `compute_dm_influence` used it through 2.5.0; since 2.6.0 they use the variance
+described under [`dm_test`](#dm_test), which is neither.
 `reality_check_test` and `spa_test` used it through 2.5.0; they are delegated to arch now and
 use neither.
 
@@ -555,6 +602,10 @@ def compute_self_normalized_variance(d: np.ndarray) -> float
 **Notes**:
 - Uses partial sums: `S_k = cumsum(d - mean(d))`
 - Formula: `V_n = (1/n²) * sum(S_k²)`
+- The mean is removed in two passes, after `d` is divided by a power of two near its largest
+  value, in double precision at least: a wider type, such as `np.longdouble`, keeps its digits.
+  A result beyond the range of floats overflows or underflows as `np.errstate` says; values
+  that vanish on the way are ignored
 - `V_n` is of the order of the long-run variance, not of the variance of the mean. The test
   statistic is `sqrt(n) * mean(d) / sqrt(V_n)`, compared with the critical values 5.321, 6.738
   and 9.988 (two-sided, at 10%, 5% and 1%)

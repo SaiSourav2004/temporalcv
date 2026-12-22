@@ -1,0 +1,40 @@
+statistical_tests.py sha256 d83ce5eeb90134d5
+20,000 samples per cell; T is the threshold, R the rounding bound of the sum
+   dgp  h    n  not above T  of them > 0  within R of T  exact calls  min |S - T| / R
+  flat  2   50            0            0              0            0          5.6e+12
+  flat  2  100            0            0              0            0         3.72e+12
+  flat  2  200            0            0              0            0         2.45e+12
+  flat  4   50            0            0              0            0         1.43e+12
+  flat  4  100            0            0              0            0          1.8e+12
+  flat  4  200            0            0              0            0         1.31e+12
+  flat  8   50           16            0              0            0          3.1e+10
+  flat  8  100            0            0              0            0         3.75e+11
+  flat  8  200            0            0              0            0         7.29e+11
+ decay  2   50            0            0              0            0         5.89e+12
+ decay  2  100            0            0              0            0         4.12e+12
+ decay  2  200            0            0              0            0         2.47e+12
+ decay  4   50            1            0              0            0         1.34e+11
+ decay  4  100            0            0              0            0          1.5e+12
+ decay  4  200            0            0              0            0         1.02e+12
+ decay  8   50           70            0              0            0         1.29e+09
+ decay  8  100            0            0              0            0         5.02e+10
+ decay  8  200            0            0              0            0         4.33e+11
+ sqerr  2   50            0            0              0            0         1.65e+12
+ sqerr  2  100            0            0              0            0         1.24e+12
+ sqerr  2  200            0            0              0            0         1.31e+12
+ sqerr  4   50           13            0              0            0         4.46e+09
+ sqerr  4  100            0            0              0            0         2.19e+11
+ sqerr  4  200            0            0              0            0         5.43e+11
+ sqerr  8   50          293            0              0            0         1.31e+09
+ sqerr  8  100           15            0              0            0         5.23e+09
+ sqerr  8  200            0            0              0            0         1.03e+11
+  flat  2 1000            0            0              0            0         5.85e+11
+  flat  4 1000            0            0              0            0         3.81e+11
+  flat  8 1000            0            0              0            0         2.89e+11
+ sqerr  2 1000            0            0              0            0         3.82e+11
+ sqerr  4 1000            0            0              0            0         2.24e+11
+ sqerr  8 1000            0            0              0            0         1.54e+11
+samples: 660,000
+not above T: 408, of which positive: 0
+calls of the exact arithmetic: 0
+closest of all: 1.29e+09 times R

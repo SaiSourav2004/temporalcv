@@ -102,10 +102,10 @@ wrong, how to avoid it until it is fixed, and links the evidence.
   [changelog](https://github.com/brandon-behring/temporalcv/blob/main/CHANGELOG.md) gives the old
   and the new value of each. Results computed with 2.4.1 or earlier can differ.
 - **Open, scheduled for 2.6.0 and 2.7.0:** `spa_test` and `reality_check_test`, `pp_test`, `dm_test`
-  and `gw_test` at h > 1, `pt_test` with 3 classes, `compare_horizons`, `AdaptiveConformalPredictor`,
-  `BellmanConformalPredictor`, `ResidualBootstrap`, `BootstrapUncertainty`, `gate_theoretical_bounds`,
-  `gate_suspicious_improvement` on series with little persistence, `compute_pr_auc`, the
-  quadratic-spectral HAC kernel, and the M4 benchmark table.
+  and `gw_test` at h > 1, `cw_test`, `pt_test` with 3 classes, `compare_horizons`,
+  `AdaptiveConformalPredictor`, `BellmanConformalPredictor`, `ResidualBootstrap`,
+  `BootstrapUncertainty`, `gate_theoretical_bounds`, `gate_suspicious_improvement` on series with
+  little persistence, `compute_pr_auc`, the quadratic-spectral HAC kernel, and the M4 benchmark table.
 - **Open, found on 2026-12-21 and not yet scheduled:** HAC tests with the automatic bandwidth on
   persistent series, `moving_block_bootstrap` with its default block length,
   `gate_residual_diagnostics` on autocorrelated residuals, `gate_temporal_boundary` with negative
@@ -272,7 +272,7 @@ pip install temporalcv[all]          # Everything
 
 | Test | Reference | Result |
 |------|-----------|--------|
-| DM statistic, h = 1 | R `forecast::dm.test()` 9.0.2, same data ([record](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/tooling/e13_dm_vs_r.out)) | Agrees to 1e-14. For h > 1 the variance estimator differs, and so do the numbers |
+| DM statistic | R `forecast::dm.test()`, same data ([reference files](https://github.com/brandon-behring/temporalcv/tree/main/tests/cross_validation/r_reference)) | Release 2.5.0: agrees at h = 1 to 1e-14; for h > 1 the variance estimator differs, and so do the numbers. From 2.6.0: agrees to 1e-10 at h = 1, 2, 4 and 8 (the 270 rows of 288 where R's variance estimate is positive; `forecast` 9.1.0) |
 | Type I error rate | 500 Monte Carlo sims | 5% ± 2% |
 | Conformal coverage | Synthetic AR(1) | 95% nominal |
 | Benchmark | M4 Competition (4,773 series) | Historical: 94.7% of the series were scored before M4's official forecast origin ([record](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/resolve/r4_m4_origins.out)). To be rerun |
