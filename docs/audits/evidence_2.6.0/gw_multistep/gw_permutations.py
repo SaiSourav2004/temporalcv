@@ -10,14 +10,17 @@ twenty times in one series and in the order rotated by one in the other. One per
 first in each series, the first error of the other's cycle, and is an instrument only
 (``n_lags=1`` at ``h = 1``). In the periods tested the two models have the same losses, so
 the exact mean loss differential of those periods is zero, and it has no direction. Pairs
-alternate between squared and absolute loss. A pair is counted where ``"less"`` or
-``"greater"`` has a p-value below 0.5: where the function took a direction.
+alternate between squared and absolute loss. A pair is counted where ``"less"`` and
+``"greater"`` do not both return 1.0, the result for a mean without direction; a p-value
+that is not a number from 0 to 1 stops the script. The warnings are counted and printed.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import warnings
+from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
@@ -50,23 +53,29 @@ def exact_mean_is_zero(first: np.ndarray, second: np.ndarray, loss: str) -> bool
 def main() -> None:
     rng = np.random.default_rng(7)
     directed = {"squared": 0, "absolute": 0}
+    seen: Counter[str] = Counter()
     for index in range(PAIRS):
         loss = "squared" if index % 2 else "absolute"
         first, second = pair(rng)
         if not exact_mean_is_zero(first, second, loss):
             raise AssertionError(f"pair {index}: the exact mean is not zero")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             pvalues = [
                 gw_test(first, second, loss=loss, alternative=alternative).pvalue
                 for alternative in ("less", "greater")
             ]
-        directed[loss] += min(pvalues) < 0.5
+        seen.update(str(warning.message)[:72] for warning in caught)
+        if not all(math.isfinite(p) and 0.0 <= p <= 1.0 for p in pvalues):
+            raise AssertionError(f"pair {index}: p-values {pvalues}")
+        directed[loss] += pvalues != [1.0, 1.0]
     digest = hashlib.sha256(Path(statistical_tests.__file__).read_bytes()).hexdigest()[:16]
     print(f"sha256 of the statistical_tests.py that was imported: {digest}")
     print(f"pairs whose exact mean loss differential is zero: {PAIRS}")
     for loss, count in directed.items():
         print(f"{loss:>8} loss: a direction taken in {count} of {PAIRS // 2}")
+    for message, count in sorted(seen.items()):
+        print(f"warning, {count} times: {message}")
 
 
 if __name__ == "__main__":

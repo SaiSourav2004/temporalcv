@@ -259,11 +259,14 @@ class GWTestResult:
         Alternative hypothesis ("two-sided", "less", "greater")
     mean_loss_diff : float
         Mean loss differential over the ``n`` periods tested (positive = model 1
-        has higher loss), rounded to a float, which can be a zero of either sign
-        or a subnormal float where the mean is that small: there it is within
-        ``2**-1074`` of the mean, and not always the nearest float. The one-sided
-        alternatives take their direction from the mean before that rounding, where
-        it is beyond its precision. Through 2.5.0 it included the first ``n_lags``
+        has higher loss). It is computed relative to the largest differential, in
+        two passes, and is within ``(n + 2) * eps`` times the root mean square of
+        the differentials about their mean, and ``eps`` of itself, of the exact
+        mean; a differential below ``2**-1022`` of the largest may first lose its
+        last digits. Below the smallest normal float, ``2**-1022``, it is the exact
+        mean rounded once: a subnormal float, or a zero of the mean's sign. The
+        one-sided alternatives take their direction from the mean, where it is
+        beyond its precision. Through 2.5.0 it included the first ``n_lags``
         periods, which are instruments only.
     horizon : int
         Forecast horizon the test was run for. The instruments are the loss
@@ -2185,12 +2188,60 @@ def _products_over_largest_power(
     [0.5, 0.0]
     """
     product = a * b  # at least 2**-110 in magnitude, or zero
-    exponent = a_powers + b_powers
+    shift = _shift_below_largest(product, a_powers + b_powers)
+    if shift is None:
+        return np.zeros(product.shape)
+    return np.asarray(np.ldexp(product, shift))
+
+
+def _exact_products_over_largest_power(
+    a: np.ndarray, a_powers: np.ndarray, b: np.ndarray, b_powers: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    The products of ``_products_over_largest_power`` exactly, as ``high + low``.
+
+    ``high`` is what that function returns, and ``low`` the rounding of each product in the
+    same unit, which Dekker's TwoProduct gives exactly here: the factors are at most 1 and,
+    where not zero, at least ``2**-55``, so that no partial product falls below the normal
+    floats. A part below ``2**-1022`` of the unit, the power of two above the largest
+    product, may lose its last digits: at most ``2**-1075`` of the unit.
+
+    Examples
+    --------
+    ``(1 + 2**-30)**2`` needs 61 significant bits; ``low`` holds the last of them. The
+    unit is ``2**-1``, the power of two above ``0.25 + 2**-31``.
+
+    >>> import numpy as np
+    >>> a, zeros = np.array([0.5 + 2.0**-31]), np.zeros(1, dtype=np.int32)
+    >>> high, low = _exact_products_over_largest_power(a, zeros, a, zeros)
+    >>> high.tolist() == [0.5 + 2.0**-30], low.tolist() == [2.0**-61]
+    (True, True)
+    """
+    product = a * b
+    shift = _shift_below_largest(product, a_powers + b_powers)
+    if shift is None:
+        return np.zeros(product.shape), np.zeros(product.shape)
+    low = _two_product_error(a, b, product)
+    return np.asarray(np.ldexp(product, shift)), np.asarray(np.ldexp(low, shift))
+
+
+def _shift_below_largest(product: np.ndarray, exponent: np.ndarray) -> np.ndarray | None:
+    """
+    The powers of two that take ``product * 2**exponent`` below the power above its largest.
+
+    ``None`` where every product is zero.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _shift_below_largest(np.array([0.75, 0.5]), np.array([3, 1])).tolist()
+    [0, -2]
+    """
     nonzero = product != 0.0
     if not np.any(nonzero):
-        return np.zeros(product.shape)
+        return None
     largest = int(np.max(exponent[nonzero] + np.frexp(product[nonzero])[1]))
-    return np.asarray(np.ldexp(product, exponent - largest))
+    return np.asarray(exponent - largest)
 
 
 @_underflow_ignored
@@ -2298,6 +2349,40 @@ def _add_subnormal_excess(
     uncertainty[periods] += excess_2 * ((2.0 + 2.0 * eps) * b + last)
 
 
+def _exact_mean_as_float(values: np.ndarray, powers: np.ndarray) -> float:
+    """
+    The mean of ``values * 2**powers``, rounded once to the nearest float.
+
+    Each value is an integer times a power of two: the integers of each power are added
+    exactly, the sums are combined at the lowest power, and the quotient by the number of
+    values is rounded once (a zero takes the sign of the mean).
+
+    Examples
+    --------
+    Thirty differentials of ``2**-1074`` and thirty of ``2**-1130``: the mean is just
+    above half the smallest float, and rounds up to it.
+
+    >>> import numpy as np
+    >>> values = np.full(60, 0.5)
+    >>> powers = np.repeat(np.array([-1073, -1129], dtype=np.int32), 30)
+    >>> _exact_mean_as_float(values, powers) == 2.0**-1074
+    True
+    """
+    nonzero = values != 0.0
+    if not np.any(nonzero):
+        return 0.0
+    fractions, exponents = np.frexp(values[nonzero])
+    mantissas = np.ldexp(fractions, 53).astype(np.int64)
+    exponents = exponents.astype(np.int64) - 53 + powers[nonzero].astype(np.int64)
+    order = np.argsort(exponents, kind="stable")
+    unique, starts = np.unique(exponents[order], return_index=True)
+    lowest = int(unique[0])
+    total = 0
+    for exponent, group in zip(unique.tolist(), np.split(mantissas[order], starts[1:])):
+        total += sum(group.tolist()) << (exponent - lowest)
+    return float(Fraction(total, values.size) * Fraction(2) ** lowest)
+
+
 @_underflow_ignored
 def _mean_over_largest_power(
     values: np.ndarray, powers: np.ndarray, uncertainty: np.ndarray
@@ -2359,7 +2444,7 @@ def _gw_products(values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: i
     product, formed from the values of the factors and their powers of two
     (``_products_over_largest_power``): no product vanishes unless it is below
     ``2**-1022`` of its column's largest, and no square of the root mean square
-    overflows.
+    overflows. ``_gw_exact_products`` gives the products at that point exactly.
 
     Parameters
     ----------
@@ -2387,6 +2472,57 @@ def _gw_products(values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: i
     array([[3., 3.],
            [4., 8.]])
     """
+    current, instruments = _gw_factors(values, powers, n_lags, horizon)
+    products = np.column_stack(
+        [_products_over_largest_power(*current, *instrument) for instrument in instruments]
+    )
+    scale = np.sqrt(np.mean(products**2, axis=0))
+    return np.asarray(products / np.where(scale > 0.0, scale, 1.0))
+
+
+def _gw_exact_products(
+    values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    The products of ``_gw_products`` before their division by the root mean square, exactly.
+
+    As ``high + low``, each column relative to the power of two above its largest product
+    (``_exact_products_over_largest_power``); ``high`` is what ``_gw_products`` divides.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> values, powers = np.full(3, 0.5 + 2.0**-31), np.zeros(3, dtype=np.int32)
+    >>> high, low = _gw_exact_products(values, powers, n_lags=1, horizon=1)
+    >>> bool(np.all(high[:, 1] == 0.5 + 2.0**-30)), bool(np.all(low[:, 1] == 2.0**-61))
+    (True, True)
+    """
+    current, instruments = _gw_factors(values, powers, n_lags, horizon)
+    parts = [
+        _exact_products_over_largest_power(*current, *instrument) for instrument in instruments
+    ]
+    high = np.column_stack([part[0] for part in parts])
+    low = np.column_stack([part[1] for part in parts])
+    return high, low
+
+
+def _gw_factors(
+    values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: int
+) -> tuple[tuple[np.ndarray, np.ndarray], list[tuple[np.ndarray, np.ndarray]]]:
+    """
+    The responses and the instruments of ``_gw_products``, each as values and powers of two.
+
+    The responses are the periods from ``horizon + n_lags - 1`` on; the instruments the
+    constant and the loss differentials ``horizon`` to ``horizon + n_lags - 1`` periods
+    earlier.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> current, instruments = _gw_factors(np.arange(4.0), np.zeros(4, dtype=np.int32), 1, 2)
+    >>> current[0].tolist(), [values.tolist() for values, _ in instruments]
+    ([2.0, 3.0], [[1.0, 1.0], [0.0, 1.0]])
+    """
     first = horizon + n_lags - 1
     end = values.size
     current = (values[first:], powers[first:])
@@ -2396,11 +2532,7 @@ def _gw_products(values: np.ndarray, powers: np.ndarray, n_lags: int, horizon: i
     for k in range(n_lags):
         lagged = slice(first - horizon - k, end - horizon - k)
         instruments.append((values[lagged], powers[lagged]))
-    products = np.column_stack(
-        [_products_over_largest_power(*current, *instrument) for instrument in instruments]
-    )
-    scale = np.sqrt(np.mean(products**2, axis=0))
-    return np.asarray(products / np.where(scale > 0.0, scale, 1.0))
+    return current, instruments
 
 
 @_underflow_ignored
@@ -2445,7 +2577,11 @@ def _uncentred_r_squared(products: np.ndarray) -> tuple[float, int]:
 
 
 @_underflow_ignored
-def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, float]:
+def _gw_wald(
+    products: np.ndarray,
+    horizon: int,
+    exact: Callable[[], tuple[np.ndarray, np.ndarray]] | None = None,
+) -> tuple[float, bool, int, float]:
     """
     Wald statistic of Giacomini and White for forecasts ``horizon`` steps ahead.
 
@@ -2471,15 +2607,18 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
     weights ``1 - j / horizon`` are used, which cannot give a negative eigenvalue, and
     the second returned value is ``True``; a direction in which that matrix is zero is
     left out as well. The statistic has one degree of freedom for each direction left.
-    A direction of small variance is a combination of products that nearly cancel, so the
-    rounding of the products (``eps`` of each) errs in its column by up to
-    ``sqrt(q) * eps * sqrt(n)`` over its singular value, and the rounding of the change of
-    coordinates by ``q`` times as much. The bound on the rounding of the eigenvalues counts
-    both: an eigenvalue within it of zero has a sign that the arithmetic does not decide,
-    and Bartlett weights are used. Where that bound leaves a decision open, or allows an
-    error above ``2**-40`` of a coordinate, the coordinates are computed again with
-    compensated dot products, and the decisions are taken with a bound that counts the
-    rounding of the products and little else.
+
+    The bound on the rounding of the eigenvalues is formed entry by entry
+    (``_gw_weighed``) from a bound on the error of each coordinate: ``eps`` of each product
+    where the products were rounded, and ``gamma_q`` of the sum of the magnitudes of the
+    terms of the change of coordinates. A direction of small variance is a combination of
+    products that nearly cancel, and it amplifies both. Where a coordinate may err by more
+    than ``2**-40`` of its root mean square, or the bound leaves a decision open, the
+    coordinates are computed again from the products as they are exactly (``exact``), with
+    compensated dot products: they then err by ``u`` of each coordinate and
+    ``gamma_{2q}**2`` of the sum of the magnitudes of its terms. An eigenvalue within the
+    bound of zero has a sign that not even that arithmetic decides, and Bartlett weights
+    are used.
 
     Parameters
     ----------
@@ -2487,6 +2626,10 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
         Shape ``(n, q)``, columns of root mean square one or zero (see ``_gw_products``).
     horizon : int
         The forecast horizon, at least 1.
+    exact : callable, optional
+        Returns the products before their division by their root mean square, exactly, as
+        two arrays that add up to them (see ``_gw_exact_products``). Without it the
+        products are taken as exact.
 
     Returns
     -------
@@ -2534,26 +2677,39 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
     kept = singular[varying]
     # Along the directions kept, each of mean square one: there Gamma_0 is the identity.
     basis = rows[varying].T * (np.sqrt(n) / kept)
-    # The products were rounded when formed and when divided by their root mean square,
-    # by up to eps of each (one that fell below the floats, by less than 2**-1070, a part
-    # of this bound below 2**-1000 of it). A direction of small variance is a combination
-    # of products that nearly cancel: in column i that is up to sqrt(q) * eps * sqrt(n) /
-    # s_i of its root mean square (eps of the length of each row, whose mean square is q,
-    # times the length sqrt(n) / s_i of the column of the basis). A matrix product errs by
-    # q times as much (q * eps of the length of each row).
-    rounded = np.sqrt(q) * eps * np.sqrt(n) / kept
-    plain = (q + 1) * rounded
-    weighing = _gw_weighed(products @ basis, plain, horizon)
-    if weighing.undecided or float(np.max(plain)) > 2.0**-40:
-        # That bound leaves the weights or a direction undecided, or allows an error above
-        # 2**-40 of a coordinate: the coordinates again, with compensated dot products,
-        # whose error is u of each coordinate and gamma_q**2 of the sum of the magnitudes
-        # of its terms (Ogita, Rump and Oishi 2005), with u = eps / 2, and 2**-1074 for
-        # each term that the floats cannot split. The rounding of the products remains.
-        unit = eps / 2
-        gamma = q * unit / (1 - q * unit)
-        tight = rounded + unit + gamma**2 * np.sqrt(n * q) / kept + 8 * q * 2.0**-1074
-        weighing = _gw_weighed(_compensated_matmul(products, basis), tight, horizon)
+    # The error of each coordinate, entry by entry: eps of each product where they were
+    # rounded (when formed, and when divided by their root mean square), gamma_q of the sum
+    # of the magnitudes of the terms of the matrix product, and for a product below the
+    # normal floats 2**-1074 times 2 sqrt(n) (it lost 2**-1075, and its column was divided
+    # by a root mean square of at least 1 / (2 sqrt(n))) and q * 2**-1074 for the terms.
+    # The division by 1 - 2 gamma_q covers the rounding of the bound itself.
+    unit = eps / 2
+    gamma_q = q * unit / (1 - q * unit)
+    relative = (0.0 if exact is None else eps * (1 + eps)) + gamma_q
+    size = np.abs(basis)
+    error = (np.abs(products) @ size) * (relative / (1 - 2 * gamma_q)) + 2.0**-1074 * (
+        2 * np.sqrt(n) * size.sum(axis=0) + q
+    )
+    if float(np.max(np.sqrt(np.mean(error**2, axis=0)))) <= 2.0**-40:
+        weighing = _gw_weighed(products @ basis, error, horizon)
+        if not weighing.undecided:
+            return weighing.statistic, weighing.used_bartlett, weighing.rank, weighing.r_squared
+    # A coordinate known to no better than 2**-40, or a decision that its bound leaves open:
+    # the coordinates again, from the products as they are exactly before their division,
+    # which the basis takes over column by column, with compensated dot products. They err
+    # by u of each coordinate and gamma_2q**2 of the sum of the magnitudes of its terms
+    # (Ogita, Rump and Oishi 2005), with u = eps / 2; a part of a product below the normal
+    # floats lost at most 2**-1075, and a term that the floats cannot split 4 * 2**-1074.
+    high, low = (products, np.zeros_like(products)) if exact is None else exact()
+    scale = np.sqrt(np.mean(high**2, axis=0))
+    refined = basis / np.where(scale > 0.0, scale, 1.0)[:, None]
+    white = _compensated_matmul(np.hstack([high, low]), np.vstack([refined, refined]))
+    gamma = 2 * q * unit / (1 - 2 * q * unit)
+    size = np.abs(refined)
+    tight = (unit * np.abs(white) + gamma**2 * ((np.abs(high) + np.abs(low)) @ size)) / (
+        1 - 2 * gamma
+    ) + 2.0**-1074 * (size.sum(axis=0) + 8 * q)
+    weighing = _gw_weighed(white, tight, horizon)
     return weighing.statistic, weighing.used_bartlett, weighing.rank, weighing.r_squared
 
 
@@ -2587,21 +2743,26 @@ def _gw_weighed(white: np.ndarray, error: np.ndarray, horizon: int) -> _GWWeighi
     """
     The Wald statistic of Giacomini and White on products in coordinates of mean square one.
 
-    ``white`` holds the products along the directions kept by ``_gw_wald``; ``error[i]``
-    bounds the rounding of column ``i`` relative to its root mean square. Each entry
-    ``(i, l)`` of the ``2h - 1`` terms of ``Omega``, a sum of ``n`` products of columns
-    of root mean square ``r_i`` and ``r_l``, is off by at most ``n * eps * r_i * r_l``,
-    and the columns' errors move it by ``(a_i + a_l + a_i * a_l) * r_i * r_l`` more. No
-    eigenvalue moves by more than the norm of the errors (Weyl's inequality), which is
-    at most the largest row sum of these bounds: an eigenvalue within that of zero has a
-    sign that the arithmetic does not decide.
+    ``white`` holds the products along the directions kept by ``_gw_wald``, and
+    ``error`` bounds the error of each of its entries. Entry ``(i, l)`` of ``Gamma_j`` is
+    the sum of ``z[t, i] * z[t - j, l]`` over ``n``: its rounding is at most ``gamma_n``
+    of the sum of the magnitudes of those terms, and the errors of the coordinates move
+    it by at most the sum of ``|dz[t, i]| |z[t - j, l]| + |z[t, i]| |dz[t - j, l]| +
+    |dz[t, i]| |dz[t - j, l]|`` over ``n``. Both vanish for pairs of rows of which one
+    is zero. ``Omega`` adds ``2h - 1`` such terms, and their bounds, and rounds by
+    ``3h * u`` of their magnitudes in doing so. No eigenvalue moves by more than the norm
+    of the errors (Weyl's inequality), at most the largest row sum of these bounds. The
+    eigendecomposition is allowed ``4k * eps`` of the largest eigenvalue: LAPACK bounds
+    its error by a slowly growing function of ``k`` times ``eps`` and the norm, without
+    fixing the function. An eigenvalue within the two of zero has a sign that the
+    arithmetic does not decide.
 
     Parameters
     ----------
     white : np.ndarray
         Shape ``(n, k)``, columns of root mean square near one.
     error : np.ndarray
-        Shape ``(k,)``, the relative error of each column.
+        Shape ``(n, k)``, a bound on the error of each entry of ``white``.
     horizon : int
         The forecast horizon, at least 1.
 
@@ -2617,20 +2778,29 @@ def _gw_weighed(white: np.ndarray, error: np.ndarray, horizon: int) -> _GWWeighi
 
     >>> import numpy as np
     >>> rows = np.array([[1.0, 1.0], [1.0, -1.0], [1.0, 1.0], [1.0, -1.0]])
-    >>> weighing = _gw_weighed(rows, np.zeros(2), 2)
+    >>> weighing = _gw_weighed(rows, np.zeros((4, 2)), 2)
     >>> round(weighing.statistic * 1.75, 12), weighing.used_bartlett, weighing.undecided
     (4.0, True, False)
     """
     n, k = white.shape
     eps = float(np.finfo(float).eps)
+    unit = eps / 2
+    gamma_n = n * unit / (1 - n * unit)
     zbar = white.mean(axis=0)
     # einsum and not a matrix product: for two or three columns the threads of the
     # linear algebra library cost more than the sums themselves.
     gammas = [np.einsum("ti,tj->ij", white[j:], white[: n - j]) / n for j in range(horizon)]
-    rms = np.sqrt(np.diag(gammas[0]))
-    total_rms, weighted = float(rms.sum()), float(rms @ error)
-    rows_bound = rms * ((n * eps + error) * total_rms + (1 + error) * weighted)
-    rounding = (2 * horizon - 1) * float(np.max(rows_bound))
+    # The magnitudes and the errors of the coordinates side by side: one sum for each lag
+    # gives the sums of |z| |z|, |dz| |z|, |z| |dz| and |dz| |dz| over its pairs of rows.
+    both = np.hstack([np.abs(white), error])
+    bound, magnitudes = np.zeros((k, k)), np.zeros((k, k))
+    for j in range(horizon):
+        sums = np.einsum("ti,tj->ij", both[j:], both[: n - j]) / n
+        term = gamma_n * sums[:k, :k] + sums[k:, :k] + sums[:k, k:] + sums[k:, k:]
+        bound += term if j == 0 else term + term.T
+        magnitudes += sums[:k, :k] if j == 0 else sums[:k, :k] + sums[:k, :k].T
+    bound = (bound + 3 * horizon * unit * magnitudes) / (1 - 2 * gamma_n)
+    rounding = float(np.max(bound.sum(axis=1)))
 
     def omega(weights: np.ndarray) -> np.ndarray:
         total = np.array(gammas[0], dtype=float)
@@ -2638,14 +2808,18 @@ def _gw_weighed(white: np.ndarray, error: np.ndarray, horizon: int) -> _GWWeighi
             total += weights[j] * (gammas[j] + gammas[j].T)
         return total
 
-    eigenvalues, directions = np.linalg.eigh(omega(np.ones(horizon)))
+    def decomposed(weights: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        eigenvalues, directions = np.linalg.eigh(omega(weights))
+        return eigenvalues, directions, rounding + 4 * k * eps * float(np.max(np.abs(eigenvalues)))
+
+    eigenvalues, directions, within = decomposed(np.ones(horizon))
     smallest = float(eigenvalues[0])
-    used_bartlett = horizon > 1 and smallest <= rounding
+    used_bartlett = horizon > 1 and smallest <= within
+    undecided = horizon > 1 and abs(smallest) <= within
     if used_bartlett:
-        eigenvalues, directions = np.linalg.eigh(omega(1.0 - np.arange(horizon) / horizon))
-    keep = eigenvalues > rounding
-    undecided = horizon > 1 and abs(smallest) <= rounding
-    undecided = undecided or bool(np.any(np.abs(eigenvalues) <= rounding))
+        eigenvalues, directions, within = decomposed(1.0 - np.arange(horizon) / horizon)
+    keep = eigenvalues > within
+    undecided = undecided or bool(np.any(np.abs(eigenvalues) <= within))
     along = directions.T @ zbar
     statistic = float(n * np.sum(along[keep] ** 2 / eigenvalues[keep]))
     # The R-squared of the columns, whatever their coordinates: zbar' Gamma_0^-1 zbar
@@ -2680,14 +2854,32 @@ def _compensated_matmul(matrix: np.ndarray, basis: np.ndarray) -> np.ndarray:
     for column, row in zip(matrix.T, basis):
         a, b = column[:, None], row[None, :]
         product = a * b
-        a_high, a_low = _split_halves(a)
-        b_high, b_low = _split_halves(b)
-        error += ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low
+        error += _two_product_error(a, b, product)
         new = total + product
         back = new - total
         error += (total - (new - back)) + (product - back)  # the rounding of total + product
         total = new
     return np.asarray(total + error)
+
+
+def _two_product_error(a: np.ndarray, b: np.ndarray, product: np.ndarray) -> np.ndarray:
+    """
+    ``a * b - product``, where ``product`` is ``a * b`` rounded (Dekker's TwoProduct).
+
+    Exact unless a partial product falls below the normal floats.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> a = np.array([1.0 + 2.0**-30])
+    >>> _two_product_error(a, a, a * a).tolist() == [2.0**-60]
+    True
+    """
+    a_high, a_low = _split_halves(a)
+    b_high, b_low = _split_halves(b)
+    return np.asarray(
+        ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low
+    )
 
 
 def _split_halves(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -2824,13 +3016,14 @@ def gw_test(
     has no variance. Both decisions compare an eigenvalue with a bound on its
     rounding: no eigenvalue moves by more than the norm of the errors in the
     matrix (Weyl's inequality), at most the largest row sum of the bounds on
-    its entries, which count the rounding of the products, of the change of
-    coordinates and of the sums. A direction of small variance amplifies the
-    first two. Where the bound then leaves a decision open, or allows an error
-    above 2**-40 of a coordinate, the coordinates are computed again to about
-    twice the precision of a float, and the decisions are taken with a bound
-    that still counts the rounding of the products. An eigenvalue within it of
-    zero counts as zero.
+    its entries. Those bounds are formed entry by entry from the rounding of
+    the products, of the change of coordinates and of the sums, so that two
+    rows of which one is zero add nothing. A direction of small variance
+    amplifies the first two. Where a coordinate may then err by more than
+    2**-40, or the bound leaves a decision open, the coordinates are computed
+    again from the exact products (each the sum of two floats) to about twice
+    the precision of a float. An eigenvalue within the bound of zero counts as
+    zero.
 
     Each error is taken as known to one unit in its last place, as in
     ``dm_test``. A period whose loss differential is within that precision of
@@ -3021,6 +3214,10 @@ def gw_test(
     direction = 0 if abs(mean) <= precision else (1 if mean > 0 else -1)
     with np.errstate(under="ignore"):
         d_bar = float(np.ldexp(mean, mean_power))
+    if abs(d_bar) < 2.0**-1021:
+        # Below the normal floats the last digit of the mean is 2**-1074 itself, which the
+        # two passes need not fix: the exact mean, rounded once.
+        d_bar = _exact_mean_as_float(values[first:], powers[first:])
 
     q = 1 + n_lags
     if not np.any(values[first:]):
@@ -3058,7 +3255,9 @@ def gw_test(
             r_squared, rank = _uncentred_r_squared(products)
             gw_stat, used_bartlett_weights = n_effective * r_squared, False
         else:
-            gw_stat, used_bartlett_weights, rank, r_squared = _gw_wald(products, horizon)
+            gw_stat, used_bartlett_weights, rank, r_squared = _gw_wald(
+                products, horizon, lambda: _gw_exact_products(values, powers, n_lags, horizon)
+            )
     except np.linalg.LinAlgError as error:
         # The decompositions do not fail on singular or collinear products, which are left
         # out above, and the matrix solved for the R-squared is near the identity: a

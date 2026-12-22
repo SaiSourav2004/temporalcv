@@ -21,7 +21,9 @@ Release 2.5.0 had no ``horizon`` argument: it took every error for a one-step er
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
 from fractions import Fraction
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -112,7 +114,9 @@ def exact_statistic(d: list[int] | list[Fraction], h: int, lags: int = 1) -> tup
     return float(n * sum(z * x for z, x in zip(mean, solve(omega, mean)))), fell_back
 
 
-def errors_with_absolute_loss_differential(d: list[int]) -> tuple[np.ndarray, np.ndarray]:
+def errors_with_absolute_loss_differential(
+    d: Sequence[int] | Sequence[float],
+) -> tuple[np.ndarray, np.ndarray]:
     """Return two error series whose absolute losses differ by exactly ``d``."""
     values = np.array(d, dtype=float)
     return np.maximum(values, 0.0), np.maximum(-values, 0.0)
@@ -541,6 +545,29 @@ class TestAPeriodWithinItsPrecisionIsZero:
         assert result.statistic == pytest.approx(expected, rel=1e-10)
         assert (strict.statistic, strict.pvalue) == (result.statistic, result.pvalue)
 
+    @pytest.mark.parametrize("horizon", [1, 3])
+    @pytest.mark.parametrize("loss", ["absolute", "squared"])
+    def test_a_strict_underflow_setting_changes_nothing(
+        self, loss: Literal["absolute", "squared"], horizon: int
+    ) -> None:
+        """
+        Errors of about 2**-1000 in 77 periods and of about 1 in three: in the unit of the
+        largest, the small differentials fall below the floats, which a caller's
+        np.errstate(under="raise") turned into a FloatingPointError where the code did not
+        set the underflow aside. The result is the same, bit for bit, under either setting.
+        """
+        rng = np.random.default_rng(124)
+        e1, e2 = np.ldexp(rng.standard_normal((2, 80)), -1000)
+        e1[[10, 41, 72]] = rng.standard_normal(3)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the products that vary are not the subject
+            default = gw_test(e1, e2, loss=loss, horizon=horizon)
+            with np.errstate(under="raise"):
+                strict = gw_test(e1, e2, loss=loss, horizon=horizon)
+
+        assert strict.to_dict() == default.to_dict()
+
     @pytest.mark.parametrize("loss", ["absolute", "squared"])
     @pytest.mark.parametrize("base", [0, 2**52 - 32], ids=["subnormal", "straddling 2**-1022"])
     def test_subnormal_errors_within_and_beyond_their_precision(self, loss: str, base: int) -> None:
@@ -708,17 +735,55 @@ class TestProductsThatVaryInFewerDirections:
         assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
         assert result.pvalue == pytest.approx(stats.chi2.sf(7.0, df=2), rel=1e-9, abs=0)
 
-    def test_unit_weights_where_a_first_bound_left_their_sign_open(self) -> None:
+    def test_columns_of_zeros_and_products_never_both_nonzero(self) -> None:
         """
-        Absolute errors of 1 + u * s (u = 2**-44, signs s of [1, 1, -1, -1] twice and
-        [1, -1] four times), then 1, 1 and 34 zeros, against zeros, at horizon 2. With unit
-        weights Omega is positive definite, its smallest eigenvalue 0.127 in the coordinates
-        used. A first bound on its rounding, 0.141, left the sign open, and Bartlett weights
-        gave p = 0.0161 instead of 0.0619.
+        61 absolute errors of zero but for 1 in every eighth period from the fourth, which
+        is raised by 5 * 2**-46, against zeros, at horizon 8 with four lags: three of the
+        five columns of products are zero, and the two others are nonzero in the same 7 of
+        50 rows, eight periods apart, so that every lag covariance is zero. A bound on the
+        rounding that took each row for full, and each lag for a sum of such rows, put the
+        eigenvalues of 1 within it: no direction was kept, and the statistic was 0 (p = 1)
+        instead of 7 (p = 0.0302).
         """
-        u = 2.0**-44
+        e1 = np.zeros(61)
+        e1[3::8] = 1.0
+        e1[3] += 5 * 2.0**-46
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(e1, np.zeros(61), loss="absolute", horizon=8, n_lags=4)
+
+        assert [str(w.message)[:27] for w in caught] == ["GW test: 3 of the 5 product"]
+        assert result.q == 2
+        assert result.statistic == pytest.approx(7.0, rel=1e-10, abs=0)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(7.0, df=2), rel=1e-9, abs=0)
+
+    @pytest.mark.parametrize(
+        ("u", "factor"),
+        [
+            (2.0**-44, 1.0),
+            (2.0**-45, 1.0),
+            (2.0**-45, 5.0),
+            (144 * 2.0**-52, 1.0),
+            (144 * 2.0**-52, 5.0),
+        ],
+        ids=["2**-44", "2**-45", "2**-45 times 5", "144 * 2**-52", "144 * 2**-52 times 5"],
+    )
+    def test_unit_weights_where_a_first_bound_left_their_sign_open(
+        self, u: float, factor: float
+    ) -> None:
+        """
+        Absolute errors of 1 + u * s (signs s of [1, 1, -1, -1] twice and [1, -1] four
+        times), then 1, 1 and 34 zeros, against zeros, at horizon 2. With unit weights Omega
+        is positive definite, its smallest eigenvalue 0.127 in the coordinates used at
+        u = 2**-44. A first bound on its rounding, 0.141, left the sign open there, and
+        Bartlett weights gave p = 0.0161 instead of 0.0619. A later bound counted the
+        rounding of the products, which coordinates computed again from those rounded
+        products could not remove: at u = 2**-45, and at 144 * 2**-52 times 5, it left the
+        sign open as well, and Bartlett weights gave p = 0.0161 again.
+        """
         signs = [1, 1, -1, -1] * 2 + [1, -1] * 4
-        d = [1 + u * x for x in signs] + [1.0, 1.0] + [0.0] * 34
+        d = [factor * (1 + u * x) for x in signs] + [factor, factor] + [0.0] * 34
         expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
 
         with warnings.catch_warnings():
@@ -728,12 +793,7 @@ class TestProductsThatVaryInFewerDirections:
         assert not fell_back
         assert expected == pytest.approx(5.565217391, rel=1e-9)
         assert result.q == 2
-        # Each column of products is divided by its root mean square, which rounds every
-        # product by up to half a unit in its last place. The smallest singular value of
-        # the products is 2.8e-14 of the largest, and that rounding moves the statistic
-        # by 8.2e-10 of its value: the exact statistic of the products so divided is
-        # 5.5652173958600475.
-        assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
+        assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
 
     def test_a_direction_of_small_variance_where_every_decision_is_clear(self) -> None:
         """
@@ -752,7 +812,7 @@ class TestProductsThatVaryInFewerDirections:
             [sum(row[a] * row[b] for row in rows) / len(rows) for b in range(2)] for a in range(2)
         ]
         r_squared = float(sum(m * x for m, x in zip(mean, solve(gamma_0, mean))))
-        e1, e2 = errors_with_absolute_loss_differential(d)  # type: ignore[arg-type]
+        e1, e2 = errors_with_absolute_loss_differential(d)
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
@@ -761,6 +821,30 @@ class TestProductsThatVaryInFewerDirections:
         assert not fell_back
         assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
         assert result.r_squared == pytest.approx(r_squared, rel=1e-10, abs=0)
+
+    @pytest.mark.parametrize("factor", [1.0, 3.0])
+    def test_products_that_nearly_cancel_in_two_units(self, factor: float) -> None:
+        """
+        Absolute differentials of 1 + u 17 times, then 1 - u 33 times, -10 and -13
+        (u = 2**-44), at horizon 2: every decision is clear, but a direction of small
+        variance is a combination of products that cancel to about 2**-44. The products
+        were rounded, and divided by their root mean square, before the coordinates were
+        computed again: the statistic was 6.00004 (p = 0.04979), and 5.98392 (p = 0.05019)
+        with the errors times 3, where exact arithmetic gives 5.99558 (p = 0.04990) in
+        both units.
+        """
+        u = 2.0**-44
+        d = [factor * x for x in [1 + u] * 17 + [1 - u] * 33 + [-10.0, -13.0]]
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, e2, loss="absolute", horizon=2)
+
+        assert not fell_back
+        assert expected == pytest.approx(5.99557808, rel=1e-8)
+        assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
 
     def test_compensated_products_need_matching_shapes(self) -> None:
         with pytest.raises(ValueError, match="2 columns against 1 rows"):
@@ -903,6 +987,44 @@ class TestTheDirectionIsThatOfThePeriodsTested:
         assert result.mean_loss_diff == 0.0  # 2**-1076, rounded to a float
         assert result.statistic == pytest.approx(60.0, rel=1e-12, abs=0)
         assert result.pvalue == pytest.approx(stats.chi2.sf(60.0, df=1) / 2, rel=1e-11, abs=0)
+
+    @pytest.mark.parametrize(
+        ("errors", "loss", "expected"),
+        [
+            (
+                errors_with_absolute_loss_differential(
+                    [0.0] + [2.0**-1002] * 29 + [-(2.0**-1002)] * 29 + [2.0**-1022] * 2
+                ),
+                "absolute",
+                Fraction(2.0**-1022) / 30,
+            ),
+            (
+                (np.array([0.0] + [2.0**-537] * 30 + [2.0**-565] * 30), np.zeros(61)),
+                "squared",
+                (Fraction(2.0**-1074) + Fraction(2) ** -1130) / 2,
+            ),
+        ],
+        ids=["cancelling", "just above half the smallest float"],
+    )
+    def test_a_subnormal_mean_is_the_exact_mean_rounded_once(
+        self,
+        errors: tuple[np.ndarray, np.ndarray],
+        loss: Literal["squared", "absolute"],
+        expected: Fraction,
+    ) -> None:
+        """
+        Errors whose mean loss differential over the periods tested is a subnormal float.
+        In the first the differentials cancel to 2**-1022 / 30, and the two passes left the
+        mean 333,215 units of 2**-1074 away from it. In the second the mean is
+        2**-1075 + 2**-1131, and the mean of the two passes, rounded again below the normal
+        floats, was 0. Now each is the nearest float.
+        """
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the products that vary are not the subject
+            result = gw_test(*errors, loss=loss)
+
+        assert result.mean_loss_diff == float(expected)
+        assert result.mean_loss_diff > 0.0
 
 
 class TestTheHorizonArgument:

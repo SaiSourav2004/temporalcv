@@ -364,10 +364,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   Each column of products is formed relative to its largest product, from the values of its
   factors and their powers of two, and the mean relative to the largest differential. The statistic
   is 12.757033 in each of these units, and a power of two as the factor changes no bit of it.
-  Where the mean is below the smallest normal float, `mean_loss_diff` is a subnormal float
-  or a zero within 2⁻¹⁰⁷⁴ of it, and the one-sided alternatives take the sign of the mean
-  before that rounding: for 61 squared errors of 2⁻⁵³⁸ against zeros, 2.5.0 returned a
-  statistic of 0.0 with p-values of 1.0, and `"greater"` now has 4.7e-15.
+  Where the mean is below the smallest normal float, `mean_loss_diff` is the exact mean
+  rounded once, a subnormal float or a zero of its sign, and the one-sided alternatives take
+  the sign of the mean before that rounding: for 61 squared errors of 2⁻⁵³⁸ against zeros,
+  2.5.0 returned a statistic of 0.0 with p-values of 1.0, and `"greater"` now has 4.7e-15.
 - **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
   series, and `run_gates_stratified` does so in each regime**
   ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better
