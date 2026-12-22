@@ -393,6 +393,21 @@ class TestTheUnitsOfTheErrors:
         with pytest.raises(ValueError, match=message):
             test(factor * benchmark, {k: factor * v for k, v in models.items()}, loss=loss)
 
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    def test_a_model_whose_losses_dwarf_the_others_is_refused(self, test: Any) -> None:
+        """
+        Errors 1e80 times those of the other models: squared losses 1e160 times as large.
+
+        Before the check ``spa_test`` reported a long-run variance of 0 for that model,
+        and ``reality_check_test`` returned a p-value with numpy's overflow warning.
+        """
+        benchmark, models = e5_errors("D2", n=60)
+        rng = np.random.default_rng(9)
+        with_outlier = dict(models, enormous=1e80 * rng.standard_normal(benchmark.size))
+
+        with pytest.raises(ValueError, match="'enormous'.*times the smallest spread"):
+            test(benchmark, with_outlier)
+
     def test_tiny_errors_are_fine_under_absolute_loss(self) -> None:
         benchmark, models = e5_errors("D2")
         options = {"loss": "absolute", "block_size": 10, "n_bootstrap": 200, "random_state": 3}

@@ -3438,6 +3438,7 @@ def _snooping_inputs(
         n_bootstrap=int(n_bootstrap),
     )
     _require_varying_differentials(inputs)
+    _require_comparable_spreads(inputs)
     return inputs
 
 
@@ -3496,6 +3497,35 @@ def _require_varying_differentials(inputs: _SnoopingInputs) -> None:
             f"The loss differential of {names} is constant, for example because the model is "
             "identical to the benchmark. Its variance is 0 and its test statistic does not "
             "exist. Remove these models before testing."
+        )
+
+
+def _require_comparable_spreads(inputs: _SnoopingInputs) -> None:
+    """
+    Raise ``ValueError`` naming each model whose losses dwarf the smallest spread.
+
+    The variance of a loss differential needs its square. On the scale of
+    ``inputs.scale``, where the smallest spread is between 1 and 2, a differential
+    above 1e150 has no finite square: the model's losses are that many times
+    larger than the differences among the other models.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(0)
+    >>> benchmark, model = rng.standard_normal(40) ** 2, rng.standard_normal(40) ** 2
+    >>> ordinary = _SnoopingInputs(("m",), benchmark, model[:, None], 6, 100)
+    >>> _require_comparable_spreads(ordinary)
+    """
+    with np.errstate(over="ignore"):
+        largest = np.abs(inputs.loss_differentials / inputs.scale).max(axis=0)
+    too_large = ~(largest <= _LARGEST_ERROR)
+    if too_large.any():
+        names = [name for name, flag in zip(inputs.names, too_large) if flag]
+        raise ValueError(
+            f"The loss differentials of {names} are more than {_LARGEST_ERROR:g} times the "
+            "smallest spread among the models, so their squares cannot be computed. "
+            "Remove these models, or test them apart from the others."
         )
 
 
