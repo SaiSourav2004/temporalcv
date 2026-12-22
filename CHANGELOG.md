@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `horizon must be a finite number, got nan.` to `horizon must be an integer, got nan`.
   - Valid input is judged as before. A test block that starts at or before `train_end_idx` is
     still a HALT, not an error.
+- **`CrossFitCV.split` raises `ValueError` when the folds do not fit**
+  ([#131](https://github.com/brandon-behring/temporalcv/issues/131); audit of 2026-12-08, 05
+  CVG-04). It yields exactly `n_splits - 1` folds otherwise, the number `get_n_splits()` returns.
+  - `CrossFitCV(n_splits=5, test_size=30)` on 100 rows yielded the test rows 30–59, 60–89 and
+    90–119, where rows 100 to 119 do not exist, and `fit_predict` failed with `IndexError`. It
+    raises now: `n_splits` folds of `test_size` rows must fit (`Need at least 150 samples`).
+    With `test_size=24` it yielded a last fold of 4 rows; that raises too (120 rows needed).
+  - `CrossFitCV(n_splits=5, extra_gap=25)` on 100 rows skipped fold 1, whose training rows the
+    gap had used up, and yielded 3 folds while `get_n_splits()` said 4. It raises now, naming
+    the fold and the 130 rows needed. A gap of 19 rows, one less than the fold, still fits.
+  - `get_n_splits(X)` and `get_fold_indices(X)` raise for the same configurations;
+    `get_n_splits(X, strict=False)` returns 0.
+  - Unchanged: fold 0 gets no prediction, so `n_splits=5` gives 4 folds; and the last fold takes
+    the rows that remain (`test_size=10` on 100 rows gives folds of 10, 10, 10 and 60 rows).
 
 ## [2.5.0] - 2026-12-21
 

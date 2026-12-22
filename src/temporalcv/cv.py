@@ -1475,7 +1475,8 @@ class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
         Creates extra temporal separation beyond minimum requirements.
     test_size : int, optional
         Size of each test fold. If None, computed automatically as
-        n_samples // n_splits.
+        n_samples // n_splits. The last fold also takes the rows that remain,
+        so that every row after fold 0 is predicted once.
 
     Attributes
     ----------
@@ -1485,6 +1486,20 @@ class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
         Additional gap between train and test
     test_size : int or None
         Test fold size
+
+    Raises
+    ------
+    ValueError
+        From ``split``, ``get_fold_indices``, ``fit_predict`` and ``get_n_splits(X)``
+        when the folds do not fit: ``n_splits`` folds of ``test_size`` rows need more
+        rows than the data has, or ``extra_gap`` is at least as long as a fold, so
+        that fold 1 would have no training row. ``split`` therefore yields exactly
+        ``n_splits - 1`` folds, the number ``get_n_splits()`` returns.
+
+        .. versionchanged:: 2.6.0
+           Until 2.5.0 a ``test_size`` that overran the data yielded test indices
+           beyond the last row, and a fold emptied by ``extra_gap`` was skipped
+           silently.
 
     Notes
     -----
@@ -1544,29 +1559,77 @@ class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
         self.extra_gap = extra_gap
         self.test_size = test_size
 
+    def _fold_size(self, n_samples: int) -> int:
+        """
+        Return the rows per fold, or raise ``ValueError`` when the folds do not fit.
+
+        Two conditions are checked. ``n_splits`` folds of that size must fit in
+        ``n_samples`` rows. And fold 1, which trains on the fewest rows, must keep at
+        least one training row after ``extra_gap`` rows are left out.
+
+        Examples
+        --------
+        >>> CrossFitCV(n_splits=5)._fold_size(100)
+        20
+        >>> CrossFitCV(n_splits=5, test_size=30)._fold_size(100)  # doctest: +ELLIPSIS
+        Traceback (most recent call last):
+            ...
+        ValueError: Not enough samples (100) for 5 splits. Need at least 150 samples ...
+        """
+        # Plain Python integers: a NumPy scalar of a narrow type would wrap in the
+        # products below and pass the size check.
+        n_samples, n_splits, extra_gap = int(n_samples), int(self.n_splits), int(self.extra_gap)
+        fold_size = n_samples // n_splits if self.test_size is None else int(self.test_size)
+
+        if fold_size < 1:
+            raise ValueError(f"Not enough samples ({n_samples}) for {n_splits} splits")
+        if n_splits * fold_size > n_samples:
+            raise ValueError(
+                f"Not enough samples ({n_samples}) for {n_splits} splits. "
+                f"Need at least {n_splits * fold_size} samples "
+                f"(n_splits={n_splits} x test_size={fold_size}). "
+                f"Reduce n_splits or test_size."
+            )
+        if fold_size <= extra_gap:
+            why = (
+                f"Fold 1 would train on 0 samples and needs at least 1 sample: "
+                f"its test rows start at row {fold_size}, and extra_gap={extra_gap} rows "
+                f"are left out before them."
+            )
+            if self.test_size is not None:
+                # No number of samples helps: the fold size is fixed by test_size.
+                raise ValueError(
+                    f"test_size={fold_size} must be larger than extra_gap={extra_gap}. {why} "
+                    f"Increase test_size or reduce extra_gap."
+                )
+            raise ValueError(
+                f"Not enough samples ({n_samples}) for {n_splits} splits. {why} "
+                f"Need at least {n_splits * (extra_gap + 1)} samples "
+                f"(n_splits={n_splits} x (extra_gap + 1)). Reduce n_splits or extra_gap."
+            )
+        return fold_size
+
     def _calculate_fold_indices(self, n_samples: int) -> list[tuple[int, int]]:
         """
         Calculate (start, end) indices for each fold.
 
-        Returns list of (start, end) tuples where end is exclusive.
+        Returns list of (start, end) tuples where end is exclusive. There are
+        ``n_splits`` of them, and the last one ends at ``n_samples``.
+
+        Raises
+        ------
+        ValueError
+            If the folds do not fit (see :meth:`_fold_size`).
+
+        Examples
+        --------
+        >>> CrossFitCV(n_splits=4, test_size=10)._calculate_fold_indices(100)
+        [(0, 10), (10, 20), (20, 30), (30, 100)]
         """
-        fold_size = self.test_size if self.test_size is not None else n_samples // self.n_splits
-
-        if fold_size < 1:
-            raise ValueError(f"Not enough samples ({n_samples}) for {self.n_splits} splits")
-
-        folds: list[tuple[int, int]] = []
-        for k in range(self.n_splits):
-            start = k * fold_size
-            if k == self.n_splits - 1:
-                # Last fold takes remaining samples
-                end = n_samples
-            else:
-                end = (k + 1) * fold_size
-
-            if start < n_samples:
-                folds.append((start, end))
-
+        fold_size = self._fold_size(n_samples)
+        folds = [(k * fold_size, (k + 1) * fold_size) for k in range(self.n_splits - 1)]
+        # The last fold takes the rows that remain.
+        folds.append(((self.n_splits - 1) * fold_size, int(n_samples)))
         return folds
 
     def split(
@@ -1599,6 +1662,19 @@ class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
             Training set indices
         test : np.ndarray
             Test set indices
+
+        Raises
+        ------
+        ValueError
+            If the folds do not fit in the data, or ``extra_gap`` leaves fold 1
+            without a training row. The check runs when the first fold is asked for.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> cv = CrossFitCV(n_splits=3, extra_gap=1)
+        >>> [(tr.tolist(), te.tolist()) for tr, te in cv.split(np.zeros((6, 1)))]
+        [([0], [2, 3]), ([0, 1, 2], [4, 5])]
         """
         n_samples = len(cast(Sized, X)) if not hasattr(X, "shape") else X.shape[0]
         folds = self._calculate_fold_indices(n_samples)
@@ -1607,12 +1683,9 @@ class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
         for k in range(1, len(folds)):
             test_start, test_end = folds[k]
 
-            # Train on all previous folds
-            # Note: CrossFitCV doesn't have horizon parameter, so total_gap = extra_gap
+            # Train on all previous folds. CrossFitCV has no horizon parameter, so the
+            # rows left out are extra_gap. _fold_size has checked that train_end >= 1.
             train_end = test_start - self.extra_gap
-
-            if train_end <= 0:
-                continue
 
             train_indices = np.arange(0, train_end, dtype=np.intp)
             test_indices = np.arange(test_start, test_end, dtype=np.intp)
@@ -1633,7 +1706,8 @@ class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
         Parameters
         ----------
         X : array-like, optional
-            Training data. If provided, returns actual number of valid splits.
+            Training data. If provided, the folds are computed for it, so a
+            configuration that does not fit raises (or returns 0, see ``strict``).
         y : array-like, optional
             Not used, for API compatibility.
         groups : array-like, optional
@@ -1647,7 +1721,13 @@ class CrossFitCV(BaseCrossValidator):  # type: ignore[misc]
         Returns
         -------
         int
-            Number of splits.
+            Number of splits: ``n_splits - 1``, because fold 0 has no training
+            data. ``split`` yields that many folds or raises.
+
+        Examples
+        --------
+        >>> CrossFitCV(n_splits=5).get_n_splits()
+        4
         """
         if X is not None:
             try:

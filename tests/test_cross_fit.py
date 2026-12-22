@@ -149,17 +149,18 @@ class TestGapEnforcement:
             actual_gap = test_idx.min() - train_idx.max() - 1
             assert actual_gap >= 5
 
-    def test_large_gap_reduces_splits(self) -> None:
-        """Large gap may reduce number of valid splits."""
-        cv_no_gap = CrossFitCV(n_splits=5, extra_gap=0)
-        cv_large_gap = CrossFitCV(n_splits=5, extra_gap=10)
+    def test_a_gap_as_long_as_a_fold_raises(self) -> None:
+        """
+        A gap that leaves fold 1 without training rows raises (#131).
+
+        Until 2.5.0 this test read "a large gap may reduce the number of valid splits":
+        50 rows in 5 folds of 10 with ``extra_gap=10`` yielded 3 folds without a word.
+        """
         X = np.random.default_rng(42).standard_normal((50, 3))
 
-        splits_no_gap = list(cv_no_gap.split(X))
-        splits_large_gap = list(cv_large_gap.split(X))
-
-        # Large gap should have fewer or equal splits
-        assert len(splits_large_gap) <= len(splits_no_gap)
+        assert len(list(CrossFitCV(n_splits=5, extra_gap=9).split(X))) == 4
+        with pytest.raises(ValueError, match="Fold 1 would train on 0 samples"):
+            list(CrossFitCV(n_splits=5, extra_gap=10).split(X))
 
 
 class TestGetNSplits:
@@ -242,6 +243,93 @@ class TestEdgeCases:
             # All but last fold should have test_size samples
             if test_idx[-1] < 99:  # Not last fold
                 assert len(test_idx) == 10
+
+
+class TestFoldsThatDoNotFitRaise:
+    """
+    ``split`` raises when the folds do not fit; it yields ``n_splits - 1`` folds otherwise.
+
+    Issue #131 (audit of 2026-12-08, 05 CVG-04). On 2.5.0,
+    ``CrossFitCV(n_splits=5, test_size=30)`` on 100 rows yielded the test rows 90 to 119,
+    and ``extra_gap=25`` yielded 3 folds where ``get_n_splits()`` said 4.
+    """
+
+    X = np.zeros((100, 2))
+
+    def test_a_test_size_that_overruns_the_data_raises(self) -> None:
+        cv = CrossFitCV(n_splits=5, test_size=30)
+        with pytest.raises(ValueError, match=r"Not enough samples \(100\) for 5 splits") as info:
+            list(cv.split(self.X))
+        assert "n_splits=5 x test_size=30" in str(info.value)
+        assert "at least 150 samples" in str(info.value)
+
+    def test_no_yielded_index_lies_beyond_the_data(self) -> None:
+        """The largest ``test_size`` that fits: 5 folds of 20 rows in 100."""
+        folds = list(CrossFitCV(n_splits=5, test_size=20).split(self.X))
+        assert [(int(te[0]), int(te[-1])) for _, te in folds] == [
+            (20, 39),
+            (40, 59),
+            (60, 79),
+            (80, 99),
+        ]
+        with pytest.raises(ValueError, match="at least 105 samples"):
+            list(CrossFitCV(n_splits=5, test_size=21).split(self.X))
+
+    def test_fit_predict_raises_value_error_not_index_error(self) -> None:
+        """On 2.5.0: ``IndexError: index 100 is out of bounds for axis 0 with size 100``."""
+        y = np.arange(100.0)
+        with pytest.raises(ValueError, match="Not enough samples"):
+            CrossFitCV(n_splits=5, test_size=30).fit_predict(Ridge(), self.X, y)
+
+    def test_a_gap_that_empties_fold_1_raises(self) -> None:
+        cv = CrossFitCV(n_splits=5, extra_gap=25)
+        with pytest.raises(ValueError, match="Fold 1 would train on 0 samples") as info:
+            list(cv.split(self.X))
+        assert "extra_gap=25" in str(info.value)
+        assert "at least 130 samples" in str(info.value)
+
+    def test_the_longest_gap_that_fits_leaves_one_training_row(self) -> None:
+        folds = list(CrossFitCV(n_splits=5, extra_gap=19).split(self.X))
+        assert len(folds) == 4
+        assert folds[0][0].tolist() == [0]
+        assert int(folds[0][1][0]) == 20
+
+    def test_a_gap_as_long_as_test_size_raises_whatever_the_data(self) -> None:
+        cv = CrossFitCV(n_splits=3, test_size=10, extra_gap=10)
+        with pytest.raises(ValueError, match="test_size=10 must be larger than extra_gap=10"):
+            list(cv.split(np.zeros((10_000, 1))))
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"n_splits": 5},
+            {"n_splits": 5, "extra_gap": 19},
+            {"n_splits": 5, "test_size": 10},
+            {"n_splits": 5, "test_size": 20, "extra_gap": 3},
+            {"n_splits": 2, "test_size": 50},
+        ],
+    )
+    def test_get_n_splits_is_the_number_of_folds_yielded(self, kwargs: dict[str, int]) -> None:
+        cv = CrossFitCV(**kwargs)
+        yielded = len(list(cv.split(self.X)))
+        assert cv.get_n_splits() == cv.get_n_splits(self.X) == yielded == kwargs["n_splits"] - 1
+
+    @pytest.mark.parametrize("kwargs", [{"test_size": 30}, {"extra_gap": 25}])
+    def test_get_n_splits_with_data_raises_or_returns_zero(self, kwargs: dict[str, int]) -> None:
+        cv = CrossFitCV(n_splits=5, **kwargs)
+        with pytest.raises(ValueError, match="Cannot compute n_splits: Not enough samples"):
+            cv.get_n_splits(self.X)
+        assert cv.get_n_splits(self.X, strict=False) == 0
+
+    def test_get_fold_indices_raises_for_the_same_configurations(self) -> None:
+        with pytest.raises(ValueError, match="Not enough samples"):
+            CrossFitCV(n_splits=5, test_size=30).get_fold_indices(self.X)
+
+    def test_the_last_fold_takes_the_rows_that_remain(self) -> None:
+        """Unchanged: every row after fold 0 is predicted once."""
+        folds = list(CrossFitCV(n_splits=5, test_size=10).split(self.X))
+        assert [len(te) for _, te in folds] == [10, 10, 10, 60]
+        assert int(folds[-1][1][-1]) == 99
 
 
 class TestSklearnCompatibility:
