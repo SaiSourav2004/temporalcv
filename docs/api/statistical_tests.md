@@ -425,7 +425,8 @@ def gw_test(
 `horizon + n_lags − 1` periods have none), if `n − (horizon − 1)` is below `10 · (n_lags + 1)`,
 if `horizon` is not below the number of observations that have all their instruments, if
 `n_lags` or `horizon` is not a whole number in its range, or if a loss is not finite;
-`TypeError` if `n_lags` or `horizon` is not a number
+`TypeError` if `n_lags` or `horizon` is not a number; `numpy.linalg.LinAlgError` if a
+decomposition of the products fails (2.5.0 returned a p-value of 1.0 with a warning)
 
 **Alternative hypotheses**:
 - `"two-sided"`: Conditional predictive ability differs

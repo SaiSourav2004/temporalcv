@@ -35,7 +35,7 @@ the acceptance line of #124 is "size 2–5% at h = 4 for n = 100 to 2,000 on E3'
 
 `gw_size.py` keeps the design, the seed and the order of the random draws of the audit's
 `e3_gw_size.py`, so its first 14 cells can be compared with the audit's stored output line by
-line. The second line of each output is the start of the SHA-256 of the
+line. The first line of each output is the start of the SHA-256 of the
 `statistical_tests.py` that was imported.
 
 ```bash
@@ -118,10 +118,15 @@ ten of them are also written out as numbers.
 - **The one-sided alternatives are the same heuristic**: they halve the p-value of the Wald
   test when the mean loss differential has the stated sign. The mean is now that of the
   periods tested; 2.5.0 included the first `n_lags` periods, which are instruments only. A
-  mean within its precision of zero, the mean of the uncertainties of the differentials and
-  its rounding, has no sign that the data decide, and both alternatives return 1.0. Where
-  one model's errors are the other's in another order, the exact mean is zero, and its
-  rounding had given a direction in 243 of 400 such cases.
+  mean within its precision of zero, the mean of the uncertainties of the differentials that
+  count and its rounding, has no sign that the data decide, and both alternatives return 1.0.
+  In 400 pairs in which one model's errors are the other's in another order
+  (`gw_permutations.py`), no period is taken as zero, and the mean of the periods tested is
+  exactly zero. Release 2.5.0, whose mean included the period that is an instrument only,
+  gave one alternative half the p-value in all 400; the rounding of the mean did so in 243
+  at commit f30330b of this branch, before this rule, and does so in none now
+  (`gw_permutations_2.5.0.out`, `gw_permutations_branch.out`). Where some periods are taken
+  as zero, the mean is that of the others, and it need not be zero.
 - **Products that do not vary lose their degree of freedom.** A singular `Ω` on all the
   products is not by itself a reason for Bartlett weights: the directions in which the
   products do not vary are left out first (from the singular values of the products, the
@@ -130,22 +135,34 @@ ten of them are also written out as numbers.
   errors divided by the power of two above the larger of them, and kept with that power; the
   products and the mean are formed from those pairs. A period of large errors sets no unit in
   which the others vanish or lose their precision.
-- **The rounding of the change of coordinates counts.** The products are expressed in the
-  directions of their singular vectors, each scaled to a mean square of one. A direction of
-  small variance is a combination of products that nearly cancel, and the rounding of that
-  change of coordinates errs in it by up to `q^1.5 · ε · √n` over its singular value. Whether
-  the matrix with unit weights is positive definite is decided with one bound on the rounding
-  of every eigenvalue: no eigenvalue moves by more than the norm of the errors in the matrix
-  (Weyl's inequality), which is at most the largest row sum of the bounds on its entries, and
-  those bounds count this error. Where that bound leaves the weights or a direction undecided,
-  the coordinates are computed again with compensated dot products (Ogita, Rump and Oishi
-  2005), whose error is about `q · ε / 2` of the first bound, and the decisions are taken with
-  their bound. With the first bound alone, a series whose nonzero differentials are ten periods
-  apart at `h = 10`, so that every lag covariance is zero, lost both of its directions
-  (statistic 0, p = 1) where exact arithmetic gives 7 (p = 0.0302). Where the smallest
-  eigenvalue is still within the bound of zero, the arithmetic does not decide its sign, and
-  Bartlett weights are used.
-- **A decomposition that does not converge raises.** Through 2.5.0 a `LinAlgError` of the
+- **The rounding of the products and of the change of coordinates counts.** The products are
+  expressed in the directions of their singular vectors, each scaled to a mean square of one.
+  A direction of small variance is a combination of products that nearly cancel. The products
+  are rounded when formed and when divided by their root mean square, by up to `ε` of each,
+  which errs in that direction by up to `√q · ε · √n` over its singular value; the rounding of
+  the change of coordinates errs by `q` times as much. Whether the matrix with unit weights is
+  positive definite is decided with one bound on the rounding of every eigenvalue: no
+  eigenvalue moves by more than the norm of the errors in the matrix (Weyl's inequality),
+  which is at most the largest row sum of the bounds on its entries, and those bounds count
+  both errors. Where that bound leaves the weights or a direction undecided, or allows an
+  error above `2⁻⁴⁰` of a coordinate, the coordinates are computed again with compensated dot
+  products (Ogita, Rump and Oishi 2005), and the decisions are taken with a bound that still
+  counts the rounding of the products, about `1/q` of the first. Three cases, each compared
+  with exact arithmetic on the same errors:
+  - With the first bound alone, a series whose nonzero differentials are ten periods apart at
+    `h = 10`, so that every lag covariance is zero, lost both of its directions (statistic 0,
+    p = 1) where exact arithmetic gives 7 (p = 0.0302).
+  - Without the rounding of the products in the second bound, a series whose exact `Ω` with
+    unit weights is not positive definite kept unit weights (p = 0.119): dividing its products
+    by their root mean square reversed the sign of a determinant. With Bartlett weights, as in
+    exact arithmetic, p = 0.0437.
+  - Where every decision was clear but a direction of small variance was not, the first
+    coordinates gave a statistic of 6.3738 and an R-squared of 0.32622 where exact arithmetic
+    gives 6.3827 and 0.32684, as the second coordinates do.
+
+  Where the smallest eigenvalue is still within the bound of zero, the arithmetic does not
+  decide its sign, and Bartlett weights are used.
+- **A decomposition that fails raises.** Through 2.5.0 a `LinAlgError` of the
   least-squares routine, which does not fail on singular matrices, returned a p-value of 1.0
   with a warning of a singular instrument matrix.
 - **Not taken:** a guard on the cost of the lag covariances. Their computation is

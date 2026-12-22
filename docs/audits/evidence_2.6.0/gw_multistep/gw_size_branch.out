@@ -1,4 +1,4 @@
-sha256 of the statistical_tests.py that was imported: cab74d1bc84a63ae
+sha256 of the statistical_tests.py that was imported: bd8aecb931c068e9
 Rejection rate at 5%, 10,000 samples per cell; standard error 0.0022 at 0.05
    design  h    n as_one_step  horizon prototype fallback
   H0_flat  1  100      0.0403   0.0403    0.0403   0.0000

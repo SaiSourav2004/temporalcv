@@ -29,6 +29,7 @@ from scipy import stats
 
 from temporalcv.statistical_tests import (
     GWTestResult,
+    _compensated_matmul,
     _gw_differential,
     _gw_products,
     _gw_wald,
@@ -442,16 +443,21 @@ class TestAPeriodWithinItsPrecisionIsZero:
         assert (result.statistic, result.pvalue, result.q) == (0.0, 1.0, 0)
         assert result.mean_loss_diff == 0.0
 
-    def test_a_period_within_its_precision_does_not_count_in_the_mean(self) -> None:
+    @pytest.mark.parametrize(
+        "last", [np.nextafter(2.0**58, np.inf), 2.0**58], ids=["within its precision", "a tie"]
+    )
+    def test_a_period_within_its_precision_does_not_count_in_the_mean(self, last: float) -> None:
         """
         Differentials of -1 in 59 periods tested, and in the last the absolute errors
         2**58 + 64 and 2**58: a difference of 64, within the precision of losses of 2**58
         (256), and taken as zero. Counted in the mean as computed, it made the mean 5/60
         and gave "greater" a p-value of 7.7e-14, though every period that the statistic
-        counts favours model 1.
+        counts favours model 1. Errors of 2**58 and 2**58 are an exact tie: their
+        uncertainty, counted in the precision of the mean, took the direction away, and
+        "less" had a p-value of 1.
         """
         e1 = np.zeros(61)
-        e1[-1] = np.nextafter(2.0**58, np.inf)
+        e1[-1] = last
         e2 = np.array([0.0] + [1.0] * 59 + [2.0**58])
 
         results = {
@@ -729,6 +735,37 @@ class TestProductsThatVaryInFewerDirections:
         # 5.5652173958600475.
         assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
 
+    def test_a_direction_of_small_variance_where_every_decision_is_clear(self) -> None:
+        """
+        Absolute differentials of 1 + u eleven times, then 1 - u 39 times, -4 and -8
+        (u = 2**-43), at horizon 2: every eigenvalue is far from zero, but the second
+        direction is a combination of products that cancel to about 2**-43. Computed with
+        plain dot products, its coordinates gave a statistic of 6.3738 and an R-squared
+        of 0.32622, where exact arithmetic gives 6.3827 and 0.32684.
+        """
+        u = 2.0**-43
+        d = [1 + u] * 11 + [1 - u] * 39 + [-4.0, -8.0]
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+        rows = [[Fraction(d[s]), Fraction(d[s]) * Fraction(d[s - 2])] for s in range(2, len(d))]
+        mean = [sum(row[i] for row in rows) / len(rows) for i in range(2)]
+        gamma_0 = [
+            [sum(row[a] * row[b] for row in rows) / len(rows) for b in range(2)] for a in range(2)
+        ]
+        r_squared = float(sum(m * x for m, x in zip(mean, solve(gamma_0, mean))))
+        e1, e2 = errors_with_absolute_loss_differential(d)  # type: ignore[arg-type]
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, e2, loss="absolute", horizon=2)
+
+        assert not fell_back
+        assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
+        assert result.r_squared == pytest.approx(r_squared, rel=1e-10, abs=0)
+
+    def test_compensated_products_need_matching_shapes(self) -> None:
+        with pytest.raises(ValueError, match="2 columns against 1 rows"):
+            _compensated_matmul(np.ones((1, 2)), np.ones((1, 1)))
+
     def test_the_r_squared_of_nearly_collinear_products(self) -> None:
         """
         52 absolute errors of 1, the first raised by 2**-42, against zeros, at horizon 2:
@@ -744,17 +781,20 @@ class TestProductsThatVaryInFewerDirections:
         assert result.r_squared == pytest.approx(1.0, rel=0, abs=1e-12)
         assert result.r_squared <= 1.0
 
-    def test_a_sign_that_the_change_of_coordinates_cannot_resolve(self) -> None:
+    @pytest.mark.parametrize("factor", [1.0, 3.0])
+    def test_a_sign_that_the_change_of_coordinates_cannot_resolve(self, factor: float) -> None:
         """
         [1, 1, 1 + u, 1 - u] * 2 + [1] * 6 + [0] * 38 with u = 2**-19, at horizon 2: the
         columns of products differ by u in eight periods, and the exact Omega with unit
         weights is not positive definite, by about 1e-12 of Gamma_0. The change of
         coordinates that makes Gamma_0 the identity rounds that direction by about 1e-11:
         the eigenvalue came out positive, unit weights were kept, and the statistic was
-        4.33 (p = 0.115) instead of 6.26 (p = 0.0437).
+        4.33 (p = 0.115) instead of 6.26 (p = 0.0437). Times 3, the products are rounded
+        when divided by their root mean square, which reversed the sign of a determinant:
+        compensated coordinates of the rounded products kept unit weights (p = 0.119).
         """
         u = 2.0**-19
-        d = [1.0, 1.0, 1 + u, 1 - u] * 2 + [1.0] * 6 + [0.0] * 38
+        d = [factor * x for x in [1.0, 1.0, 1 + u, 1 - u] * 2 + [1.0] * 6 + [0.0] * 38]
         expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
         e1, e2 = errors_with_absolute_loss_differential(d)
 
@@ -824,6 +864,30 @@ class TestTheDirectionIsThatOfThePeriodsTested:
         ]
 
         assert pvalues == [1.0] * 4
+
+    def test_a_mean_far_smaller_than_its_values(self) -> None:
+        """
+        Absolute errors whose differentials are 1 and -1 + 2**-44 in turn, 240 periods
+        tested: the mean is exactly 2**-45, and each differential is known to 4.4e-16.
+        The precision of the mean counted the error of a mean of two passes, about 5e-14,
+        where the mean is a sum rounded once: "greater" had a p-value of 1.
+        """
+        d = np.resize([1.0, -1.0 + 2.0**-44], 241)
+        e1, e2 = np.maximum(d, 0.0), np.maximum(-d, 0.0)
+
+        results = {
+            alternative: gw_test(e1, e2, loss="absolute", alternative=alternative)
+            for alternative in ("less", "greater")
+        }
+
+        assert [result.mean_loss_diff for result in results.values()] == [2.0**-45] * 2
+        assert results["less"].pvalue == 1.0
+        assert results["greater"].pvalue == pytest.approx(
+            stats.chi2.sf(results["greater"].statistic, df=results["greater"].q) / 2,
+            rel=1e-10,
+            abs=0,
+        )
+        assert results["greater"].pvalue < 1e-50
 
     def test_a_mean_below_the_smallest_float_keeps_its_direction(self) -> None:
         """

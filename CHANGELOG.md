@@ -106,10 +106,9 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `ValueError`; a string, `True` or `False` raises `TypeError` naming `n_lags` (2.5.0 took
   `True` for 1). Errors that are infinite, or whose squares overflow, raise `ValueError`;
   2.5.0 returned `nan` with a p-value of 1.0 and a warning about a singular instrument matrix.
-- **`gw_test`: a decomposition that does not converge raises `numpy.linalg.LinAlgError`.**
-  Release 2.5.0 caught that error of its least-squares routine, which does not fail on
-  singular matrices, and returned a p-value of 1.0 with a warning of a singular instrument
-  matrix.
+- **`gw_test`: a decomposition that fails raises `numpy.linalg.LinAlgError`.** Release 2.5.0
+  caught that error of its least-squares routine, which does not fail on singular matrices,
+  and returned a p-value of 1.0 with a warning of a singular instrument matrix.
 - **`gw_test`: losses that differ only in their last digits are equal losses.** A period
   whose loss differential is within the precision of the losses of zero (each error taken as
   known to one unit in its last place, as in `dm_test`) counts as zero, as a response, as an
@@ -347,13 +346,13 @@ For the three tests delegated to arch, the scripts and their outputs are in
   every period tested favours model 1. The mean is now −1.0, and `"less"` has that p-value.
   `mean_loss_diff` changes for any data, by the first `n_lags` periods, and a period whose
   differential is within the precision of the losses of zero counts as zero in it. A mean
-  within its own precision of zero (the mean of the uncertainties of the differentials, and
-  its rounding) has no direction, and both one-sided alternatives return 1.0. Where one
-  model's errors are the other's in another order, the mean of the periods tested is
-  exactly zero: for errors of −0.891, −0.455 and −0.992 twenty times against −0.992, −0.891
-  and −0.455, after a first period that is an instrument only, 2.5.0 gave `"greater"` a
-  p-value of 3.4e-13 from the mean of all periods, 0.0031, and the mean of the periods
-  tested, computed, is a rounding of −2.8e-17.
+  within its own precision of zero (the mean of the uncertainties of the differentials that
+  count, and its rounding) has no direction, and both one-sided alternatives return 1.0.
+  With squared loss, for errors of −0.891, −0.455 and −0.992 twenty times against −0.992,
+  −0.891 and −0.455, after a first period that is an instrument only, the mean of the periods
+  tested is exactly zero, and computed it is a rounding, −2.8e-17. Release 2.5.0 gave
+  `"greater"` a p-value of 3.4e-13, from the mean of all periods, 0.0031; both alternatives
+  now return 1.0.
 - **`gw_test` in small or large units.** For one data set 2.5.0 returned a statistic of
   12.757033 in the unit of the errors, and 12.121949 with the errors multiplied by 1e-8: the
   products of the second instrument, of the order of 1e-32, fell below the cutoff of its
@@ -365,10 +364,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   Each column of products is formed relative to its largest product, from the values of its
   factors and their powers of two, and the mean relative to the largest differential. The statistic
   is 12.757033 in each of these units, and a power of two as the factor changes no bit of it.
-  Where the mean is below the smallest float, `mean_loss_diff` is its nearest float, a zero
-  or a subnormal float, and the one-sided alternatives take the sign of the mean before that
-  rounding: for 61 squared errors of 2⁻⁵³⁸ against zeros, 2.5.0 returned a statistic of 0.0
-  with p-values of 1.0, and `"greater"` now has 4.7e-15.
+  Where the mean is below the smallest normal float, `mean_loss_diff` is a subnormal float
+  or a zero within 2⁻¹⁰⁷⁴ of it, and the one-sided alternatives take the sign of the mean
+  before that rounding: for 61 squared errors of 2⁻⁵³⁸ against zeros, 2.5.0 returned a
+  statistic of 0.0 with p-values of 1.0, and `"greater"` now has 4.7e-15.
 - **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
   series, and `run_gates_stratified` does so in each regime**
   ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better

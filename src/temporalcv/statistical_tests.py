@@ -259,11 +259,12 @@ class GWTestResult:
         Alternative hypothesis ("two-sided", "less", "greater")
     mean_loss_diff : float
         Mean loss differential over the ``n`` periods tested (positive = model 1
-        has higher loss), rounded to the nearest float, which can be a zero of
-        either sign or a subnormal float where the mean is that small. The
-        one-sided alternatives take their direction from the mean before that
-        rounding, where it is beyond its precision. Through 2.5.0 it included the
-        first ``n_lags`` periods, which are instruments only.
+        has higher loss), rounded to a float, which can be a zero of either sign
+        or a subnormal float where the mean is that small: there it is within
+        ``2**-1074`` of the mean, and not always the nearest float. The one-sided
+        alternatives take their direction from the mean before that rounding, where
+        it is beyond its precision. Through 2.5.0 it included the first ``n_lags``
+        periods, which are instruments only.
     horizon : int
         Forecast horizon the test was run for. The instruments are the loss
         differentials known ``horizon`` periods before each observation.
@@ -1037,12 +1038,15 @@ class _Centring(NamedTuple):
         A bound on the difference between the mean subtracted and the exact mean.
     sum_of_squares : float
         The sum of squares of ``values``.
+    mean_error : float
+        A bound on the difference between ``mean`` and the exact mean.
     """
 
     values: np.ndarray
     mean: float
     shift: float
     sum_of_squares: float
+    mean_error: float
 
 
 @_underflow_ignored
@@ -1076,15 +1080,18 @@ def _centred(d: np.ndarray) -> _Centring:
     # rounds each value by at most eps/2 of |second| more than of the value itself.
     shift = (n + 2) * eps * (math.sqrt(sum_of_squares / n) + abs(second))
     mean = first + second
+    mean_error = shift + eps * abs(mean)  # the mean subtracted, and the sum of its parts
     if sum_of_squares == 0.0:
         mean = float(d[0])  # every value is the mean
+        mean_error = eps * abs(mean)
     elif abs(mean) <= 1e4 * shift:
         # One sum, exactly rounded, in whatever order the values come
         values = itertools.chain.from_iterable(
             d[i : i + 65536].tolist() for i in range(0, n, 65536)
         )
         mean = math.fsum(values) / n
-    return _Centring(centred, mean, shift, sum_of_squares)
+        mean_error = eps * abs(mean)  # the sum rounded once, and the division
+    return _Centring(centred, mean, shift, sum_of_squares, mean_error)
 
 
 def _precision_bounds(
@@ -1135,7 +1142,7 @@ def _precision_bounds(
     Centred values of 1 and -1, each known to 0.01, one lag:
 
     >>> import numpy as np
-    >>> centring = _Centring(np.array([1.0, -1.0]), 0.0, 0.0, 2.0)
+    >>> centring = _Centring(np.array([1.0, -1.0]), 0.0, 0.0, 2.0, 0.0)
     >>> threshold, _ = _precision_bounds(2, 1, centring, 2e-4)
     >>> round(threshold, 6)  # 2 * sqrt(2e-4) * sqrt(2) + 2e-4
     0.0402
@@ -1201,7 +1208,7 @@ def _gradient_threshold(
 
     >>> import numpy as np
     >>> c = np.tile([-1.0, 1.0], 50)
-    >>> centring = _Centring(c, 0.0, 0.0, 100.0)
+    >>> centring = _Centring(c, 0.0, 0.0, 100.0, 0.0)
     >>> u = np.full(100, 0.01)
     >>> round(_gradient_threshold(centring, u, 2, True), 4)  # K c is -0.5 and 0.5 at the ends
     0.02
@@ -2192,8 +2199,9 @@ def _gw_differential(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     The loss differential of each period as ``values * 2**powers``, its uncertainty in
-    the same unit, and the periods taken as zero for their precision, whose uncertainty is
-    zero: their losses are equal.
+    the same unit, and the periods taken as zero for their precision. A period whose
+    differential is within its uncertainty of zero, an exact tie included, has equal
+    losses, and its uncertainty is returned as zero.
 
     Each period's two errors are divided by the power of two above the larger of them, an
     exact step, so that its differential neither overflows nor vanishes whatever the sizes
@@ -2246,7 +2254,8 @@ def _gw_differential(
     if tiny.size:
         _add_subnormal_excess(uncertainty, tiny, first, second, unit, loss)
     rounded = (values != 0.0) & (np.abs(values) <= uncertainty)
-    return np.where(rounded, 0.0, values), powers, np.where(rounded, 0.0, uncertainty), rounded
+    equal = np.abs(values) <= uncertainty
+    return np.where(rounded, 0.0, values), powers, np.where(equal, 0.0, uncertainty), rounded
 
 
 def _add_subnormal_excess(
@@ -2300,8 +2309,8 @@ def _mean_over_largest_power(
     that the sign and the digits of the mean survive where the mean itself is beyond the
     floats; a value below ``2**-1074`` of the largest is lost. The precision is the mean
     of the uncertainties of the values (``uncertainty``, in the unit of each value), the
-    error of the mean of two passes, and what the scaling can lose, in the same unit as
-    the mean: a mean within it of zero has a sign that the data do not decide. It is
+    error of the mean that ``_centred`` reports, and what the scaling can lose, in the same
+    unit as the mean: a mean within it of zero has a sign that the data do not decide. It is
     infinite where an uncertainty is beyond the floats in that unit. ``(0.0, 0, 0.0)``
     where every value is zero.
 
@@ -2327,7 +2336,7 @@ def _mean_over_largest_power(
     with np.errstate(over="ignore"):  # an uncertainty beyond the floats: no direction
         known = float(np.sum(np.ldexp(uncertainty, powers - largest))) * (1 + n * eps) / n
     # The scaled values and uncertainties lose at most 2**-1074 each below the floats.
-    precision = known + centring.shift + eps * abs(centring.mean) + 2.0**-1073
+    precision = known + centring.mean_error + 2.0**-1073
     return centring.mean, largest, precision
 
 
@@ -2463,10 +2472,14 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
     the second returned value is ``True``; a direction in which that matrix is zero is
     left out as well. The statistic has one degree of freedom for each direction left.
     A direction of small variance is a combination of products that nearly cancel, so the
-    rounding of the change of coordinates errs in its column by up to
-    ``q**1.5 * eps * sqrt(n)`` over its singular value. The bound on the rounding of the
-    eigenvalues counts that error: an eigenvalue within it of zero has a sign that the
-    arithmetic does not decide, and Bartlett weights are used.
+    rounding of the products (``eps`` of each) errs in its column by up to
+    ``sqrt(q) * eps * sqrt(n)`` over its singular value, and the rounding of the change of
+    coordinates by ``q`` times as much. The bound on the rounding of the eigenvalues counts
+    both: an eigenvalue within it of zero has a sign that the arithmetic does not decide,
+    and Bartlett weights are used. Where that bound leaves a decision open, or allows an
+    error above ``2**-40`` of a coordinate, the coordinates are computed again with
+    compensated dot products, and the decisions are taken with a bound that counts the
+    rounding of the products and little else.
 
     Parameters
     ----------
@@ -2521,18 +2534,25 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
     kept = singular[varying]
     # Along the directions kept, each of mean square one: there Gamma_0 is the identity.
     basis = rows[varying].T * (np.sqrt(n) / kept)
-    # A direction of small variance is a combination of products that nearly cancel: a
-    # matrix product errs in column i by up to q**1.5 * eps * sqrt(n) / s_i of its root
-    # mean square (q * eps of the length of each row, whose mean square is q).
-    weighing = _gw_weighed(products @ basis, q**1.5 * eps * np.sqrt(n) / kept, horizon)
-    if weighing.undecided:
-        # That bound leaves the weights or a direction undecided: the coordinates again,
-        # with compensated dot products, whose error is u of each coordinate and
-        # gamma_q**2 of the sum of the magnitudes of its terms (Ogita, Rump and Oishi
-        # 2005), with u = eps / 2; and 2**-1074 for each term that the floats cannot split.
+    # The products were rounded when formed and when divided by their root mean square,
+    # by up to eps of each (one that fell below the floats, by less than 2**-1070, a part
+    # of this bound below 2**-1000 of it). A direction of small variance is a combination
+    # of products that nearly cancel: in column i that is up to sqrt(q) * eps * sqrt(n) /
+    # s_i of its root mean square (eps of the length of each row, whose mean square is q,
+    # times the length sqrt(n) / s_i of the column of the basis). A matrix product errs by
+    # q times as much (q * eps of the length of each row).
+    rounded = np.sqrt(q) * eps * np.sqrt(n) / kept
+    plain = (q + 1) * rounded
+    weighing = _gw_weighed(products @ basis, plain, horizon)
+    if weighing.undecided or float(np.max(plain)) > 2.0**-40:
+        # That bound leaves the weights or a direction undecided, or allows an error above
+        # 2**-40 of a coordinate: the coordinates again, with compensated dot products,
+        # whose error is u of each coordinate and gamma_q**2 of the sum of the magnitudes
+        # of its terms (Ogita, Rump and Oishi 2005), with u = eps / 2, and 2**-1074 for
+        # each term that the floats cannot split. The rounding of the products remains.
         unit = eps / 2
         gamma = q * unit / (1 - q * unit)
-        tight = unit + gamma**2 * np.sqrt(n * q) / kept + 8 * q * 2.0**-1074
+        tight = rounded + unit + gamma**2 * np.sqrt(n * q) / kept + 8 * q * 2.0**-1074
         weighing = _gw_weighed(_compensated_matmul(products, basis), tight, horizon)
     return weighing.statistic, weighing.used_bartlett, weighing.rank, weighing.r_squared
 
@@ -2651,6 +2671,10 @@ def _compensated_matmul(matrix: np.ndarray, basis: np.ndarray) -> np.ndarray:
     >>> _compensated_matmul(np.array([[1e16, 1.0, -1e16]]), np.ones((3, 1))).tolist()
     [[1.0]]
     """
+    if matrix.shape[1] != basis.shape[0]:
+        raise ValueError(
+            f"_compensated_matmul: {matrix.shape[1]} columns against {basis.shape[0]} rows"
+        )
     total = np.zeros((matrix.shape[0], basis.shape[1]))
     error = np.zeros_like(total)
     for column, row in zip(matrix.T, basis):
@@ -2756,8 +2780,8 @@ def gw_test(
     TypeError
         If ``n_lags`` or ``horizon`` is not a number
     numpy.linalg.LinAlgError
-        If a decomposition of the products does not converge (through 2.5.0, a
-        warning and a p-value of 1.0)
+        If a decomposition of the products fails, which singular or collinear
+        products do not cause (through 2.5.0, a warning and a p-value of 1.0)
 
     Warns
     -----
@@ -2800,11 +2824,13 @@ def gw_test(
     has no variance. Both decisions compare an eigenvalue with a bound on its
     rounding: no eigenvalue moves by more than the norm of the errors in the
     matrix (Weyl's inequality), at most the largest row sum of the bounds on
-    its entries, which count the rounding of the sums and of the change of
-    coordinates. A direction of small variance amplifies the latter; where the
-    bound then leaves a decision open, the coordinates are computed again to
-    about twice the precision of a float, and the decision is taken with their
-    bound. An eigenvalue still within it of zero counts as zero.
+    its entries, which count the rounding of the products, of the change of
+    coordinates and of the sums. A direction of small variance amplifies the
+    first two. Where the bound then leaves a decision open, or allows an error
+    above 2**-40 of a coordinate, the coordinates are computed again to about
+    twice the precision of a float, and the decisions are taken with a bound
+    that still counts the rounding of the products. An eigenvalue within it of
+    zero counts as zero.
 
     Each error is taken as known to one unit in its last place, as in
     ``dm_test``. A period whose loss differential is within that precision of
@@ -3035,11 +3061,12 @@ def gw_test(
             gw_stat, used_bartlett_weights, rank, r_squared = _gw_wald(products, horizon)
     except np.linalg.LinAlgError as error:
         # The decompositions do not fail on singular or collinear products, which are left
-        # out above: a failure is one of the arithmetic, and no p-value would be true.
+        # out above, and the matrix solved for the R-squared is near the identity: a
+        # failure is one of the arithmetic, and no p-value would be true.
         raise np.linalg.LinAlgError(
             "GW test: a decomposition of the products of instruments and loss differential "
-            f"did not converge ({error}). Through 2.5.0 this returned pvalue=1.0 with a "
-            "warning of a singular instrument matrix."
+            f"failed ({error}). Through 2.5.0 this returned pvalue=1.0 with a warning of a "
+            "singular instrument matrix."
         ) from error
 
     if used_bartlett_weights:
