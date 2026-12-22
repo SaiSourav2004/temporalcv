@@ -35,16 +35,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `block_size` must be an integer from `h` to the number of observations; anything else raises
   `ValueError`. The variance that studentizes the SPA statistic is the one the stationary
   bootstrap implies at that block length.
-- **`spa_test` and `reality_check_test` refuse four inputs with `ValueError`** where 2.5.0 returned
+- **`spa_test` and `reality_check_test` refuse six inputs with `ValueError`** where 2.5.0 returned
   a number:
   - a model whose loss differential is constant, such as a copy of the benchmark (its standard
     error was set to 1e-10 without a warning);
   - a model named `"benchmark"` (it overwrote the benchmark's entry of `mean_losses`);
-  - errors that hold NaN or an infinity, or that are not one-dimensional;
-  - `n_bootstrap` that is not a positive integer.
+  - errors that hold NaN (2.5.0 returned a p-value of 0.000 with a NaN statistic and no warning)
+    or an infinity;
+  - errors in two columns (they were flattened into one series);
+  - `n_bootstrap=0` (the p-value was NaN);
+  - `h` below 1 or above the number of observations (`h=0` was accepted; `h=61` on 60
+    observations returned a statistic of −1.66e10).
+
+  A `model_errors_dict` that is not a mapping raises `TypeError` naming the argument; it raised
+  `AttributeError`.
 - **`best_model` is the model with the lowest mean loss**, as the result types document. `spa_test`
   returned the model with the largest studentized statistic, which can be another one.
-- **`pp_test` refuses a series with NaN or an infinity**, with `ValueError` naming `series`.
+- **`pp_test` on a series it cannot test.** NaN or an infinity raises `ValueError` naming `series`
+  (it raised statsmodels' `MissingDataError`). A series that is exactly the trend `regression`
+  removes raises `ValueError`; with `regression="ct"` a straight line returned a statistic of
+  −2.3e14 and a p-value of 0.
 - **Results for a given `random_state` differ from 2.5.0** in `spa_test` and `reality_check_test`:
   the draws are arch's.
 

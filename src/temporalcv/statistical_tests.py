@@ -3229,7 +3229,13 @@ class RealityCheckResult:
 
     @property
     def significant_models(self) -> list[str]:
-        """Return models that beat the benchmark (positive test statistics)."""
+        """
+        Return the models whose mean loss is below the benchmark's.
+
+        Despite its name this is no statement of significance: a model is listed
+        when its mean loss differential is positive, however small. Whether any
+        model beats the benchmark is what ``pvalue`` answers.
+        """
         return [model for model, stat in self.individual_statistics.items() if stat > 0]
 
 
