@@ -149,7 +149,13 @@ For the three tests delegated to arch, the scripts and their outputs are in
     and `adequacy_lags`.
   - **A call without `actuals` gives the results of 2.5.0 and a `FutureWarning`.** The fixed
     thresholds assume a series close to a random walk. `actuals` will be required in 3.0.0. The
-    library does not call the gate without it, and its examples pass it.
+    library does not call the gate without it. The examples, the notebooks and the documentation
+    pass it, except two pages that show the call of 2.5.0 beside the new one (the API page of the
+    gates, and episode 03 of the leakage knowledge base). Where an example compared with another
+    baseline, the gate now gets persistence on the same rows. Five results change:
+    `12_iot_sensor.py` HALT → PASS; `14_energy_load.py` HALT → WARN; the leaky threshold of
+    `17_failure_threshold_leak.py` WARN → PASS; the φ = 0.3 series of
+    `03_persistence_baseline.ipynb`, in two cells, WARN → PASS.
   - HALT rates, 4,000 series per case
     (`docs/audits/evidence_2.6.0/gates/suspicious_improvement_oracle.py`):
 

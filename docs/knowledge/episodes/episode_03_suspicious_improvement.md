@@ -159,19 +159,20 @@ Leave each feature out in turn
 
 ```python
 def test_suspicious_improvement_detection():
-    """Gate should HALT on >20% improvement."""
-    # Model appears to beat baseline by 25%
-    model_mae = 0.045
-    baseline_mae = 0.060
+    """Gate should HALT on >20% improvement where persistence is the best forecast."""
+    y = np.cumsum(np.random.default_rng(0).standard_normal(500))  # a random walk
+    baseline_mae = float(np.mean(np.abs(np.diff(y))))  # persistence, y[t-1]
+    model_mae = 0.75 * baseline_mae  # appears to beat persistence by 25%
 
     result = gate_suspicious_improvement(
         model_metric=model_mae,
         baseline_metric=baseline_mae,
-        threshold=0.20
+        threshold=0.20,
+        actuals=y,  # the HALT limit becomes 20.2%: the own past adds 0.2%
     )
 
     assert result.status == GateStatus.HALT
-    assert "25" in result.message  # 25% improvement
+    assert "25.0%" in result.message  # 25% improvement
 ```
 
 ---

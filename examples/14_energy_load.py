@@ -368,11 +368,15 @@ print("=" * 70)
 best_model_mae = min(np.mean(gb_maes), np.mean(ridge_maes))
 avg_baseline_mae = np.mean(baseline_maes)
 
+# The baseline is persistence a day back, y[t-24]: horizon=24. The test folds hold 504
+# hours, fewer than the 31 * 24 the gate needs, so actuals is the whole load series.
 gate_result = gate_suspicious_improvement(
     model_metric=best_model_mae,
     baseline_metric=avg_baseline_mae,
     threshold=0.30,
     warn_threshold=0.15,
+    actuals=df["load"].values,
+    horizon=24,
 )
 
 print("\n📊 Gate: Suspicious Improvement Check")
@@ -380,6 +384,15 @@ print(f"   Best model MAE: {best_model_mae:.2f} MW")
 print(f"   Baseline MAE: {avg_baseline_mae:.2f} MW")
 print(f"   Improvement: {(avg_baseline_mae - best_model_mae) / avg_baseline_mae * 100:.1f}%")
 print(f"   Status: {gate_result.status}")
+print(f"   Message: {gate_result.message}")
+
+if str(gate_result.status) == "GateStatus.HALT":
+    print("\n🛑 HALT: more than a day-ahead forecast can gain. Look for leakage.")
+elif str(gate_result.status) == "GateStatus.WARN":
+    print("\n⚠️  WARN: a large gain over persistence a day back. Verify the features:")
+    print("   load_lag1 is the previous hour, which a forecast made a day ahead does not have.")
+else:
+    print("\n✅ PASS: the gain is within what the load's own past explains.")
 
 # =============================================================================
 # PART 8: Key Takeaways
