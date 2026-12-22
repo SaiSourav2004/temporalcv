@@ -364,7 +364,7 @@ class TestUnitsAndLevel:
 
         assert scaled.status == base.status
         assert scaled.details["ar_order"] == base.details["ar_order"]
-        assert scaled.threshold == pytest.approx(base.threshold * factor, rel=1e-9)
+        assert scaled.threshold == pytest.approx(base.threshold * factor, rel=1e-9, abs=0)
         assert scaled.details["ar_coefficients"] == pytest.approx(
             base.details["ar_coefficients"], rel=1e-7, abs=1e-9
         )
