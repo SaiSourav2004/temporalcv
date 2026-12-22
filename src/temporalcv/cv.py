@@ -2200,7 +2200,8 @@ class NestedWalkForwardCV:
     extra_gap : int, optional
         Additional gap between train and test. Defaults to horizon if not specified.
     window_type : {"expanding", "sliding"}, default="expanding"
-        Training window type for both inner and outer loops.
+        Outer training window type. Within a sliding outer window, inner
+        training sets expand from its left edge, preserving the forecast gap.
     window_size : int, optional
         Window size for sliding window mode.
     scoring : str or callable, default="neg_mean_squared_error"
@@ -2451,10 +2452,11 @@ class NestedWalkForwardCV:
         """
         # The inner folds have one test row each and are tiled back from the last
         # row of this outer training fold, so k of them fit when the earliest one
-        # has its training rows: n - gap - k >= window_size (1 without one).
-        # WalkForwardCV raises when asked for more folds than fit, so the inner
-        # search asks for those that do.
-        min_train = self.window_size if self.window_size is not None else 1
+        # has its training rows. A sliding outer fold is already exactly
+        # window_size rows long. Requiring that size again leaves no test row.
+        sliding = self.window_type == "sliding"
+        inner_size = None if sliding else self.window_size
+        min_train = inner_size if inner_size is not None else 1
         n_fitting = max(0, len(X) - (self.horizon + self.extra_gap) - min_train)
         n_actual_splits = min(self.n_inner_splits, n_fitting)
 
@@ -2481,8 +2483,8 @@ class NestedWalkForwardCV:
             n_splits=n_actual_splits,
             horizon=self.horizon,
             extra_gap=self.extra_gap,
-            window_type=self.window_type,
-            window_size=self.window_size,
+            window_type="expanding",
+            window_size=inner_size,
             test_size=1,
         )
 
