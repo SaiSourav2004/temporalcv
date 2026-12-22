@@ -268,9 +268,10 @@ below their number, or if a loss is not finite (the square of an error above abo
   hypothesis in 7 to 14% of samples at the 5% level, and still in 7 to 11% of samples of 1,000
   observations.
 - With unit weights the sum can be zero or negative. `dm_test` then warns and uses Bartlett
-  weights for that call. R repeats its test at h = 1 instead. A sum that one unit in the
-  last place of the loss differences could carry to zero counts as zero, so the same data
-  in another unit get the same weights.
+  weights for that call. R repeats its test at h = 1 instead. A sum that a change of one
+  unit in the last place of every error could carry to zero counts as zero, so the same
+  data in another unit, or in reversed time, get the same weights. Errors that differ only
+  in their last digits give no statistic and a p-value of 1, with a warning.
 
 Rejection rates at the 5% level when the hypothesis holds (Harvey adjustment on; the loss
 differential is a moving average of order `h − 1`; 20,000 samples per cell; three designs, two

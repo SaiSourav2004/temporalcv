@@ -49,12 +49,21 @@ For the three tests delegated to arch, the scripts and their outputs are in
     `dm.test(varestimator = "bartlett")`. R's default repeats the test at `h = 1` instead.
     Release 2.5.0 returned a statistic of `nan` and a p-value of 1.0 when its own estimate
     was not positive; that remains only for a loss differential that does not vary.
-  - "Not positive" includes a sum too close to zero to be told from it: one that a change of
-    one unit in the last place of every loss difference could carry to zero. The same data in
-    another unit therefore get the same weights. Where the sum computed in floating point is
-    near that threshold, it is computed again in exact integer arithmetic, so that the
-    rounding of the function's own arithmetic does not decide. Of 20,000 random samples none
-    came near it.
+  - "Not positive" includes a sum too close to zero to be told from it at the precision of
+    the losses: one that a change of one unit in the last place of every error could carry
+    to zero. The same data in another unit, or in reversed time, therefore get the same
+    weights. Where the sum computed in floating point is within its rounding error of that
+    threshold, it is computed again in exact integer arithmetic, so that the rounding of the
+    function's own arithmetic does not decide. Over the 660,000 samples of the size study
+    below, the threshold sent no positive sum to Bartlett weights, no sum came within the
+    rounding error of it, and the exact arithmetic was never needed
+    (`docs/audits/evidence_2.6.0/dm_multistep/threshold_margin.py`).
+  - Errors that differ only in their last digits give a loss differential within the
+    precision of the losses: `dm_test` warns and returns `nan` with a p-value of 1.0, at
+    every horizon and with both variance methods. Release 2.5.0 returned a statistic: 60
+    standard normal errors against the same errors moved by up to two units in their last
+    place gave −0.358 (p = 0.72) at `h = 1` and −0.953 (p = 0.80) with
+    `variance_method="self_normalized"`.
   - `h` at or above the number of observations raises `ValueError`. Release 2.5.0 returned
     a statistic of −0.0 with a p-value of 1.0 at `h = n`, and `nan` above it.
   - The warning about a long horizon is now worded for the horizon: it fires, as before,
@@ -65,8 +74,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
     was taken for 1). Release 2.5.0 returned a statistic of `nan` for `h=nan`, and with
     `variance_method="self_normalized"` accepted any of them.
   - Errors whose loss is not finite raise `ValueError` (squares overflow above about 1e154),
-    and so do infinite errors. Release 2.5.0 returned `nan` for the statistic and for the
-    p-value.
+    and so do errors that are `nan` or infinite, naming the series. Release 2.5.0 returned
+    `nan` for the statistic and for the p-value.
 - **`compute_dm_influence` divides its observation scores by the variance of `dm_test`.**
   Through 2.5.0 it used Bartlett weights, and at `h = 1` lags up to `4·(n/100)^(2/9)`, which
   `dm_test` never used. The scores of one call all change by the same factor, so the same
@@ -77,8 +86,15 @@ For the three tests delegated to arch, the scripts and their outputs are in
   themselves (more than `influence_threshold` standard deviations from their mean), which is
   the same rule and does not depend on the variance. `h` must be a whole number, as in
   `dm_test` (`np.int8(3)` overflowed inside the variance, and `3.0` raised `TypeError`), and
-  errors whose loss is not finite raise `ValueError`: one error of 1e200 among 40 gave
-  scores of zero, block scores of `nan` and no flag.
+  must be below the number of observations (`h = 30` with 30 errors was accepted). Errors
+  whose loss is not finite raise `ValueError`: one error of 1e200 among 40 gave scores of
+  zero, block scores of `nan` and no flag. So do `nan` and infinite errors in either
+  series: a `nan` in `errors2` gave scores of zero at `h = 1` and `h = 3`.
+  - The block scores are computed on the differential divided by a power of two, as in
+    `dm_test`, and returned in the unit of the losses. Their spread was taken in the unit of
+    the losses, where its square overflowed: for errors of 0 and then 29 of 1e105, against
+    zeros, no block was flagged, and at 1e154 the block scores were `nan`. The first block is
+    now flagged at both sizes, as it is for errors of 0 and then 29 of 1.
 - **`gw_test`: `n_lags` must be a whole number, and a loss that is not finite raises.**
   `2.0` and NumPy integers are accepted and become an `int` (2.5.0 raised `TypeError` for
   `2.0`, and `OverflowError` for `np.int8(2)` with 200 observations). `2.5` raises

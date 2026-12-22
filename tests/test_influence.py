@@ -176,6 +176,43 @@ class TestTheInfluenceFunctionChecksWhatDMTestChecks:
         with pytest.raises(ValueError, match="loss differential is not finite"):
             compute_dm_influence(errors1, rng.standard_normal(40))
 
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_a_missing_error_in_the_second_series_raises(self, h: int) -> None:
+        errors1 = np.random.default_rng(1).standard_normal(30)
+        errors2 = errors1.copy()
+        errors2[4] = np.nan
+
+        with pytest.raises(ValueError, match="errors2 must be finite"):
+            compute_dm_influence(errors1, errors2, h=h)
+
+    @pytest.mark.parametrize("h", [30, 30.0, 31.0, 32.0])
+    def test_a_horizon_of_the_sample_size_or_more_raises(self, h: float) -> None:
+        errors1 = np.random.default_rng(2).standard_normal(30)
+
+        with pytest.raises(ValueError, match="h must be below the number of observations"):
+            compute_dm_influence(errors1, 0.5 * errors1, h=h)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("size", [1e105, 1e154])
+    def test_block_scores_of_large_losses(self, size: float) -> None:
+        """
+        Errors of 0, then 29 of ``size``, against 0: the block of the 0 stands out.
+
+        The flags are those of the same errors at unit size, and the block scores are
+        theirs times ``size**2``. The spread of the scores was taken in the unit of the
+        losses, where its square overflows: no block was flagged, and at 1e154 the
+        scores were nan.
+        """
+        errors1, errors2 = np.r_[0.0, np.full(29, size)], np.zeros(30)
+
+        result = compute_dm_influence(errors1, errors2)
+
+        unit = compute_dm_influence(np.r_[0.0, np.ones(29)], errors2)
+        np.testing.assert_array_equal(result.block_high_mask, unit.block_high_mask)
+        np.testing.assert_allclose(
+            result.block_influence, unit.block_influence * size**2, rtol=1e-12
+        )
+        assert unit.block_high_mask.tolist() == [True] + [False] * 29
+
     def test_the_flags_are_set_on_the_loss_differential_itself(self) -> None:
         """More than two standard deviations from the mean, whatever the variance used."""
         rng = np.random.default_rng(11)
