@@ -94,7 +94,8 @@ def _block_sums(values: np.ndarray, block_size: int) -> tuple[np.ndarray, np.nda
     The sum of each block of ``block_size`` consecutive values, and a bound on its error.
 
     The last block holds the values that remain. A block of one value is its own sum,
-    exact. Where the blocks are at least as many as their size, each sum is compensated:
+    exact, the last block included. Where the blocks are at least as many as their size,
+    each sum is compensated:
     the rounding of every addition is recovered exactly and added back, so that a sum is
     within ``eps * |sum|``, plus ``(block_size * eps)**2`` times the sum of the block's
     magnitudes, of the exact sum. Otherwise each block is summed exactly rounded
@@ -111,6 +112,8 @@ def _block_sums(values: np.ndarray, block_size: int) -> tuple[np.ndarray, np.nda
     [1.0, 0.5]
     >>> _block_sums(values[:2], 1)[1].tolist()  # blocks of one value: no rounding
     [0.0, 0.0]
+    >>> float(_block_sums(values[:7], 3)[1][-1])  # nor a last block of one value
+    0.0
     """
     n = values.size
     if block_size == 1:
@@ -119,7 +122,7 @@ def _block_sums(values: np.ndarray, block_size: int) -> tuple[np.ndarray, np.nda
     starts = range(0, n, block_size)
     if block_size > len(starts):  # few long blocks
         sums = np.array([math.fsum(values[s : s + block_size].tolist()) for s in starts])
-        return sums, eps * np.abs(sums)
+        return sums, _exact_last_single(eps * np.abs(sums), n, block_size)
     padded = np.zeros(len(starts) * block_size)
     padded[:n] = values
     rows = padded.reshape(len(starts), block_size)
@@ -132,7 +135,25 @@ def _block_sums(values: np.ndarray, block_size: int) -> tuple[np.ndarray, np.nda
         total = new
     sums = total + error
     sizes = np.sum(np.abs(rows), axis=1)
-    return sums, eps * np.abs(sums) + (block_size * eps) ** 2 * sizes
+    bound = eps * np.abs(sums) + (block_size * eps) ** 2 * sizes
+    return sums, _exact_last_single(bound, n, block_size)
+
+
+def _exact_last_single(bound: np.ndarray, n: int, block_size: int) -> np.ndarray:
+    """
+    ``bound`` with no rounding for a last block of one value, whose sum is that value.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _exact_last_single(np.array([0.5, 0.25]), 4, 3).tolist()  # rows 0-2, then row 3
+    [0.5, 0.0]
+    >>> _exact_last_single(np.array([0.5, 0.25]), 5, 3).tolist()  # a last block of two
+    [0.5, 0.25]
+    """
+    if n % block_size == 1:
+        bound[-1] = 0.0
+    return bound
 
 
 def _blocks_equal_within_precision(
@@ -394,9 +415,9 @@ def compute_dm_influence(
             centred_sums += _block_sums(roundings, block_size)[0]
             centred_sums -= lengths * correction
 
-    # The scores relative to the largest centred sum: in the unit of the differential the
-    # division by n - lengths, or the squares in the standard deviation, can vanish, and in
-    # the unit of the losses the standard deviation can overflow.
+    # The flags compare the scores relative to the largest centred sum: in the unit of the
+    # differential the division by n - lengths, or the squares in the standard deviation,
+    # can vanish, and in the unit of the losses the standard deviation can overflow.
     power = math.frexp(float(np.max(np.abs(centred_sums))))[1]
     relative = np.ldexp(centred_sums, -power) / (n - lengths) * np.sqrt(n)
     block_std = np.std(relative)
@@ -404,8 +425,14 @@ def compute_dm_influence(
         block_high_mask = np.abs(relative) > influence_threshold * block_std
     else:
         block_high_mask = np.zeros(n_blocks, dtype=bool)
+    # Each returned score is formed from its own centred sum, divided while it is a fraction
+    # between one half and one: a score far smaller than the largest does not vanish on the
+    # way, and only a score that the unit of the losses cannot hold is lost.
+    fractions, exponents = np.frexp(centred_sums)
     with np.errstate(over="ignore", under="ignore"):  # as in_loss_units: to 0 or infinity
-        block_influence = np.ldexp(relative, power + differential.exponent)
+        block_influence = np.ldexp(
+            fractions / (n - lengths) * np.sqrt(n), exponents + differential.exponent
+        )
 
     return InfluenceDiagnostic(
         observation_influence=obs_influence,

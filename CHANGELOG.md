@@ -68,27 +68,26 @@ For the three tests delegated to arch, the scripts and their outputs are in
   - Errors whose loss is not finite raise `ValueError` (squares overflow above about 1e154),
     and so do errors that are `nan` or infinite, naming the series. Release 2.5.0 returned
     `nan` for the statistic and for the p-value.
-- **`compute_dm_influence` divides its observation scores by the variance of `dm_test`.**
-  Through 2.5.0 it used Bartlett weights, and at `h = 1` lags up to `4·(n/100)^(2/9)`, which
-  `dm_test` never used. The scores of one call all change by the same factor, so the same
-  observations are flagged, except where the old variance was zero and nothing was flagged
-  (and where the losses agree in most digits, under "Fixed"): for a differential of 1.5,
-  −0.5, 1.5, … (30 values) at `h = 2` every score was 0, and is now ±5.477. Without the Harvey adjustment, score *i* is
-  `(d_i − mean) · DM / (mean · sqrt(n))`. The flags are set on the loss differences
-  themselves (more than `influence_threshold` standard deviations from their mean), which is
-  the same rule and does not depend on the variance. `h` must be a whole number, as in
-  `dm_test` (`np.int8(3)` overflowed inside the variance, and `3.0` raised `TypeError`), and
-  must be below the number of observations (`h = 30` with 30 errors was accepted). Errors
-  whose loss is not finite raise `ValueError`: one error of 1e200 among 40 gave scores of
-  zero, block scores of `nan` and no flag. So do `nan` and infinite errors in either
+- **`compute_dm_influence` divides its observation scores by the variance of `dm_test`.** Through
+  2.5.0 it used Bartlett weights, and at `h = 1` lags up to `4·(n/100)^(2/9)`, which `dm_test` never
+  used. The scores of one call all change by the same factor, so the same observations are flagged,
+  except where the old variance was zero and nothing was flagged (and where the losses agree in most
+  digits, under "Fixed"): for a differential of 1.5, −0.5, 1.5, … (30 values) at `h = 2` every score
+  was 0, and is now ±5.477. Without the Harvey adjustment, score *i* is `(d_i − mean) · DM / (mean ·
+  sqrt(n))`. The flags are set on the loss differences themselves (more than `influence_threshold`
+  standard deviations from their mean), which is the same rule and does not depend on the variance.
+  `h` must be a whole number, as in `dm_test` (`np.int8(3)` overflowed inside the variance, and
+  `3.0` raised `TypeError`), and must be below the number of observations (`h = 30` with 30 errors
+  was accepted). Errors whose loss is not finite raise `ValueError`: one error of 1e200 among 40
+  gave scores of zero, block scores of `nan` and no flag. So do `nan` and infinite errors in either
   series: a `nan` in `errors2` gave scores of zero at `h = 1` and `h = 3`.
   - The block scores are computed on the differential divided by a power of two, as in
-    `dm_test`, relative to the largest centred block sum, and returned in the unit of the
-    losses: a score that the unit of the losses can hold does not vanish on the way. Their
-    spread was taken in the unit of
-    the losses, where its square overflowed: for errors of 0 and then 29 of 1e105, against
-    zeros, no block was flagged, and at 1e154 the block scores were `nan`. The first block is
-    now flagged at both sizes, as it is for errors of 0 and then 29 of 1.
+    `dm_test`. Each is formed from its own centred block sum and returned in the unit of the
+    losses, so a score that the unit of the losses can hold does not vanish on the way, and
+    their spread is taken relative to the largest. It was taken in the unit of the losses,
+    where its square overflowed: for errors of 0 and then 29 of 1e105, against zeros, no
+    block was flagged, and at 1e154 the block scores were `nan`. The first block is now
+    flagged at both sizes, as it is for errors of 0 and then 29 of 1.
 
 - **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
   names the extra. They have no in-house fallback: a fallback would be a second implementation
@@ -233,45 +232,41 @@ For the three tests delegated to arch, the scripts and their outputs are in
   errors of the order of 1e-200 at `h = 2`, release 2.5.0 raised `FloatingPointError`
   there and returned `nan` without it. It raised as well for errors in extended precision
   (`np.longdouble`) that round to a float below 2**-1022 when converted.
-- **`dm_test(variance_method="self_normalized")` and `compute_self_normalized_variance` on
-  values that agree in most digits.** The partial sums were those of the values less a mean
-  computed in one pass, whose rounding is of the order of the variation of such values and
-  decided the result. The mean is now removed in two passes, the second removing what the
-  first left. For 40 absolute errors of 1 and 1 + 9·2**-52 in turn, against zeros, the
-  statistic was 1.295e16, and 1.771e16 for the same errors in reverse order; it is 5.661e16
-  for both, the value of exact arithmetic. `compute_self_normalized_variance` of
-  `[1, 1 + 9·2**-52] * 2` was 9.24e-32 and is 1.248e-31, its value for the same series less 1.
-  It also computes in double precision at least, keeping the digits of a wider type such as
-  `np.longdouble`, on the values divided by a power of two near the largest: four float32
-  values of ±1e-23 gave 0.0, and give 1.25e-47, and `[1e154, -1e154] * 2` gave `inf`, and
-  gives 1.25e307. A result beyond the range of floats overflows or underflows as NumPy's
+- **`dm_test(variance_method="self_normalized")` and `compute_self_normalized_variance` on values
+  that agree in most digits.** The partial sums were those of the values less a mean computed in one
+  pass, whose rounding is of the order of the variation of such values and decided the result. The
+  mean is now removed in two passes, the second removing what the first left. For 40 absolute errors
+  of 1 and 1 + 9·2**-52 in turn, against zeros, the statistic was 1.295e16, and 1.771e16 for the
+  same errors in reverse order; it is 5.661e16 for both, the value of exact arithmetic.
+  `compute_self_normalized_variance` of `[1, 1 + 9·2**-52] * 2` was 9.24e-32 and is 1.248e-31, its
+  value for the same series less 1. It also computes in double precision at least, keeping the
+  digits of a wider type such as `np.longdouble`, on the values divided by a power of two near the
+  largest: four float32 values of ±1e-23 gave 0.0, and give 1.25e-47, and `[1e154, -1e154] * 2` gave
+  `inf`, and gives 1.25e307. A result beyond the range of floats overflows or underflows as NumPy's
   settings say: `[1e200, -1e200] * 2` in `np.longdouble` gave `inf` without a warning, and
-  `np.errstate(over="raise")` now turns it into an error, as for doubles. Values that vanish
-  on the way to a result that does not are ignored under any setting.
-  `cw_test(variance_method="self_normalized")` calls
-  it: for 40 errors of 1 + k·2**-52 (k from 0 to 9) against zeros, with equal predictions,
-  its statistic was 1.042e16, and 6.145e15 in reverse order; it is 1.871e16 for both, the
-  value of exact arithmetic. For an adjusted differential that does not vary (30 restricted
-  errors of 0.3, unrestricted errors of 0, each model's predictions the negatives of its
-  errors) it was −1.096e16 with a p-value of 0.001, from the rounding of the mean: the
-  self-normalizer is now 0, and the test warns of a zero variance and returns `nan` with a
+  `np.errstate(over="raise")` now turns it into an error, as for doubles. Values that vanish on the
+  way to a result that does not are ignored under any setting.
+  `cw_test(variance_method="self_normalized")` calls it: for 40 errors of 1 + k·2**-52 (k from 0 to
+  9) against zeros, with equal predictions, its statistic was 1.042e16, and 6.145e15 in reverse
+  order; it is 1.871e16 for both, the value of exact arithmetic. For an adjusted differential that
+  does not vary (30 restricted errors of 0.3, unrestricted errors of 0, each model's predictions the
+  negatives of its errors) it was −1.096e16 with a p-value of 0.001, from the rounding of the mean:
+  the self-normalizer is now 0, and the test warns of a zero variance and returns `nan` with a
   p-value of 1.0. The HAC variance of `cw_test` still removes the mean in one pass
   ([#179](https://github.com/brandon-behring/temporalcv/issues/179)).
-- **`compute_dm_influence` on loss differences that agree in most digits.** Its scores and
-  flags are computed from the differences less their mean removed in two passes, as in
-  `dm_test`. For 43 absolute errors of 1, the first nine raised by 9·2**-52, against zeros,
-  release 2.5.0 flagged those nine at 2.185 standard deviations from the mean, and flagged
-  all 43 blocks. The nine lie √(34/9) = 1.944 standard deviations from the mean, and nothing
-  is flagged. A block's score is now the sum of its centred values over the number of the
-  other values, times √n: the difference of the two means that it was, without their
-  cancellation. The sum is compensated (the rounding of each addition is added back), and
-  where it is within the error of the mean of two passes, the values are centred again on a
-  mean computed to twice the precision of a float, the rounding of each subtraction kept, so
-  that a value far larger than the mean does not absorb it. Where one mean is within the
-  precision of
-  every block's sum (the uncertainty of its losses, each error taken as known to one unit in
-  its last place as in `dm_test`, and the rounding of the sum), the blocks' losses are equal
-  up to their precision, and every score is zero.
+- **`compute_dm_influence` on loss differences that agree in most digits.** Its scores and flags are
+  computed from the differences less their mean removed in two passes, as in `dm_test`. For 43
+  absolute errors of 1, the first nine raised by 9·2**-52, against zeros, release 2.5.0 flagged
+  those nine at 2.185 standard deviations from the mean, and flagged all 43 blocks. The nine lie
+  √(34/9) = 1.944 standard deviations from the mean, and nothing is flagged. A block's score is now
+  the sum of its centred values over the number of the other values, times √n: the difference of the
+  two means that it was, without their cancellation. The sum is compensated (the rounding of each
+  addition is added back), and where it is within the error of the mean of two passes, the values
+  are centred again on a mean computed to twice the precision of a float, the rounding of each
+  subtraction kept, so that a value far larger than the mean does not absorb it. Where one mean is
+  within the precision of every block's sum (the uncertainty of its losses, each error taken as
+  known to one unit in its last place as in `dm_test`, and the rounding of the sum), the blocks'
+  losses are equal up to their precision, and every score is zero.
 - **The R reference of `dm_test` was not R's output**
   ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
   committed CSV held rounded numbers that R does not return for the script's data, and the

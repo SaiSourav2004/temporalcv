@@ -338,6 +338,25 @@ class TestBlocksWhoseLossesAreEqualUpToTheirPrecision:
         assert scores[1] == -scores[2] == pytest.approx(math.sqrt(30) / 28, rel=1e-12, abs=0)
         assert result.block_high_mask.tolist() == [False, True, True] + [False] * 12
 
+    def test_a_last_block_of_one_value_has_no_rounding(self) -> None:
+        """
+        21 absolute errors of 1 against zeros, the last raised by 6 * 2**-52, at h = 2: ten
+        blocks of two and a last block of one. That block's sum is its one value, exact. A
+        bound of eps on its rounding put one mean, 1 + 3 eps, within the precision of every
+        block's sum, and every score was zero; the last block is flagged.
+        """
+        errors = np.ones(21)
+        errors[-1] += 6 * 2.0**-52
+
+        result = compute_dm_influence(errors, np.zeros(21), h=2, loss="absolute")
+
+        eps = Fraction(2) ** -52
+        mean = (21 + 6 * eps) / 21
+        full, last = (2 - 2 * mean) / 19, (1 + 6 * eps - mean) / 20
+        expected = [float(full) * math.sqrt(21)] * 10 + [float(last) * math.sqrt(21)]
+        assert result.block_influence.tolist() == pytest.approx(expected, rel=1e-12, abs=0)
+        assert result.block_high_mask.tolist() == [False] * 10 + [True]
+
     def test_equal_losses_far_larger_than_the_others_overflow_nothing(self) -> None:
         """
         Absolute errors of 2**800 in both models in every fourth period, beside errors of
@@ -358,8 +377,8 @@ class TestBlocksWhoseLossesAreEqualUpToTheirPrecision:
 class TestCentredSumsBesideLargeValues:
     """
     Where a block's centred sum is within the error of the mean of two passes, the values
-    are centred again on a mean to twice the precision of a float. The scores are taken
-    relative to the largest centred sum before any division.
+    are centred again on a mean to twice the precision of a float. The flags compare the
+    scores relative to the largest centred sum; each returned score is formed from its own.
     """
 
     def test_a_mean_far_below_the_values_of_a_block(self) -> None:
@@ -398,6 +417,20 @@ class TestCentredSumsBesideLargeValues:
             [expected, -expected], rel=1e-12, abs=0
         )
         assert np.flatnonzero(result.block_high_mask).tolist() == [2, 3]
+
+    def test_scores_far_below_the_largest_centred_sum(self) -> None:
+        """
+        Absolute-loss differentials A, A, -A, -A, b, 0, -b and 0, then eight zeros, at h = 2,
+        with A = 2**500 and b = 14 * 2**-573. The blocks of b score b / 14 * 4 = 2**-571 and
+        its negative. Divided in the unit of the largest centred sum, 2A, they vanished.
+        """
+        big, small = 2.0**500, 14 * 2.0**-573
+        d = np.array([big, big, -big, -big, small, 0.0, -small, 0.0] + [0.0] * 8)
+
+        result = compute_dm_influence(np.maximum(d, 0), np.maximum(-d, 0), h=2, loss="absolute")
+
+        assert result.block_influence[2:4].tolist() == [2.0**-571, -(2.0**-571)]
+        assert result.block_influence[0] == -result.block_influence[1] > 0
 
     def test_the_mean_where_the_roundings_exceed_the_pairwise_sum(self) -> None:
         """
