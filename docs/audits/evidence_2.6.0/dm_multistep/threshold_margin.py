@@ -2,11 +2,12 @@
 How close the samples of the size study come to the threshold of ``dm_test``.
 
 ``dm_test`` takes the sum of autocovariances with unit weights as positive when it exceeds
-what it could move by if every error moved by one unit in its last place (the threshold
-``T``). Where the sum computed in floating point is within its own rounding bound ``R`` of
-``T``, the sum is computed again in exact arithmetic, which is slow. This script draws the
-loss differentials of the audit's size study (E1: three designs, n = 50, 100, 200 and 1,000,
-h = 2, 4 and 8) and counts, per cell:
+how far it could fall if every error moved by one unit in its last place (the threshold
+``T``, the closer of the bound by Cauchy-Schwarz and the bound from the gradient of the
+sum). Where the sum computed in floating point is within its own rounding bound ``R`` of
+``T``, or ``R`` is more than 2**-20 of the sum, the sum is computed again in exact
+arithmetic, which is slow. This script draws the loss differentials of the audit's size
+study (E1: three designs, n = 50, 100, 200 and 1,000, h = 2, 4 and 8) and counts, per cell:
 
 - the samples whose sum is not above ``T`` (they use Bartlett weights), and among them those
   whose sum is positive (the threshold, not the sign, sent them to Bartlett weights);
@@ -46,19 +47,23 @@ def load_audit_script():  # type: ignore[no-untyped-def]
     return module
 
 
-def sums_and_bounds(d: np.ndarray, h: int) -> tuple[float, float, float, float]:
-    """Unit and Bartlett sums of ``dm_test``'s differential, its threshold and rounding bound."""
+def sums_and_bounds(d: np.ndarray, h: int) -> tuple[float, float, float, float, float]:
+    """
+    The unit and Bartlett sums of ``dm_test``'s differential, the threshold of each and
+    the rounding bound, as ``_dm_variance_of_mean`` computes them.
+    """
+    eps = float(np.finfo(float).eps)
     differential = st._scaled_loss_differential(np.maximum(d, 0), np.maximum(-d, 0), "absolute")
     centring = st._centred(differential.values)
     c, n = centring.values, centring.values.size
     lags = [float(np.einsum("i,i->", c[k:], c[: n - k])) for k in range(1, h)]
     unit = centring.sum_of_squares + 2.0 * sum(lags)
     bartlett = centring.sum_of_squares + 2.0 * sum((1 - k / h) * s for k, s in enumerate(lags, 1))
+    squares = differential.uncertainty_max * (1.0 + 8.0 * eps) * differential.uncertainty_sum
+    quick, rounding = st._precision_bounds(n, h, centring, squares)
     each = differential.uncertainty()
-    threshold, rounding = st._precision_bounds(
-        n, h, centring, float(each.sum()), float(np.einsum("i,i->", each, each))
-    )
-    return unit, bartlett, threshold, rounding
+    thresholds = [min(quick, st._gradient_threshold(centring, each, h, b)) for b in (False, True)]
+    return unit, bartlett, thresholds[0], thresholds[1], rounding
 
 
 def run_cell(job: tuple[str, int, int, int]) -> tuple[str, int, int, int, int, int, int, float]:
@@ -80,13 +85,13 @@ def run_cell(job: tuple[str, int, int, int]) -> tuple[str, int, int, int, int, i
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             st.dm_test(np.maximum(d, 0), np.maximum(-d, 0), h=h, loss="absolute")
-        unit, bartlett, threshold, rounding = sums_and_bounds(d, h)
-        not_above += unit - rounding <= threshold
-        positive_not_above += unit > 0 and unit - rounding <= threshold
-        for value in (unit, bartlett):
+        unit, bartlett, threshold_unit, threshold_bartlett, rounding = sums_and_bounds(d, h)
+        not_above += unit - rounding <= threshold_unit
+        positive_not_above += unit > 0 and unit - rounding <= threshold_unit
+        for value, threshold in ((unit, threshold_unit), (bartlett, threshold_bartlett)):
             near += abs(value - threshold) <= rounding
             closest = min(closest, abs(value - threshold) / rounding)
-            if unit - rounding > threshold:
+            if unit - rounding > threshold_unit:
                 break  # the Bartlett sum is not consulted
     return dgp, n, h, not_above, positive_not_above, near, calls[0], closest
 

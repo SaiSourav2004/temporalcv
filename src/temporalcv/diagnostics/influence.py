@@ -271,7 +271,7 @@ def compute_dm_influence(
         block_high_mask = np.abs(scaled_block_influence) > influence_threshold * block_std
     else:
         block_high_mask = np.zeros(n_blocks, dtype=bool)
-    with np.errstate(over="ignore"):
+    with np.errstate(over="ignore", under="ignore"):  # as in_loss_units: to 0 or infinity
         block_influence = np.ldexp(scaled_block_influence, differential.exponent)
 
     return InfluenceDiagnostic(

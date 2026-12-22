@@ -192,6 +192,17 @@ class TestTheInfluenceFunctionChecksWhatDMTestChecks:
         with pytest.raises(ValueError, match="h must be below the number of observations"):
             compute_dm_influence(errors1, 0.5 * errors1, h=h)  # type: ignore[arg-type]
 
+    def test_block_scores_of_tiny_losses_under_strict_floating_point_errors(self) -> None:
+        """Errors of 0, then 29 of 2**-600: the block scores underflow to 0, as they are."""
+        errors1, errors2 = np.r_[0.0, np.full(29, 2.0**-600)], np.zeros(30)
+
+        with np.errstate(under="raise"):
+            result = compute_dm_influence(errors1, errors2)
+
+        unit = compute_dm_influence(np.r_[0.0, np.ones(29)], errors2)
+        np.testing.assert_array_equal(result.block_high_mask, unit.block_high_mask)
+        assert np.all(np.asarray(result.block_influence) == 0.0)
+
     @pytest.mark.parametrize("size", [1e105, 1e154])
     def test_block_scores_of_large_losses(self, size: float) -> None:
         """
