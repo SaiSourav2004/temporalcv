@@ -2440,9 +2440,9 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
     left out as well. The statistic has one degree of freedom for each direction left.
     A direction of small variance is a combination of products that nearly cancel, so the
     rounding of the change of coordinates errs in its column by up to
-    ``q**1.5 * eps * sqrt(n)`` over its singular value. The bound on the rounding of each
-    eigenvalue counts that error along the eigenvector: this sign is not decided by the
-    data, and Bartlett weights are used.
+    ``q**1.5 * eps * sqrt(n)`` over its singular value. The bound on the rounding of the
+    eigenvalues counts that error: an eigenvalue within it of zero has a sign that the
+    arithmetic does not decide, and Bartlett weights are used.
 
     Parameters
     ----------
@@ -2505,14 +2505,12 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
     # combination of products that nearly cancel: the rounding of the change of
     # coordinates errs in column i by up to a_i = q**1.5 * eps * sqrt(n) / s_i of its root
     # mean square (q * eps of the length of each row, whose mean square is q), which moves
-    # an entry (i, l) by a_i + a_l + a_i * a_l more. Along an eigenvector x the eigenvalue
-    # moves by at most |x|' E |x|.
+    # an entry (i, l) by a_i + a_l + a_i * a_l more. No eigenvalue moves by more than the
+    # norm of the errors (Weyl), at most the largest row sum of these bounds.
     amplified = q**1.5 * eps * np.sqrt(n) / singular[varying]
-
-    def rounding(vectors: np.ndarray) -> np.ndarray:
-        size = np.abs(vectors)
-        total, along = size.sum(axis=0), amplified @ size
-        return np.asarray((2 * horizon - 1) * (n * eps * total**2 + along * (2 * total + along)))
+    k, spread = amplified.size, float(amplified.sum())
+    rows_bound = k * n * eps + k * amplified + spread + amplified * spread
+    rounding = (2 * horizon - 1) * float(np.max(rows_bound))
 
     def omega(weights: np.ndarray) -> np.ndarray:
         total = np.array(gammas[0], dtype=float)
@@ -2521,10 +2519,10 @@ def _gw_wald(products: np.ndarray, horizon: int) -> tuple[float, bool, int, floa
         return total
 
     eigenvalues, directions = np.linalg.eigh(omega(np.ones(horizon)))
-    used_bartlett = horizon > 1 and bool(eigenvalues[0] <= rounding(directions[:, :1])[0])
+    used_bartlett = horizon > 1 and bool(eigenvalues[0] <= rounding)
     if used_bartlett:
         eigenvalues, directions = np.linalg.eigh(omega(1.0 - np.arange(horizon) / horizon))
-    keep = eigenvalues > rounding(directions)
+    keep = eigenvalues > rounding
     along = directions.T @ zbar
     statistic = float(n * np.sum(along[keep] ** 2 / eigenvalues[keep]))
     return statistic, used_bartlett, int(np.count_nonzero(keep)), float(zbar @ zbar)
