@@ -234,6 +234,12 @@ compare_horizons() runs DM tests at multiple horizons with:
 - Harvey et al. (1997) small-sample correction
 - Pattern detection: "degrading", "consistent", or "irregular"
 - Predictability horizon: Where advantage becomes insignificant
+
+Known issue (#118): compare_horizons() tests the one pair of error series it is
+given at every horizon; only the bandwidth and the small-sample factor change
+with h. The errors below are one-step errors, so the table shows how the DM
+settings of each horizon read one series, not how h-step forecasts compare.
+For that, compute the errors of each horizon and call dm_test(..., h=h).
 """
 )
 

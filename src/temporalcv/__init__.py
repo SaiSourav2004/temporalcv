@@ -59,7 +59,7 @@ True
 
 from __future__ import annotations
 
-__version__ = "2.4.1"
+__version__ = "2.5.0"
 
 # Gates module exports
 # Bagging exports

@@ -48,6 +48,12 @@ for train_idx, test_idx in cv.split(X):
 no `times` argument. `purge_gap` and the embargo count rows, so the rows must be in time
 order, and a gap in days is a gap in rows only when each row is one day.
 
+`PurgedKFold(shuffle=True)` is deprecated and will be removed in 3.0.0. Shuffling scatters the test
+blocks over the series, so the purge and the embargo no longer separate training rows from the test
+rows in time. It has warned since 2.2.0; from 2.5.0 the warning is a `FutureWarning`, which Python
+shows wherever the splitter is built (a `DeprecationWarning` was shown only for code run in
+`__main__`). Use the default `shuffle=False`, or `PurgedWalkForward`.
+
 ### `CombinatorialPurgedCV`
 
 All (n choose k) combinations with purging:
