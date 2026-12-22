@@ -134,9 +134,9 @@ print("=" * 70)
 df = generate_sensor_data(n_days=14, seed=42)
 
 print(f"\n📊 Generated sensor data: {len(df):,} readings")
-print(f"   Frequency: Minute-level ({60*24:,} readings/day)")
+print(f"   Frequency: Minute-level ({60 * 24:,} readings/day)")
 print(f"   Date range: {df.index[0]} to {df.index[-1]}")
-print(f"   Anomalies: {df['is_anomaly'].sum():,} ({df['is_anomaly'].mean()*100:.1f}%)")
+print(f"   Anomalies: {df['is_anomaly'].sum():,} ({df['is_anomaly'].mean() * 100:.1f}%)")
 
 # Show temperature stats
 print("\n📈 Temperature Statistics:")
@@ -355,7 +355,7 @@ print(f"{'Fold':<8} {'WRONG (with anomalies)':<25} {'CORRECT (masked)':<20}")
 print("-" * 60)
 for i, (w, c) in enumerate(zip(results_wrong, results_correct)):
     improvement = (w - c) / w * 100
-    print(f"{i+1:<8} {w:<25.3f} {c:<20.3f} ({improvement:+.1f}%)")
+    print(f"{i + 1:<8} {w:<25.3f} {c:<20.3f} ({improvement:+.1f}%)")
 print("-" * 60)
 print(f"{'Mean':<8} {np.mean(results_wrong):<25.3f} {np.mean(results_correct):<20.3f}")
 
@@ -434,18 +434,31 @@ print("=" * 70)
 baseline_pred = df_correct_aligned.iloc[test_idx]["temp_lag1"].values
 baseline_mae = np.mean(np.abs(y_test - baseline_pred))
 
+# The model on the rows of the baseline: the last fold. actuals=y_test lets the gate
+# estimate how much better a forecast from the series' own past is than persistence.
+model_mae_last = np.mean(np.abs(y_test - pred_correct))
 gate_result = gate_suspicious_improvement(
-    model_metric=np.mean(results_correct),
+    model_metric=model_mae_last,
     baseline_metric=baseline_mae,
     threshold=0.40,
     warn_threshold=0.25,
+    actuals=y_test,
 )
 
-print("\n📊 Gate: Suspicious Improvement Check")
-print(f"   Model MAE (CORRECT): {np.mean(results_correct):.3f}°F")
+print("\n📊 Gate: Suspicious Improvement Check (last fold)")
+print(f"   Model MAE (CORRECT): {model_mae_last:.3f}°F")
 print(f"   Baseline MAE (lag-1): {baseline_mae:.3f}°F")
-print(f"   Improvement: {(baseline_mae - np.mean(results_correct)) / baseline_mae * 100:.1f}%")
+print(f"   Improvement: {(baseline_mae - model_mae_last) / baseline_mae * 100:.1f}%")
 print(f"   Status: {gate_result.status}")
+print(f"   Message: {gate_result.message}")
+
+if str(gate_result.status) == "GateStatus.HALT":
+    print("\n🛑 HALT: more than a forecast from the series' own past explains. Look for leakage.")
+elif str(gate_result.status) == "GateStatus.WARN":
+    print("\n⚠️  WARN: a large gain. Verify the features on other data.")
+else:
+    print("\n✅ PASS: lag-1 repeats the sensor noise of the last reading, so a forecast from")
+    print("   the series' own past is expected to beat it by much; this gain is within that.")
 
 # =============================================================================
 # PART 8: Key Takeaways

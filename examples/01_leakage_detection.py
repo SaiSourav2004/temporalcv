@@ -226,7 +226,7 @@ def demonstrate_leakage_detection():
     reports = {}
     for name, (X, y) in feature_sets.items():
         model_mae, persistence_mae = walk_forward_mae(X, y)
-        result = gate_suspicious_improvement(model_mae, persistence_mae)
+        result = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)
         reports[name] = run_gates([result])
         print(f"{name:>7}: {result}")
         print(f"         model MAE {model_mae:.4f}, persistence MAE {persistence_mae:.4f}")

@@ -278,9 +278,8 @@ persistence_mae = float(np.mean([np.abs(y[s : s + 50] - y[s - 1 : s + 49]).mean(
 
 for name, X in (("clean", lags), ("leaking", np.column_stack([lags, centred_mean]))):
     signal = predictive_signal_test(LinearRegression(), X, y, n_shuffles=99, random_state=0)
-    report = run_gates(
-        [signal.to_gate(), gate_suspicious_improvement(walk_forward_mae(X), persistence_mae)]
-    )
+    improvement = gate_suspicious_improvement(walk_forward_mae(X), persistence_mae, actuals=y)
+    report = run_gates([signal.to_gate(), improvement])
     print(f"{name:8s} has_signal={signal.has_signal}  p={signal.pvalue:.2f}  report={report.status}")
 ```
 
@@ -349,7 +348,7 @@ def gate_synthetic_ar1(
 
 ### `gate_suspicious_improvement`
 
-Flag too-good-to-be-true improvements over baseline.
+Flag an improvement over persistence that is larger than the series allows.
 
 ```python
 def gate_suspicious_improvement(
@@ -358,6 +357,10 @@ def gate_suspicious_improvement(
     threshold: float = 0.20,
     warn_threshold: float = 0.10,
     metric_name: str = "MAE",
+    *,
+    actuals: ArrayLike | None = None,
+    horizon: int = 1,
+    max_lag: int = 10,
 ) -> GateResult
 ```
 
@@ -366,12 +369,98 @@ def gate_suspicious_improvement(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `model_metric` | `float` | required | Model's error metric (lower = better) |
-| `baseline_metric` | `float` | required | Baseline error metric |
-| `threshold` | `float` | `0.20` | Improvement that triggers HALT (20%) |
-| `warn_threshold` | `float` | `0.10` | Improvement that triggers WARN (10%) |
-| `metric_name` | `str` | `"MAE"` | Metric name for messages |
+| `baseline_metric` | `float` | required | Error metric of the persistence forecast `y[t - horizon]` on the same rows |
+| `threshold` | `float` | `0.20` | HALT above this (see the two rules below) |
+| `warn_threshold` | `float` | `0.10` | WARN above this |
+| `metric_name` | `str` | `"MAE"` | Metric name for messages. With `actuals`: `"MAE"`, `"RMSE"` or `"MSE"` |
+| `actuals` | `ArrayLike` | `None` | The observed series, consecutive in time, at least `31 * horizon` values. **Pass it**: a call without it gives a `FutureWarning`, and it will be required in 3.0.0 |
+| `horizon` | `int` | `1` | Forecast horizon of the persistence baseline; used with `actuals` |
+| `max_lag` | `int` | `10` | Largest autoregressive order tried; used with `actuals`. Set it to the season or more for a seasonal series |
 
-**Returns**: `GateResult` with appropriate status based on improvement
+**Returns**: `GateResult`; `metric_value` is the improvement `1 - model_metric / baseline_metric`.
+
+**How much improvement is suspicious depends on the series.** On a random walk, persistence is the
+best forecast from the series' own past, and a model 20% better deserves a look. On a series with
+little persistence a correct model beats persistence by a wide margin. One step ahead, the
+conditional mean of a Gaussian AR(1) with coefficient φ improves on persistence by
+`1 - sqrt((1 + φ) / 2)` in MAE and RMSE:
+
+| φ | 0.0 | 0.3 | 0.5 | 0.9 | 0.99 |
+|---|-----|-----|-----|-----|------|
+| Improvement of the best forecast | 29.3% | 19.4% | 13.4% | 2.5% | 0.3% |
+
+**Without `actuals`** the gate compares the improvement with the thresholds directly: HALT above
+20%, WARN above 10%. That rule was calibrated on one series with a lag-1 autocorrelation above
+0.99. It HALTs the best forecast there is whenever the autocorrelation is below about 0.28, and from
+2.6.0 it comes with a `FutureWarning`.
+
+**With `actuals`** the gate fits an autoregression to the series (order by AIC, up to `max_lag`
+lags) and takes `expected_improvement`, `E`: one minus the ratio of the metric of its residuals to
+the metric of the persistence errors. The model is then measured against that forecast from the
+series' own past, and HALTed when its error is more than `threshold` below that forecast's:
+
+```
+model_metric < baseline_metric * (1 - E) * (1 - threshold)
+```
+
+`details` holds `expected_improvement`, `reference_ratio`, `halt_above` and `warn_above` (the two
+levels, as improvements over the baseline), `improvement_beyond_expected`, `ar_order`, `max_lag`,
+`lag_autocorrelation`, `autoregression_adequate`, `adequacy_p_value` and `adequacy_lags`. With
+`E = 0` the rule is the one without `actuals`. The result does not depend on the units or the level
+of the series.
+
+```python
+import warnings
+
+import numpy as np
+from temporalcv.gates import gate_suspicious_improvement
+
+y = np.random.default_rng(0).standard_normal(500)   # no persistence at all
+predictions = np.zeros(499)                         # the mean: the best forecast there is
+model_mae = float(np.mean(np.abs(y[1:] - predictions)))
+persistence_mae = float(np.mean(np.abs(y[1:] - y[:-1])))
+
+with warnings.catch_warnings():                     # the call of 2.5.0 warns from 2.6.0
+    warnings.simplefilter("ignore", FutureWarning)
+    print(gate_suspicious_improvement(model_mae, persistence_mae).message)
+# Model 29.8% better than baseline (max: 20%)
+print(gate_suspicious_improvement(model_mae, persistence_mae, actuals=y).message)
+# Improvement 29.8% is reasonable (a forecast from the series' own past is expected to be
+# 29.9% better than persistence)
+```
+
+**Measured** (4,000 series per case; scripts and outputs in `docs/audits/evidence_2.6.0/gates/`):
+
+| Series and forecast | Without `actuals` (2.5.0) | With `actuals` |
+|---|---|---|
+| Best forecast of an AR(1), 500 rows, φ = 0, 0.3, 0.5, 0.9 | HALT 100.0%, 37.4%, 0.0%, 0.0% | HALT 0.0% |
+| Forecast 0 of independent zeros and ones (10% ones), 500 rows | HALT 100.0% | HALT 0.0% |
+| Persistence on a random walk, 5 or 12 steps ahead, 31 rows per step | HALT 0.0% | HALT 0.0% |
+| Best forecast of a season of 12 (coefficient 0.8), 400 rows, default `max_lag` | HALT 100.0% | HALT 0.0%, WARN 100.0% |
+| The same with `max_lag=12` | HALT 100.0% | HALT 0.0%, WARN 0.0% |
+| Best forecast of a weekly series (coefficient 0.8) of 62 rows | HALT 100.0% | HALT 4.8%, WARN 78.8% |
+| A forecast with half its weight on the outcome, AR(1) and random walk | HALT 100.0% | HALT 99.7% to 99.9% |
+| The same on the season of 12 with `max_lag=12` | HALT 100.0% | HALT 99.3% |
+
+**What the gate checks about its own estimate.**
+
+- *A season longer than `max_lag`.* The autoregression misses the dependence and `E` is too low. The
+  gate tests the one-step autoregression for the lags it leaves out (an F test that the lags up to
+  `max_lag + 10` add nothing, at the 1% level). When that test rejects, the gate gives WARN where it
+  would give HALT, for the best forecast and for a leak alike: it cannot tell them apart until
+  `max_lag` reaches the season. A series too short for its season is not always seen, as the weekly
+  row of the table shows. For a seasonal series persistence is a weak baseline in any case: consider
+  the seasonal naive forecast.
+- *MAE.* Least squares estimates the conditional mean, and the forecast with the smallest absolute
+  error is the conditional median. For MAE the reference is the better of two forecasts: the fitted
+  values plus the median of their residuals, and the median of the series.
+- *Long horizons.* Forecast errors `horizon` steps ahead overlap, so `n` rows hold about
+  `n / horizon` separate forecast origins. The gate refuses a series shorter than `31 * horizon`.
+
+```{versionadded} 2.6.0
+`actuals`, `horizon` and `max_lag`. A call without `actuals` gives the results of 2.5.0 and a
+`FutureWarning`.
+```
 
 ---
 
@@ -406,6 +495,231 @@ def gate_temporal_boundary(
 
 ---
 
+### `gate_theoretical_bounds`
+
+Check whether a model's MAE is below what the series' own past allows.
+
+```python
+def gate_theoretical_bounds(
+    model_mae: float,
+    y_train: ArrayLike,
+    tolerance: float | None = None,
+    *,
+    n_test: int | None = None,
+    alpha: float = 0.05,
+    max_lag: int = 10,
+) -> GateResult
+```
+
+**Parameters**:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `model_mae` | `float` | required | Out-of-sample MAE of the model's one-step forecasts. Not negative |
+| `y_train` | `ArrayLike` | required | Training series, consecutive in time; at least 30 rows |
+| `tolerance` | `float` | `None`, read as `1.1` | A ratio of at least 1: the gate can HALT only below `bound / tolerance`. `float("inf")` switches the HALT off |
+| `n_test` | `int` | `None` | Number of forecasts behind `model_mae`. Without it the gate warns, and HALTs too often when the test period is short. Below 30 the gate gives WARN where it would give HALT |
+| `alpha` | `float` | `0.05` | One-sided level of the sampling margin. A nominal level |
+| `max_lag` | `int` | `10` | The largest autoregressive order tried, capped at one lag per ten rows. Set it to the length of the season or more when the series is seasonal |
+
+**Rule**: HALT when `model_mae < bound / tolerance - z * s * sqrt(1 / (m * tolerance**2) + 1 / n_test)`.
+
+- `bound` is the mean absolute error, on `y_train`, of a forecast from the series' own past: an
+  autoregression with its order chosen by AIC. It estimates the expected absolute error of the
+  best one-step forecast from the series' own past, whatever the shape of the innovations.
+- The forecast with the smallest absolute error is the conditional median, and least squares
+  estimates the mean. The bound uses the better of two forecasts: the fitted values plus the
+  median of their residuals, and the median of the series.
+- `s` is the standard deviation of the absolute errors, `m` their number, and `z` the normal
+  quantile of `1 - alpha`. The first term is the sampling error of `bound / tolerance`, and
+  `1 / n_test` that of `model_mae`.
+- The series is centred and scaled before the fit: the result does not depend on its units or
+  its level.
+
+**Returns**:
+
+| Status | When |
+|--------|------|
+| PASS | `model_mae` is not below the threshold |
+| HALT | `model_mae` is below the threshold |
+| WARN | `model_mae` is below the threshold, and one of the three checks below fails |
+| SKIP | Fewer than 30 rows; or `model_mae` is below `bound / tolerance` while the sampling margin is at least that large, so that no MAE could HALT and the gate cannot tell |
+
+`details` holds `theoretical_mae` (the bound), `threshold`, `margin`, `standard_error`, `ar_order`,
+`ar_coefficients`, `max_lag`, the inputs, and the checks: `ar1_assumption_warning`,
+`adequacy_p_value`, `adequacy_lags`, `margin_assumption_warning`, `margin_p_value` and
+`few_forecasts_warning`.
+
+```python
+import numpy as np
+from temporalcv.gates import gate_theoretical_bounds
+
+rng = np.random.default_rng(0)
+y = np.zeros(400)
+for t in range(1, 400):
+    y[t] = 0.7 * y[t - 1] + rng.standard_normal()
+y_train, y_test = y[:300], y[300:]
+
+predictions = 0.7 * y[299:399]                 # the best one-step forecast
+model_mae = float(np.mean(np.abs(y_test - predictions)))
+result = gate_theoretical_bounds(model_mae, y_train, n_test=len(y_test))
+print(result.status.name)                      # PASS
+```
+
+**What the bound does not cover.** It is a bound for a one-step forecast from the series' own
+past. A correct model that uses another regressor can fall below it and will be HALTed (in 98.6%
+of series when the regressor carries most of the variance): do not run this gate on such a model.
+Read a HALT as a reason to look, not as proof of leakage.
+
+**Three checks.** When one fails, the gate gives WARN where it would give HALT, and says which.
+
+| Check | How | What fails it |
+|-------|-----|---------------|
+| The lags describe the series | F test that lags `p + 1` to `min(max_lag + 10, m // 4)` add nothing to the autoregression of order `p`, at the 1% level | A season longer than `max_lag` |
+| The absolute errors are independent | Ljung–Box test of the absolute residuals at the same number of lags, at the 1% level | Volatility that clusters: the margin is then too small |
+| There are at least 30 forecasts | `n_test >= 30` | A short test period: the margin is a normal approximation |
+
+**Measured rates** (20,000 series per case; "the leak" is a forecast with half its weight on the
+outcome; `docs/audits/evidence_2.6.0/gates/theoretical_bounds_oracle.py`):
+
+| Series, training + test rows | Forecast | 2.5.0 HALT | HALT | WARN |
+|---|---|---|---|---|
+| Gaussian AR(1), 100 + 100 | best | 13.3% to 14.2% | 0.2% to 0.3% | 0.0% |
+| Laplace AR(1), 100 + 100 | best | 50.3% to 50.7% | 0.4% to 0.6% | 0.0% |
+| Student t(3) AR(1), 2,000 + 2,000 | best | 93.5% to 93.7% | 0.0% | 0.0% |
+| AR(2) with coefficients 1.2 and −0.5, 500 + 500 | best | 76.2% | 0.0% | 0.0% |
+| Gaussian AR(1), 1,000 + 50 | best | 17.1% | 0.4% | 0.0% |
+| AR(1) with exponential innovations, 500 + 500 | best | 65.2% | 0.1% | 0.0% |
+| Zeros and ones (37.5% ones), 500 + 500 | best | 10.2% | 0.2% | 0.0% |
+| AR(2) with coefficients 1.2 and −0.5, 100 + 100 | leak | 100.0% | 97.4% | 2.4% |
+| Season of 12, 150 + 100, default `max_lag` | best | 99.7% | 0.0% | 67.7% |
+| Season of 12, 150 + 100, default `max_lag` | leak | 100.0% | 0.0% | 100.0% |
+| Season of 12, 150 + 100, `max_lag=12` | best | 99.7% | 0.1% | 0.0% |
+| Season of 12, 150 + 100, `max_lag=12` | leak | 100.0% | 97.3% | 2.7% |
+| Weekly season, 60 + 60 (6 lags fit) | best | 95.1% | 1.6% | 27.7% |
+| Switching standard deviation, 500 + 500 | best | 49.5% | 0.5% | 16.6% |
+| Switching standard deviation, 500 + 500 | leak | 99.9% | 0.6% | 97.4% |
+| AR(1) with GARCH(1,1) innovations, 500 + 500 | best | 33.1% | 0.1% | 10.5% |
+| AR(1) with a level shift in training, 500 + 500 | best | 46.7% | 0.1% | 0.0% |
+| AR(1) with a level shift in training, 500 + 500 | leak | 100.0% | 83.0% | 17.0% |
+
+What the table says about the limits:
+
+- **A season longer than `max_lag`** is seen by the first check, and the gate then cannot tell the
+  best forecast from a leak: both are WARN. Pass `max_lag`. A series too short for its season (the
+  weekly row) is not always seen.
+- **Volatility that clusters** is seen by the second check in most series, and a leak is then WARN
+  and seldom HALT. The margin has no correction for it.
+- **The level `alpha` is nominal.** With `tolerance=1`, so that only the margin separates the best
+  forecast from the bound, the gate was not PASS in 2.2% to 4.6% of the Gaussian, Laplace and
+  Student t(3) series, against a level of 5%, and in 17.1% of the series with a level shift.
+- **A short test period.** Below 30 forecasts a MAE below the threshold is WARN, and with very
+  few forecasts the margin is wider than the bound and the gate gives SKIP: with one forecast
+  from 1,000 training rows, 53.4% of Gaussian series. With innovations of −1, 0 and 1
+  (probabilities 0.45, 0.10 and 0.45) one forecast has an error of exactly 0 in a tenth of the
+  series: the best forecast is WARN in 10.2% (2.5.0: HALT in 10.3%), and with 5 forecasts WARN in
+  4.3% (2.5.0: HALT in 8.4%) (`theoretical_bounds_short_test.py`).
+- **A call without `n_test`** has no margin for the sampling error of `model_mae`. With 1,000
+  training rows of Gaussian white noise the best forecast is then HALT in 17.7% of series with 30
+  test rows and in 37.3% with 5 (2.5.0: 23.8% and 41.3%); with the innovations of −1, 0 and 1 in
+  5.7% and 29.7%, which is more than in 2.5.0 (0.0% and 8.4%), whose Gaussian formula put the
+  bound of that series too low. Pass `n_test`.
+
+```{versionchanged} 2.6.0
+The threshold has a sampling margin, the bound comes from an autoregression with its order by
+AIC and is taken about a median, `max_lag` is new, `tolerance` is a ratio (it was a fraction,
+default `0.10`), and a failed check gives WARN where there was HALT. Through 2.5.0 the threshold
+was `0.90 * sigma * sqrt(2 / pi)` from an AR(1), whatever the sample sizes: see the 2.5.0 column
+above. A negative `model_mae` and a complex `y_train` raise `ValueError`.
+
+A `tolerance` below 1 is still read as the old fraction, with a `FutureWarning` that names the
+equal ratio. A `tolerance` of 1 or more could not HALT through 2.5.0 and can now: when one is
+passed and the result is HALT or WARN, a `FutureWarning` says so.
+```
+
+---
+
+### `gate_residual_diagnostics`
+
+Three tests on a model's residuals: autocorrelation (Ljung–Box), normality (Jarque–Bera) and a
+zero mean.
+
+```python
+def gate_residual_diagnostics(
+    residuals: ArrayLike,
+    max_lag: int = 10,
+    significance: float = 0.05,
+    halt_on_autocorr: bool = False,
+    halt_on_normality: bool = False,
+    *,
+    halt_on_bias: bool = True,
+) -> GateResult
+```
+
+**Parameters**:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `residuals` | `ArrayLike` | required | Actuals minus predictions, consecutive in time |
+| `max_lag` | `int` | `10` | Lags of the Ljung–Box test (at least 1); also the largest autoregressive order tried in the test of the mean, capped there at `n // 10`. `0` gives the one-sample t test. Set it to the season or more for seasonal residuals |
+| `significance` | `float` | `0.05` | Level of each of the three tests |
+| `halt_on_autocorr` | `bool` | `False` | HALT on autocorrelation; otherwise WARN |
+| `halt_on_normality` | `bool` | `False` | HALT on non-normality; otherwise WARN |
+| `halt_on_bias` | `bool` | `True` | HALT on a mean that differs from zero; otherwise WARN |
+
+**Returns**: PASS when no test rejects; HALT when a test rejects whose flag is set; WARN when
+only tests without a flag reject, or when the test of the mean is inconclusive; SKIP below 30 rows.
+`details["failing_tests"]` names the tests that rejected, `details["inconclusive_tests"]` those that
+could not conclude, and `details["tests"]` holds each statistic and p-value. The result does not
+depend on the units of the residuals.
+
+**The test of the mean allows autocorrelated residuals.** The residuals are regressed on a
+constant and their own lags, with the order chosen by AIC, and the test is the t test of the
+intercept: the mean of an autoregression is zero exactly when its intercept is. When AIC chooses
+no lag, it is the one-sample t test.
+
+**The test of the mean can be inconclusive, and then it cannot HALT.** Two things are checked
+first, and the gate gives WARN and says which failed:
+
+- *A unit root is not rejected* (Dickey–Fuller statistic of the fitted autoregression against its
+  5% critical value). Residuals that trend or wander have no fixed mean: `np.arange(50.0) - 24.5`
+  has a sample mean of exactly zero and an intercept of exactly 1.
+- *The fit leaves lags out* (an F test that the lags up to `max_lag + 10` add nothing, at the 1%
+  level). This is how a season longer than `max_lag` shows.
+
+**Measured**, at the 5% level, 20,000 series per case, HALT rate on residuals whose mean is zero
+(scripts and outputs in `docs/audits/evidence_2.6.0/gates/`):
+
+| Residuals | 2.5.0 | 2.6.0 | Inconclusive in 2.6.0 |
+|---|---|---|---|
+| AR(1), 200 rows, coefficient 0, 0.3, 0.6, 0.9 | 4.9%, 14.7%, 32.5%, 65.7% | 5.5%, 5.5%, 5.9%, 7.1% | 0.2%, 0.2%, 0.3%, 16.6% |
+| AR(1), 50 rows, the same coefficients | 5.0%, 15.0%, 32.8%, 68.4% | 6.6%, 8.8%, 7.7%, 7.5% | 2.1%, 4.6%, 16.2%, 83.9% |
+| Random walk, 200 rows | 94.5% | 4.8% | 94.3% |
+| Season of 12 (coefficient 0.8), 240 rows | 46.3% | 0.0% | 100.0% |
+| The same with `max_lag=12` | 47.0% | 4.9% | 90.9% |
+| The same with `max_lag=12`, 480 rows | 49.3% | 6.8% | 76.4% |
+| Weekly season (coefficient 0.9), 50 rows | 44.4% | 3.9% | 95.0% |
+| Errors of a three-step forecast, 200 rows | 25.7% | 3.2% | 32.9% |
+
+- **In short samples the test rejects too often**: 6.6% to 8.8% with 50 rows, against a level of 5%.
+- **The price is power where residuals are persistent and few.** A mean three standard errors from
+  zero was found in 84%, 81% and 66% of series of 200 rows at coefficients 0, 0.6 and 0.9, and in
+  81%, 65% and 16% of series of 50 rows.
+- With a season of 12 and `max_lag=12` the test is still inconclusive in most series of 240 rows:
+  twenty seasons are too few to reject a unit root. With 480 rows it rejects too often: 6.8%.
+
+**The three tests are not corrected for one another.** Each runs at `significance`. On Gaussian
+white noise the gate is WARN or HALT in 14.5% of series of 200 rows and in 17.2% of series of 50
+rows.
+
+```{versionchanged} 2.6.0
+Through 2.5.0 the mean was tested with the one-sample t test, which assumes independent
+residuals; the rates are in the table. Complex residuals and a negative `max_lag` raise
+`ValueError`.
+```
+
+---
+
 ## Runner
 
 ### `run_gates`
@@ -435,7 +749,7 @@ from temporalcv.gates import (
 
 # Gates whose HALT means that something is wrong
 results = [
-    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_suspicious_improvement(model_mae, persistence_mae, actuals=y),
     gate_temporal_boundary(train[-1], test[0], horizon=1),
 ]
 
@@ -466,11 +780,23 @@ def run_gates_stratified(
 ) -> StratifiedValidationReport
 ```
 
-For each regime the function runs `gate_suspicious_improvement` on two mean absolute errors over the
-rows of that regime: the model's, and that of the persistence forecast `actuals[t - 1]`. `actuals`
-must therefore be consecutive in time, and row 0 enters no regime. A regime with fewer than
-`min_n_per_regime` rows is listed in `masked_regimes` and not judged. The report's `status` is the
-worst of the overall report and the regimes.
+For each regime the function applies the rule of `gate_suspicious_improvement` to two mean absolute
+errors over the rows of that regime: the model's, and that of the persistence forecast
+`actuals[t - 1]`. `actuals` must therefore be consecutive in time, and row 0 enters no regime.
+
+**What a regime is judged against.** An autoregression is fitted once to the whole of `actuals`,
+and each regime's improvement is compared with what that forecast from the series' own past gains
+over persistence **on the rows of that regime**. One expectation for the whole series would be
+wrong in both directions: a correct forecast gains more in one regime than in another, and a leak
+confined to a regime where little can be gained would pass. `details["expectation_from"]` says
+where the expectation came from: `"regime"`, `"series"` (persistence has no error on the regime's
+scored rows) or `"thresholds"` (a series of 31 rows or fewer is judged against the two thresholds
+directly), and `details["expectation_rows"]` how many rows it rests on.
+
+A regime with fewer than `min_n_per_regime` rows is listed in `masked_regimes` and not judged. The
+report's `status` is the worst of the overall report and the regimes. The function has no `max_lag`:
+the autoregression has at most 10 lags, and a regime of a series with a longer season gets WARN
+where it would get HALT.
 
 | `regimes` | Labels |
 |-----------|--------|
@@ -491,19 +817,40 @@ for t in range(1, 601):
 actuals, predictions = y[1:], 0.5 * y[:-1]  # the conditional mean: the best forecast there is
 
 report = run_gates_stratified([], actuals, predictions, regimes="auto")
-print(report.status)  # WARN
+print(report.status)  # PASS
 for regime, regime_report in report.by_regime.items():
     gate = regime_report.gates[0]
     print(regime, gate.status.value, round(gate.details["improvement_ratio"], 3))
-# HIGH WARN 0.185
-# LOW WARN 0.132
+# HIGH PASS 0.185
+# LOW PASS 0.132
 # MED PASS 0.094
+print(round(gate.details["expected_improvement"], 3), gate.details["expectation_from"])
+# 0.095 regime
 ```
 
-A regime is a subset of the rows, so its improvement is noisier than the overall one, and the report
-takes the worst of several: here 9% to 19%, around the 13% by which the conditional mean of this
-process improves on persistence, and the WARN threshold is 10%. Simulated on 50 such series, no
-regime reaches the 20% HALT threshold with 600 rows, and one does in 7 of the 50 with 200 rows.
+Each regime is compared with its own expectation: 18.8%, 13.5% and 9.5% here, against the model's
+18.5%, 13.2% and 9.4%. Over 4,000 series per case
+(`docs/audits/evidence_2.6.0/gates/suspicious_improvement_oracle.py`):
+
+| Series | Forecast | 2.5.0 HALT | HALT | WARN |
+|---|---|---|---|---|
+| AR(1), coefficient 0, 0.3, 0.5; 200 and 500 rows | best | 100.0%, 85.2% to 86.6%, 2.9% to 19.0% | 0.0% | 0.0% |
+| AR(1), any of those | leak | 100.0% | 99.7% to 99.9% | the rest |
+| AR(1) with a level shift, 500 rows | best | 5.1% | 0.0% | 1.6% |
+| Zeros and ones (10% ones), 500 rows | forecast 0 | 100.0% | 2 of 4,000 series | 1 of 4,000 series |
+| Weekly season, 62 rows (6 lags fit) | best | 100.0% | 15.1% | 81.4% |
+| White noise, 5,000 rows, regimes by the size of the previous value | forecast 0 | 100.0% | 0.0% | 0.0% |
+| The same, a leak in one regime only | leak | 100.0% | 99.7% | 0.3% |
+
+"Leak" is a forecast with half its weight on the outcome. The weekly row is a series too short for
+its season: do not stratify one.
+
+```{versionchanged} 2.6.0
+Each regime is judged against what the series' own past predicts on its rows, and the per-regime
+`details` gain `expectation_from` and `expectation_rows`. In 2.5.0 each regime's improvement was
+compared with 20% directly: the example above was WARN, and the report was HALT for the
+conditional mean in 100.0% of series at coefficient 0 and in 85.2% to 86.6% at coefficient 0.3.
+```
 
 ```{versionchanged} 2.5.0
 Three corrections. The persistence error of a regime is `|actuals[t] - actuals[t - 1]|` over its

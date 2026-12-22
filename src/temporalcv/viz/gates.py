@@ -273,7 +273,7 @@ class GateComparisonDisplay(BaseDisplay):
     ...     gate_signal_verification(
     ...         LinearRegression(), X, y, method="effect_size", n_shuffles=5, random_state=0
     ...     ),
-    ...     gate_suspicious_improvement(model_metric=0.12, baseline_metric=0.20),
+    ...     gate_suspicious_improvement(model_metric=0.12, baseline_metric=0.20, actuals=y),
     ... ]
     >>> report = run_gates(gates)
     >>> display = GateComparisonDisplay.from_report(report)

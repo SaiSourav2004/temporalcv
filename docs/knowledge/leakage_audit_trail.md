@@ -249,7 +249,7 @@ print(gate_signal_verification(model, X, y))
 # 2. Is something wrong? Both errors come from the same walk-forward test rows
 report = run_gates([
     gate_synthetic_ar1(model),
-    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_suspicious_improvement(model_mae, persistence_mae, actuals=y),
     *(gate_temporal_boundary(train[-1], test[0], horizon=h) for train, test in cv.split(X)),
 ])
 if report.status != "PASS":

@@ -49,7 +49,7 @@ zeros makes almost any model look suspicious.
 ```python
 from temporalcv.gates import gate_suspicious_improvement
 
-result = gate_suspicious_improvement(model_mae, persistence_mae)
+result = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)
 
 if result.status == "HALT":
     print("More than 20% better than persistence: go to A1a")
@@ -346,7 +346,7 @@ def full_validation_check(model, X, y, horizon=1):
 
     # 3. Stop on the gates whose HALT means that something is wrong
     improvement = gate_suspicious_improvement(
-        np.mean(np.abs(model_errors)), np.mean(np.abs(naive_errors))
+        np.mean(np.abs(model_errors)), np.mean(np.abs(naive_errors)), actuals=y, horizon=horizon
     )
     report = run_gates([improvement, *boundaries])
     print(report.summary())

@@ -110,7 +110,7 @@ df = generate_ar_data(n_samples=500, ar_coef=0.85, seed=42)
 print(f"\n📊 Generated AR(1) data: {len(df)} samples")
 print("   AR coefficient: 0.85 (strong persistence)")
 print(
-    f"   Autocorrelation at lag 1: {np.corrcoef(df['y'][1:].values, df['y'][:-1].values)[0,1]:.3f}"
+    f"   Autocorrelation at lag 1: {np.corrcoef(df['y'][1:].values, df['y'][:-1].values)[0, 1]:.3f}"
 )
 
 # =============================================================================
@@ -271,8 +271,10 @@ print("=" * 70)
 gate_wrong = gate_suspicious_improvement(
     model_metric=mae_wrong,
     baseline_metric=naive_mae,
-    threshold=0.25,  # HALT if >25% improvement
+    threshold=0.25,  # HALT if more than 25% better than a forecast from y's own past
     warn_threshold=0.15,
+    actuals=y,  # lets the gate estimate that forecast
+    horizon=4,  # four steps ahead: the baseline is y[t-4]
 )
 
 gate_correct = gate_suspicious_improvement(
@@ -280,6 +282,8 @@ gate_correct = gate_suspicious_improvement(
     baseline_metric=naive_mae,
     threshold=0.25,
     warn_threshold=0.15,
+    actuals=y,
+    horizon=4,
 )
 
 print("\n📊 Gate Results:")
