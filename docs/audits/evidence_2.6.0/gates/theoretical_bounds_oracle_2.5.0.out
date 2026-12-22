@@ -1,0 +1,58 @@
+temporalcv 2.5.0; 20000 series per cell
+the keyword n_test exists: False
+case                                                    HALT, 2.5.0 call   HALT, n_test   WARN, n_test   not PASS, tolerance=1
+oracle  AR(1) 0.0  normal  train  100 test  100         0.1404             -              -              -
+oracle  AR(1) 0.5  normal  train  100 test  100         0.1406             -              -              -
+oracle  AR(1) 0.7  normal  train  100 test  100         0.1419             -              -              -
+oracle  AR(1) 0.9  normal  train  100 test  100         0.1326             -              -              -
+oracle  AR(1) 0.95 normal  train  100 test  100         0.1363             -              -              -
+oracle  AR(1) 0.0  normal  train  500 test  500         0.0099             -              -              -
+oracle  AR(1) 0.5  normal  train  500 test  500         0.0115             -              -              -
+oracle  AR(1) 0.7  normal  train  500 test  500         0.0096             -              -              -
+oracle  AR(1) 0.9  normal  train  500 test  500         0.0108             -              -              -
+oracle  AR(1) 0.95 normal  train  500 test  500         0.0101             -              -              -
+oracle  AR(1) 0.0  normal  train 2000 test 2000         0.0000             -              -              -
+oracle  AR(1) 0.5  normal  train 2000 test 2000         0.0000             -              -              -
+oracle  AR(1) 0.7  normal  train 2000 test 2000         0.0000             -              -              -
+oracle  AR(1) 0.9  normal  train 2000 test 2000         0.0000             -              -              -
+oracle  AR(1) 0.95 normal  train 2000 test 2000         0.0000             -              -              -
+oracle  AR(1) 0.0  laplace train  100 test  100         0.5027             -              -              -
+oracle  AR(1) 0.5  laplace train  100 test  100         0.5045             -              -              -
+oracle  AR(1) 0.7  laplace train  100 test  100         0.5048             -              -              -
+oracle  AR(1) 0.9  laplace train  100 test  100         0.5073             -              -              -
+oracle  AR(1) 0.95 laplace train  100 test  100         0.5043             -              -              -
+oracle  AR(1) 0.0  laplace train  500 test  500         0.5807             -              -              -
+oracle  AR(1) 0.5  laplace train  500 test  500         0.5762             -              -              -
+oracle  AR(1) 0.7  laplace train  500 test  500         0.5681             -              -              -
+oracle  AR(1) 0.9  laplace train  500 test  500         0.5753             -              -              -
+oracle  AR(1) 0.95 laplace train  500 test  500         0.5773             -              -              -
+oracle  AR(1) 0.0  laplace train 2000 test 2000         0.6682             -              -              -
+oracle  AR(1) 0.5  laplace train 2000 test 2000         0.6722             -              -              -
+oracle  AR(1) 0.7  laplace train 2000 test 2000         0.6644             -              -              -
+oracle  AR(1) 0.9  laplace train 2000 test 2000         0.6705             -              -              -
+oracle  AR(1) 0.95 laplace train 2000 test 2000         0.6691             -              -              -
+oracle  AR(1) 0.0  t3      train  100 test  100         0.5717             -              -              -
+oracle  AR(1) 0.5  t3      train  100 test  100         0.5612             -              -              -
+oracle  AR(1) 0.7  t3      train  100 test  100         0.5571             -              -              -
+oracle  AR(1) 0.9  t3      train  100 test  100         0.5676             -              -              -
+oracle  AR(1) 0.95 t3      train  100 test  100         0.5672             -              -              -
+oracle  AR(1) 0.0  t3      train  500 test  500         0.7454             -              -              -
+oracle  AR(1) 0.5  t3      train  500 test  500         0.7514             -              -              -
+oracle  AR(1) 0.7  t3      train  500 test  500         0.7480             -              -              -
+oracle  AR(1) 0.9  t3      train  500 test  500         0.7468             -              -              -
+oracle  AR(1) 0.95 t3      train  500 test  500         0.7478             -              -              -
+oracle  AR(1) 0.0  t3      train 2000 test 2000         0.9348             -              -              -
+oracle  AR(1) 0.5  t3      train 2000 test 2000         0.9358             -              -              -
+oracle  AR(1) 0.7  t3      train 2000 test 2000         0.9357             -              -              -
+oracle  AR(1) 0.9  t3      train 2000 test 2000         0.9366             -              -              -
+oracle  AR(1) 0.95 t3      train 2000 test 2000         0.9365             -              -              -
+oracle  AR(2) 0.5, 0.3  normal  train  500 test  500    0.1052             -              -              -
+oracle  AR(2) 1.2, -0.5 normal  train  500 test  500    0.7618             -              -              -
+oracle  AR(2) 1.2, -0.5 normal  train  100 test  100    0.6149             -              -              -
+oracle  y = 0.8 x + 0.6 e       train  500 test  500    1.0000             -              -              -
+oracle  AR(1) 0.7  normal  train 1000 test   50         0.1706             -              -              -
+leak    AR(1) 0.7  normal  train  100 test  100         1.0000             -              -              -
+leak    AR(1) 0.7  normal  train 1000 test   50         1.0000             -              -              -
+leak    AR(2) 1.2, -0.5 normal  train  100 test  100    1.0000             -              -              -
+leak    AR(2) 1.2, -0.5 normal  train  500 test  500    1.0000             -              -              -
+standard error of a rate of 0.05: 0.0015

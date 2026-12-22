@@ -9,6 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`gate_theoretical_bounds` has a sampling margin and no longer HALTs the best forecast**
+  ([#128](https://github.com/brandon-behring/temporalcv/issues/128); audit of 2026-12-08, C05
+  CVG-08 and C16 E7). The gate HALTed below `0.90 * sigma * sqrt(2 / pi)`, with `sigma` from an
+  AR(1) fitted to `y_train`. That rule had no margin for the sampling error of the bound or of
+  `model_mae`, was right for Gaussian innovations only, and fitted one lag whatever the series.
+  - The rule now: HALT when `model_mae < bound / tolerance - z * s * sqrt(1 / m + 1 / n_test)`.
+    `bound` is the mean absolute residual of an autoregression fitted to `y_train`, its order by
+    AIC up to `min(10, n // 10)`; `s` is the standard deviation of the absolute residuals and `m`
+    their number; `z` is the normal quantile of `1 - alpha`.
+  - How often the forecast whose errors are the true innovations is HALTed, 20,000 series per
+    case (`docs/audits/evidence_2.6.0/gates/theoretical_bounds_oracle.py`):
+
+    | Series (training + test rows) | 2.5.0 | Now, with `n_test` |
+    |---|---|---|
+    | Gaussian AR(1), 100 + 100 | 13.3% to 14.2% | 0.2% |
+    | Laplace AR(1), 100 + 100 | 50.3% to 50.7% | 0.4% to 0.5% |
+    | Laplace AR(1), 2,000 + 2,000 | 66.4% to 67.2% | 0.0% |
+    | Student t(3) AR(1), 2,000 + 2,000 | 93.5% to 93.7% | 0.0% |
+    | AR(2), coefficients 1.2 and −0.5, 500 + 500 | 76.2% | 0.0% |
+    | Gaussian AR(1), 1,000 + 50 | 17.1% | 0.4% |
+
+    With `tolerance=1`, which leaves the sampling margin alone, the rate is 2.7% to 4.7% against a
+    level of 5%.
+  - A forecast with half its weight on the outcome is HALTed in 99.6% to 99.9% of series (2.5.0:
+    100%).
+  - New keyword `n_test`, the number of forecasts behind `model_mae`. A call without it warns
+    with `FutureWarning` and leaves the sampling error of `model_mae` out of the margin: the
+    oracle is then HALTed in 0.8% to 1.0% of Gaussian series of 100 + 100 rows, and in 10.6% with
+    1,000 + 50 rows. `n_test` will be required in 3.0.0.
+  - New keyword `alpha` (default 0.05), the one-sided level of the margin.
+  - When the residuals of the autoregression are autocorrelated (Ljung–Box at 5%), a MAE below
+    the threshold is a WARN, not a HALT: the lags do not describe the series, so the bound may
+    not apply. In 2.5.0 the flag was recorded and the gate HALTed.
+  - `details` gains `ar_order`, `ar_coefficients`, `standard_error`, `margin`, `alpha`, `n_test`
+    and `n_residuals`. `theoretical_mae` is the mean absolute residual, and `phi_estimate` is still
+    the lag-1 autocorrelation.
+  - Not changed: the bound is for a forecast from the series' own past. A correct model that uses
+    another regressor is HALTed as before (99.6% of series when the regressor explains 64% of the
+    variance; 100% in 2.5.0). The docstring says not to run the gate on such a model.
 - **`gate_residual_diagnostics` no longer HALTs autocorrelated residuals whose mean is zero**
   ([#132](https://github.com/brandon-behring/temporalcv/issues/132); audit of 2026-12-08, C05
   CVG-10). Its test of a zero mean was the one-sample t test, which assumes independent
@@ -72,6 +111,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     another key or none. `list_checkpoints` names each dataset once, in sorted order.
 
 ### Changed
+
+- **`tolerance` of `gate_theoretical_bounds` is a ratio, as in the two other AR(1) checks**
+  ([#128](https://github.com/brandon-behring/temporalcv/issues/128); audit of 2026-12-08, C03
+  CODE-04). It was a fraction here (`0.10`: HALT below `0.90 * bound`) and a ratio in
+  `gate_synthetic_ar1` and `check_against_ar1_bounds` (`1.5`: HALT below `bound / 1.5`). The
+  default is now `1.1`, where it was `0.10`: `bound / 1.1` is `0.909 * bound`. A value below 1 is
+  read as the fraction it was, with a `FutureWarning` that names the ratio to pass
+  (`1 / (1 - fraction)`); it will raise `ValueError` in 3.0.0. A negative value raises now.
 
 - **`gate_temporal_boundary` raises `ValueError` for a horizon below 1 or a negative `extra_gap`**
   ([#134](https://github.com/brandon-behring/temporalcv/issues/134); audit of 2026-12-08, 05

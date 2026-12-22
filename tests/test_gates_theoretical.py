@@ -80,33 +80,46 @@ class TestTheoreticalBoundsKnownAnswer:
         assert result.status == GateStatus.PASS
 
     def test_model_below_theoretical_halts(self):
-        """Model MAE below theoretical bound should HALT."""
+        """Model MAE far below the bound should HALT."""
         # Generate AR(1) training data
         y_train = dgp_ar1(n=200, phi=0.5, sigma=1.0, random_state=42)
 
-        # Model MAE = 0.60, well below theoretical ~0.798 * 0.9 = 0.718
-        model_mae = 0.60
-        result = gate_theoretical_bounds(model_mae, y_train, tolerance=0.10)
+        # The bound is 0.735 and its threshold, for 100 test rows, 0.554
+        result = gate_theoretical_bounds(0.40, y_train, n_test=100)
 
         assert result.status == GateStatus.HALT
+
+    def test_a_mae_inside_the_sampling_margin_passes(self):
+        """
+        0.60 was a HALT through 2.5.0, whose threshold was 0.90 times the bound.
+
+        On 100 test rows a MAE of 0.60 is 0.98 standard errors below the bound
+        divided by the tolerance (0.668): not evidence of leakage.
+        """
+        y_train = dgp_ar1(n=200, phi=0.5, sigma=1.0, random_state=42)
+
+        result = gate_theoretical_bounds(0.60, y_train, n_test=100)
+
+        assert result.status == GateStatus.PASS
+        assert result.threshold == pytest.approx(0.554, abs=0.001)
 
     def test_model_at_boundary_behavior(self):
         """Model MAE near theoretical bound should respect tolerance."""
         y_train = dgp_ar1(n=200, phi=0.5, sigma=1.0, random_state=42)
 
-        # Get the estimated theoretical MAE from details
-        result = gate_theoretical_bounds(1.0, y_train)
-        theoretical = result.details.get("theoretical_mae", 0.8)
+        # The threshold: the bound over the tolerance, less the sampling margin
+        result = gate_theoretical_bounds(1.0, y_train, n_test=100)
+        threshold = result.threshold
+        assert threshold < result.details["theoretical_mae"] / 1.1
 
-        # Just above threshold should PASS
-        model_mae_pass = theoretical * 0.95  # 5% below, within 10% tolerance
-        result_pass = gate_theoretical_bounds(model_mae_pass, y_train, tolerance=0.10)
-        assert result_pass.status == GateStatus.PASS
+        # At the threshold and above it: PASS (the comparison is strict)
+        assert gate_theoretical_bounds(threshold, y_train, n_test=100).status == GateStatus.PASS
+        above = gate_theoretical_bounds(threshold * 1.001, y_train, n_test=100)
+        assert above.status == GateStatus.PASS
 
-        # Well below threshold should HALT
-        model_mae_halt = theoretical * 0.80  # 20% below, outside 10% tolerance
-        result_halt = gate_theoretical_bounds(model_mae_halt, y_train, tolerance=0.10)
-        assert result_halt.status == GateStatus.HALT
+        # Below it: HALT
+        below = gate_theoretical_bounds(threshold * 0.999, y_train, n_test=100)
+        assert below.status == GateStatus.HALT
 
     def test_phi_estimation_accuracy(self):
         """Verify phi estimation from ACF(1) is accurate."""
@@ -188,17 +201,15 @@ class TestTheoreticalBoundsMonteCarlo:
             y_pred = phi_hat * y_test[:-1]
             model_mae = np.mean(np.abs(y_test[1:] - y_pred))
 
-            # Check if beating bounds with wider tolerance
-            result = gate_theoretical_bounds(model_mae, y_train, tolerance=0.15)
+            result = gate_theoretical_bounds(model_mae, y_train, n_test=len(y_pred))
             if result.status == GateStatus.HALT:
                 violations += 1
 
         violation_rate = violations / N_SIMS
 
-        # Optimal predictor may occasionally violate due to estimation noise
-        # The key is that it shouldn't be systematically beating bounds
-        # With tolerance=0.15, violations should be < 25%
-        assert violation_rate < 0.35, f"Violation rate = {violation_rate:.1%}, expected < 35%"
+        # The acceptance line of issue 128: the best forecast is HALTed in fewer
+        # than 5% of series. Release 2.5.0 HALTed it in 13 to 15% at this size.
+        assert violation_rate < 0.05, f"Violation rate = {violation_rate:.1%}, expected < 5%"
 
     @pytest.mark.slow
     @pytest.mark.monte_carlo
@@ -207,10 +218,13 @@ class TestTheoreticalBoundsMonteCarlo:
         Monte Carlo: Predictor using future info should be detected.
 
         A "cheating" predictor that uses y[t] to predict y[t] will have
-        zero error, which should always trigger HALT.
+        zero error, which is never a PASS. It is a HALT unless the residuals of
+        the fitted autoregression are autocorrelated, which the Ljung-Box test
+        reports by chance in a few series of a hundred; then it is a WARN.
         """
         N_SIMS = 100
         detections = 0
+        passes = 0
 
         for seed in range(N_SIMS):
             y = dgp_ar1(n=200, phi=0.6, sigma=1.0, random_state=seed)
@@ -218,15 +232,17 @@ class TestTheoreticalBoundsMonteCarlo:
 
             # "Cheating" predictor: MAE = 0 (impossible without lookahead)
             model_mae = 0.0
-            result = gate_theoretical_bounds(model_mae, y_train)
+            result = gate_theoretical_bounds(model_mae, y_train, n_test=50)
 
             if result.status == GateStatus.HALT:
                 detections += 1
+            if result.status == GateStatus.PASS:
+                passes += 1
 
         detection_rate = detections / N_SIMS
 
-        # Should always detect zero-error predictions
-        assert detection_rate == 1.0, f"Detection rate = {detection_rate:.1%}, expected 100%"
+        assert passes == 0, f"{passes} zero-error predictions passed"
+        assert detection_rate >= 0.95, f"Detection rate = {detection_rate:.1%}, expected >= 95%"
 
 
 # =============================================================================
@@ -260,19 +276,16 @@ class TestTheoreticalBoundsAdversarial:
         estimated_phi = result.details.get("phi_estimate", 0)
         assert estimated_phi < 0, f"Expected negative phi, got {estimated_phi}"
 
-    def test_ar2_structure_warning(self):
-        """Higher-order AR structure should trigger AR(1) assumption warning."""
+    def test_ar2_structure_is_fitted(self):
+        """A second lag in the series is a second lag in the autoregression."""
         # Generate AR(2) data: y[t] = 0.5*y[t-1] + 0.3*y[t-2] + e[t]
         y_train = dgp_ar2(n=200, phi1=0.5, phi2=0.3, sigma=1.0, random_state=42)
 
-        result = gate_theoretical_bounds(1.0, y_train)
+        result = gate_theoretical_bounds(1.0, y_train, n_test=100)
 
-        # Should detect that AR(1) is insufficient
-        # Check for AR(1) assumption warning
-        result.details.get("ar1_assumption_warning", False)
-        # This is a soft requirement - implementation may or may not detect
-        # Just ensure it doesn't crash
-        assert result is not None
+        assert result.details["ar_order"] >= 2
+        assert len(result.details["ar_coefficients"]) == result.details["ar_order"]
+        assert result.details["ar1_assumption_warning"] is False
 
     def test_insufficient_samples_skip(self):
         """n < 30 should SKIP (insufficient for reliable ACF estimation)."""
@@ -303,15 +316,14 @@ class TestTheoreticalBoundsAdversarial:
         assert abs(estimated_phi) < 0.25, f"Expected phi near 0, got {estimated_phi}"
 
     def test_constant_series(self):
-        """Constant series should handle gracefully."""
+        """A constant series has a bound of exactly 0, and no MAE is below 0."""
         y_train = np.ones(100)
-        result = gate_theoretical_bounds(0.0, y_train)
+        result = gate_theoretical_bounds(0.0, y_train, n_test=20)
 
-        # Constant series has zero variance, may PASS (with theoretical_mae=0)
-        # or SKIP/WARN depending on implementation
-        assert result is not None
-        # With constant series, both model_mae=0 and theoretical_mae=0
-        # so it may PASS - this is acceptable behavior
+        assert result.status == GateStatus.PASS
+        assert result.details["theoretical_mae"] == 0.0
+        assert result.details["ar_order"] == 0
+        assert result.threshold == 0.0
 
     def test_trending_series(self):
         """Trending (non-stationary) series should handle gracefully."""
@@ -362,27 +374,27 @@ class TestTheoreticalBoundsParameters:
         y_train = dgp_ar1(n=200, phi=0.5, sigma=1.0, random_state=42)
 
         # Get theoretical MAE
-        result = gate_theoretical_bounds(1.0, y_train)
-        theoretical = result.details.get("theoretical_mae", 0.8)
+        result = gate_theoretical_bounds(1.0, y_train, n_test=100)
+        theoretical = result.details["theoretical_mae"]
 
-        # MAE slightly below theoretical
-        model_mae = theoretical * 0.92  # 8% below
+        # MAE 30% below the bound: 0.515
+        model_mae = theoretical * 0.70
 
-        # Strict tolerance (5%) should HALT
-        result_strict = gate_theoretical_bounds(model_mae, y_train, tolerance=0.05)
+        # A ratio of 1 (no allowance for a model better than the autoregression) HALTs
+        result_strict = gate_theoretical_bounds(model_mae, y_train, tolerance=1.0, n_test=100)
         assert result_strict.status == GateStatus.HALT
 
-        # Loose tolerance (15%) should PASS
-        result_loose = gate_theoretical_bounds(model_mae, y_train, tolerance=0.15)
+        # A ratio of 1.5 (HALT only below two thirds of the bound) PASSes
+        result_loose = gate_theoretical_bounds(model_mae, y_train, tolerance=1.5, n_test=100)
         assert result_loose.status == GateStatus.PASS
+        assert result_loose.threshold < result_strict.threshold
 
     def test_default_tolerance(self):
-        """Default tolerance should be 10%."""
+        """The default tolerance is the ratio 1.1, as in gate_synthetic_ar1."""
         y_train = dgp_ar1(n=200, phi=0.5, sigma=1.0, random_state=42)
-        result = gate_theoretical_bounds(0.8, y_train)
+        result = gate_theoretical_bounds(0.8, y_train, n_test=100)
 
-        # Check that tolerance is recorded
-        assert "tolerance" in result.details or result is not None
+        assert result.details["tolerance"] == 1.1
 
 
 # =============================================================================

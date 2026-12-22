@@ -1202,7 +1202,7 @@ def gate_synthetic_ar1(
     See Also
     --------
     gate_signal_verification : Signal verification via permutation test.
-    gate_theoretical_bounds : Test against estimated AR(1) from real data.
+    gate_theoretical_bounds : Test against an autoregression fitted to real data.
     """
     require_finite(sigma=sigma)
     require_not_nan(tolerance=tolerance)
@@ -1350,7 +1350,7 @@ def gate_suspicious_improvement(
     See Also
     --------
     gate_signal_verification : Tests whether the model has any signal.
-    gate_theoretical_bounds : Check against AR(1) theoretical minimum.
+    gate_theoretical_bounds : Check against the bound of a fitted autoregression.
     """
     require_finite(model_metric=model_metric, baseline_metric=baseline_metric)
     require_not_nan(threshold=threshold, warn_threshold=warn_threshold)
@@ -1998,71 +1998,183 @@ def gate_residual_diagnostics(
 # =============================================================================
 
 
+def _tolerance_ratio(tolerance: float) -> float:
+    """
+    Return ``tolerance`` as a ratio of at least 1, or raise ``ValueError``.
+
+    Through 2.5.0 ``gate_theoretical_bounds`` read ``tolerance`` as a fraction: 0.10
+    meant HALT below ``0.90 * bound``. A value below 1 is still read that way, with a
+    ``FutureWarning``, and becomes the ratio ``1 / (1 - tolerance)``.
+
+    Examples
+    --------
+    >>> _tolerance_ratio(1.25)
+    1.25
+    >>> import warnings
+    >>> with warnings.catch_warnings():
+    ...     warnings.simplefilter("ignore", FutureWarning)
+    ...     ratio = _tolerance_ratio(0.2)
+    >>> round(ratio, 12)
+    1.25
+    """
+    require_not_nan(tolerance=tolerance)
+    if tolerance >= 1:
+        return float(tolerance)
+    if tolerance < 0:
+        raise ValueError(
+            f"tolerance must be a ratio of at least 1 (HALT below bound / tolerance), "
+            f"got {tolerance!r}"
+        )
+    ratio = 1.0 / (1.0 - tolerance)
+    warnings.warn(
+        f"gate_theoretical_bounds: tolerance={tolerance!r} is below 1, so it is read as the "
+        f"fraction it was through 2.5.0 (HALT below {1 - tolerance:g} times the bound). "
+        f"tolerance is a ratio now, as in gate_synthetic_ar1 and check_against_ar1_bounds: "
+        f"pass tolerance={ratio:.6g} for the same rule. A value below 1 will raise "
+        f"ValueError in 3.0.0.",
+        FutureWarning,
+        stacklevel=3,
+    )
+    return ratio
+
+
 def gate_theoretical_bounds(
     model_mae: float,
     y_train: ArrayLike,
-    tolerance: float = 0.10,
+    tolerance: float = 1.1,
+    *,
+    n_test: int | None = None,
+    alpha: float = 0.05,
 ) -> GateResult:
     """
-    Check if model MAE is below the bound of an estimated Gaussian AR(1).
+    Check whether a model's MAE is below what the series' own past allows.
 
-    This gate estimates the AR(1) autocorrelation from training data and
-    computes the expected absolute error of the best one-step forecast of a
-    Gaussian AR(1) process with that autocorrelation. If the model's
-    out-of-sample MAE is suspiciously below this value, it indicates
-    potential data leakage or evaluation error.
+    The gate fits an autoregression to the training series, its order chosen by
+    AIC, and takes the mean absolute residual of that fit as the bound: an
+    estimate of the expected absolute error of the best one-step forecast that
+    uses only the series' own past values. A model whose out-of-sample MAE is
+    clearly below the bound may have seen the outcome. "Clearly" has two parts:
+    ``tolerance``, a margin for a model that is honestly a little better than
+    the autoregression, and a margin for sampling error, because the bound and
+    ``model_mae`` are both estimates.
 
-    The value is a bound only under that assumption: the series is an AR(1)
-    with Gaussian innovations and the model sees nothing but its past. A
-    forecast can honestly fall below it when the innovations are not
-    Gaussian, when the series has higher-order dynamics, or when the model
-    uses another regressor. The bound is also estimated from the sample and
-    carries no sampling margin. In the 2026-12-08 audit (cross-audit
-    synthesis, E7) the oracle forecast, whose errors are the true
-    innovations, HALTed in 13-15% of Gaussian AR(1) samples at n = 200,
-    about 1% at n = 1,000 and none at n = 4,000; with Laplace innovations in
-    47-67%, with t(3) innovations in 55-94%, on an AR(2) series in 76.5%,
-    and with an exogenous regressor in 100%. Read a HALT as a reason to
-    look, not as proof of leakage.
+    HALT when::
 
-    Knowledge Tier: [T1] - Based on standard AR(1) theory and E[|Z|] = σ√(2/π)
-    for Z ~ N(0, σ²).
+        model_mae < bound / tolerance - z * standard_error
+
+    where ``z`` is the standard normal quantile of ``1 - alpha`` and
+    ``standard_error = s * sqrt(1 / m + 1 / n_test)``, with ``s`` the standard
+    deviation of the absolute residuals and ``m`` their number. The term
+    ``1 / m`` is the sampling error of the bound and ``1 / n_test`` that of
+    ``model_mae``.
+
+    The value is a bound only for a one-step forecast that uses the series'
+    own past. A forecast can honestly fall below it when the model uses
+    another regressor, or when the test period is calmer than the training
+    period: with a regressor that explains 64% of the variance, the correct
+    model was HALTed in 99.6% of 20,000 series. Do not run this gate on such a
+    model, and read a HALT as a reason to look, not as proof of leakage.
+
+    Knowledge Tier: [T1] - an autoregression fitted by least squares, and a
+    one-sided test of a difference of two means.
 
     Parameters
     ----------
     model_mae : float
-        Model's out-of-sample MAE (must be computed on held-out data)
+        Model's out-of-sample MAE of one-step forecasts (must be computed on
+        held-out data)
     y_train : ArrayLike
-        Training target series used for estimating AR(1) parameters.
-        Requires n >= 30 samples for reliable estimation.
-    tolerance : float, default=0.10
-        How much below theoretical minimum triggers HALT.
-        0.10 means HALT if model_mae < 0.90 * theoretical_mae.
+        Training target series the autoregression is fitted to, consecutive in
+        time. Requires n >= 30 samples.
+    tolerance : float, default=1.1
+        A ratio of at least 1: the gate can HALT only below ``bound / tolerance``.
+        The same meaning as in ``gate_synthetic_ar1`` and
+        ``check_against_ar1_bounds``. ``float("inf")`` switches the HALT off.
+
+        .. versionchanged:: 2.6.0
+           Through 2.5.0 this was a fraction with default 0.10 (HALT below
+           ``0.90 * bound``). A value below 1 is still read as that fraction,
+           with a ``FutureWarning``; it will raise in 3.0.0. The fraction ``f``
+           is the ratio ``1 / (1 - f)``.
+    n_test : int, optional
+        The number of forecasts that ``model_mae`` is the mean of. Keyword-only.
+        Without it the margin leaves out the sampling error of ``model_mae``:
+        the gate warns with ``FutureWarning`` and HALTs too often when the test
+        period is short. It will be required in 3.0.0.
+
+        .. versionadded:: 2.6.0
+    alpha : float, default=0.05
+        The one-sided level of the sampling margin, in (0, 0.5]. Keyword-only.
+        With ``tolerance=1`` it is the largest chance of a HALT or WARN for the
+        forecast whose errors are the innovations themselves.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
     GateResult
-        - PASS: model_mae >= theoretical_mae * (1 - tolerance)
-        - HALT: model_mae < theoretical_mae * (1 - tolerance)
+        - PASS: ``model_mae`` is not below the threshold
+        - HALT: ``model_mae`` is below the threshold
+        - WARN: ``model_mae`` is below the threshold, but the residuals of the
+          autoregression are autocorrelated (Ljung-Box at 5%), so its lags do
+          not describe the series and the bound may not apply
         - SKIP: insufficient data (n < 30)
 
-        Check details["ar1_assumption_warning"] if True - indicates
-        AR(1) residuals show autocorrelation (higher-order dynamics).
+        ``threshold`` is the value below which the gate HALTs. ``details`` holds
+        ``theoretical_mae`` (the bound), ``threshold``, ``tolerance`` (the
+        ratio), ``standard_error``, ``margin`` (``z * standard_error``),
+        ``alpha``, ``n_test``, ``n_residuals``, ``ar_order``,
+        ``ar_coefficients`` (lag 1 first), ``sigma_innovation``,
+        ``phi_estimate`` (the lag-1 autocorrelation of ``y_train``),
+        ``n_samples`` and ``ar1_assumption_warning`` (True when the Ljung-Box
+        test rejects; the key keeps its name from the AR(1) of earlier releases).
+
+    Raises
+    ------
+    ValueError
+        If ``model_mae`` or ``y_train`` holds a value that is not finite, if
+        ``y_train`` is not one-dimensional, if ``tolerance`` is NaN or negative,
+        if ``n_test`` is not a positive integer, or if ``alpha`` is not in (0, 0.5].
+
+    Warns
+    -----
+    FutureWarning
+        If ``n_test`` is not given, or if ``tolerance`` is below 1.
 
     Notes
     -----
-    Theory:
-    1. Estimate φ = ACF(1) of y_train
-    2. Compute AR(1) residuals: ε_t = y_t - φ * y_{t-1}
-    3. σ_innovation = std(ε_t)
-    4. theoretical_mae = σ_innovation * √(2/π) ≈ 0.7979 * σ_innovation
+    1. The order ``p`` is chosen by AIC from 0 to ``min(10, n // 10)``, every
+       order fitted to the same rows.
+    2. The residuals are those of the least-squares regression of ``y[t]`` on
+       a constant and ``y[t-1], ..., y[t-p]``.
+    3. The bound is ``mean(|e|)``. It needs no assumption about the shape of
+       the innovations; ``details["sigma_innovation"]`` is their standard
+       deviation.
+    4. ``standard_error`` treats the absolute errors as independent with the
+       spread of the training residuals. The residuals of a fitted
+       autoregression are a little smaller than the errors of a forecast, so
+       the bound is a little low and the gate HALTs less often, not more.
 
-    This is the expected absolute error for optimal prediction under a
-    Gaussian AR(1).
+    How often the gate HALTs the forecast whose errors are the true innovations
+    (20,000 series per case, ``n_test`` given, default ``tolerance`` and
+    ``alpha``; ``docs/audits/evidence_2.6.0/gates/theoretical_bounds_oracle.py``):
+    Gaussian AR(1) with 100 training and 100 test rows, 0.2%; Laplace and
+    Student t(3) innovations, 0.2% to 0.5%; an AR(2), 0.2%; 1,000 training and
+    50 test rows, 0.4% (10.6% when ``n_test`` is left out). With ``tolerance=1``
+    the rate was 2.7% to 4.7% in each of these cases, against a level of 5%. A forecast
+    with half its weight on the outcome was HALTed in 99.6% to 99.9% of series.
 
-    References
-    ----------
-    [T1] For Z ~ N(0, σ²): E[|Z|] = σ * √(2/π) ≈ 0.7979 * σ
+    .. versionchanged:: 2.6.0
+       The threshold has a sampling margin; the bound is the mean absolute
+       residual of an autoregression whose order is chosen by AIC; and
+       residuals that are autocorrelated give WARN where they gave HALT.
+       Through 2.5.0 the bound was ``sigma * sqrt(2 / pi)`` from an AR(1),
+       which is right for Gaussian innovations and one lag only, and the
+       threshold was ``0.90 * bound`` whatever the sample sizes. The forecast
+       whose errors are the innovations was HALTed in 13% to 14% of Gaussian
+       AR(1) series with 100 training and 100 test rows, in 50% to 67% of
+       series with Laplace innovations, in 56% to 94% with Student t(3)
+       innovations, and in 76% of series from an AR(2).
 
     Example
     -------
@@ -2071,22 +2183,34 @@ def gate_theoretical_bounds(
     >>> y_train = np.zeros(300)
     >>> for t in range(1, 300):
     ...     y_train[t] = 0.7 * y_train[t - 1] + rng.standard_normal()
-    >>> # After computing out-of-sample MAE
-    >>> result = gate_theoretical_bounds(model_mae=0.85, y_train=y_train)
-    >>> result.status.name in {"PASS", "HALT", "SKIP"}
+    >>> plausible = gate_theoretical_bounds(model_mae=0.85, y_train=y_train, n_test=100)
+    >>> plausible.status.name
+    'PASS'
+    >>> too_good = gate_theoretical_bounds(model_mae=0.40, y_train=y_train, n_test=100)
+    >>> too_good.status.name
+    'HALT'
+    >>> bool(too_good.threshold < too_good.details["theoretical_mae"] / 1.1)
     True
-    >>> if result.status == GateStatus.HALT:
-    ...     msg = "Model MAE beats theoretical minimum - investigate!"
 
     See Also
     --------
     gate_synthetic_ar1 : Test on synthetic AR(1) with known parameters.
     gate_suspicious_improvement : Complementary improvement check.
     """
+    from scipy import stats
+
     y = np.asarray(y_train, dtype=np.float64)
-    n = len(y)
     require_finite(model_mae=model_mae, y_train=y)
-    require_not_nan(tolerance=tolerance)
+    if y.ndim != 1:
+        raise ValueError(f"y_train must be one-dimensional, got shape {y.shape}")
+    n = len(y)
+    ratio = _tolerance_ratio(tolerance)
+    if n_test is not None:
+        n_test = _require_integer("n_test", n_test)
+        if n_test < 1:
+            raise ValueError(f"n_test must be >= 1, got {n_test}")
+    if isinstance(alpha, bool) or not isinstance(alpha, numbers.Real) or not 0 < alpha <= 0.5:
+        raise ValueError(f"alpha must be a number in (0, 0.5], got {alpha!r}")
 
     # Minimum sample size for reliable ACF estimation
     if n < 30:
@@ -2100,73 +2224,114 @@ def gate_theoretical_bounds(
             recommendation="Collect more training data for theoretical bounds check.",
         )
 
-    # Estimate phi from ACF(1)
+    if n_test is None:
+        warnings.warn(
+            "gate_theoretical_bounds was called without n_test, the number of forecasts "
+            "behind model_mae. The margin then leaves out the sampling error of model_mae, "
+            "and the gate HALTs too often when the test period is short. Pass n_test=...; "
+            "it will be required in 3.0.0.",
+            FutureWarning,
+            stacklevel=2,
+        )
+
+    # The residuals of an autoregression, its order by AIC, stand for the innovations
     acf = _compute_acf(y, max_lag=1)
     phi = acf[0] if len(acf) > 0 else 0.0
+    constant = bool(np.ptp(y) == 0)
+    order = 0 if constant else _ar_order_by_aic(y, max_order=min(10, n // 10))
+    _, coefficients, innovations = _autoregression(y, order)
+    if constant:
+        # Least squares leaves rounding error of 1e-16 where the residuals are zero
+        innovations = np.zeros_like(y)
+    absolute = np.abs(innovations)
+    n_residuals = len(innovations)
 
-    # Compute AR(1) residuals (innovation terms)
-    y_lagged = y[:-1]
-    y_current = y[1:]
-    innovations = y_current - phi * y_lagged
-
-    # Innovation standard deviation
     sigma_innovation = float(np.std(innovations, ddof=1))
+    theoretical_mae = float(np.mean(absolute))
 
-    # Theoretical minimum MAE: E[|N(0,σ²)|] = σ * sqrt(2/π)
-    theoretical_mae = sigma_innovation * np.sqrt(2.0 / np.pi)
+    # Sampling error of the bound (1 / m) and of the model's MAE (1 / n_test)
+    variance_terms = 1.0 / n_residuals + (1.0 / n_test if n_test is not None else 0.0)
+    standard_error = float(np.std(absolute, ddof=1)) * math.sqrt(variance_terms)
+    margin = float(stats.norm.ppf(1.0 - alpha)) * standard_error
+    threshold = theoretical_mae / ratio - margin
 
-    # Threshold for HALT
-    threshold = theoretical_mae * (1.0 - tolerance)
-
-    # Check AR(1) assumption via Ljung-Box on residuals
+    # Do the lags describe the series? Ljung-Box on the residuals of the autoregression
     ar1_warning = False
     ar1_warning_message = None
-    if len(innovations) >= 30:
+    if len(innovations) >= 30 and np.ptp(innovations) > 0:
         max_lag_for_test = min(10, len(innovations) // 3)
         if max_lag_for_test >= 1:
             _, lb_pvalue = _ljung_box_test(innovations, max_lag=max_lag_for_test)
             if lb_pvalue < 0.05:
                 ar1_warning = True
                 ar1_warning_message = (
-                    f"AR(1) residuals show autocorrelation (Ljung-Box p={lb_pvalue:.4f}). "
-                    "Series may have higher-order dynamics; theoretical bound may not apply."
+                    f"The residuals of the AR({order}) fit show autocorrelation (Ljung-Box "
+                    f"p={lb_pvalue:.4f}). The series has dynamics that {order} lag(s) do not "
+                    "describe; the bound may not apply."
                 )
 
     details = {
         "phi_estimate": float(phi),
+        "ar_order": order,
+        "ar_coefficients": [float(c) for c in coefficients[1:]],
         "sigma_innovation": sigma_innovation,
         "theoretical_mae": theoretical_mae,
         "threshold": threshold,
-        "tolerance": tolerance,
+        "tolerance": ratio,
+        "standard_error": standard_error,
+        "margin": margin,
+        "alpha": float(alpha),
+        "n_test": n_test,
+        "n_residuals": n_residuals,
         "n_samples": n,
         "ar1_assumption_warning": ar1_warning,
     }
     if ar1_warning_message:
         details["ar1_assumption_message"] = ar1_warning_message
 
-    # Check if model beats theoretical minimum
-    if model_mae < threshold:
+    below = (
+        f"Model MAE ({model_mae:.4f}) is below the threshold ({threshold:.4f}): the bound "
+        f"of an AR({order}) fit, {theoretical_mae:.4f}, divided by the tolerance {ratio:g}, "
+        f"less a sampling margin of {margin:.4f}"
+    )
+    if model_mae < threshold and ar1_warning:
         return GateResult(
             name="theoretical_bounds",
-            status=GateStatus.HALT,
+            status=GateStatus.WARN,
             message=(
-                f"Model MAE ({model_mae:.4f}) beats theoretical minimum "
-                f"({theoretical_mae:.4f}) by more than {tolerance:.0%} tolerance"
+                f"{below}. The residuals of that fit are autocorrelated, so its lags do "
+                f"not describe this series and the bound may not apply"
             ),
             metric_value=model_mae,
             threshold=threshold,
             details=details,
             recommendation=(
-                "Model appears to beat impossible AR(1) bounds. Investigate for: "
-                "(1) Data leakage in features, (2) In-sample evaluation error, "
-                "(3) Target encoding issues. Re-verify train/test split."
+                "A model that uses dynamics the autoregression misses (a long lag, a season) "
+                "can honestly fall below this bound. Compare the model with a time-series "
+                "model that has those terms, and check the features for leakage."
+            ),
+        )
+
+    if model_mae < threshold:
+        return GateResult(
+            name="theoretical_bounds",
+            status=GateStatus.HALT,
+            message=below,
+            metric_value=model_mae,
+            threshold=threshold,
+            details=details,
+            recommendation=(
+                "The model is more accurate than a forecast from the series' own past can "
+                "be expected to be. Investigate for: (1) data leakage in features, "
+                "(2) evaluation on rows the model was fitted to, (3) target encoding. "
+                "A model with another regressor can honestly fall below this bound."
             ),
         )
 
     # PASS - model MAE is plausible
     status_msg = "Model MAE is within theoretical bounds"
     if ar1_warning:
-        status_msg += " (note: AR(1) assumption may not hold)"
+        status_msg += " (note: the residuals of the autoregression are autocorrelated)"
 
     return GateResult(
         name="theoretical_bounds",

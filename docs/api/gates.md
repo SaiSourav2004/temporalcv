@@ -406,6 +406,80 @@ def gate_temporal_boundary(
 
 ---
 
+### `gate_theoretical_bounds`
+
+Check whether a model's MAE is below what the series' own past allows.
+
+```python
+def gate_theoretical_bounds(
+    model_mae: float,
+    y_train: ArrayLike,
+    tolerance: float = 1.1,
+    *,
+    n_test: int | None = None,
+    alpha: float = 0.05,
+) -> GateResult
+```
+
+**Parameters**:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `model_mae` | `float` | required | Out-of-sample MAE of the model's one-step forecasts |
+| `y_train` | `ArrayLike` | required | Training series, consecutive in time; at least 30 rows |
+| `tolerance` | `float` | `1.1` | A ratio of at least 1: the gate can HALT only below `bound / tolerance` |
+| `n_test` | `int` | `None` | Number of forecasts behind `model_mae`. Without it the gate warns, and HALTs too often when the test period is short |
+| `alpha` | `float` | `0.05` | One-sided level of the sampling margin |
+
+**Rule**: HALT when `model_mae < bound / tolerance - z * s * sqrt(1 / m + 1 / n_test)`.
+
+- `bound` is the mean absolute residual of an autoregression fitted to `y_train`, its order
+  chosen by AIC. It estimates the expected absolute error of the best one-step forecast from the
+  series' own past, whatever the shape of the innovations.
+- `s` is the standard deviation of the absolute residuals, `m` their number, and `z` the normal
+  quantile of `1 - alpha`. The term `1 / m` is the sampling error of the bound, and `1 / n_test`
+  that of `model_mae`.
+
+**Returns**: PASS; HALT when the MAE is below the threshold; WARN when it is below the threshold
+but the residuals of the autoregression are autocorrelated, so the bound may not apply; SKIP
+below 30 rows. `details` holds `theoretical_mae` (the bound), `threshold`, `margin`,
+`standard_error`, `ar_order`, `ar_coefficients` and the inputs.
+
+```python
+import numpy as np
+from temporalcv.gates import gate_theoretical_bounds
+
+rng = np.random.default_rng(0)
+y = np.zeros(400)
+for t in range(1, 400):
+    y[t] = 0.7 * y[t - 1] + rng.standard_normal()
+y_train, y_test = y[:300], y[300:]
+
+predictions = 0.7 * y[299:399]                 # the best one-step forecast
+model_mae = float(np.mean(np.abs(y_test - predictions)))
+result = gate_theoretical_bounds(model_mae, y_train, n_test=len(y_test))
+print(result.status.name)                      # PASS
+```
+
+**What the bound does not cover.** It is a bound for a one-step forecast from the series' own
+past. A correct model that uses another regressor can fall below it and will be HALTed: do not
+run this gate on such a model. Read a HALT as a reason to look, not as proof of leakage.
+
+**How often it HALTs a correct forecast.** The forecast whose errors are the true innovations
+was HALTed in 0.2% of Gaussian AR(1) series with 100 training and 100 test rows, in 0.4% to 0.5%
+with Laplace innovations, and in 0.4% with 1,000 training and 50 test rows (20,000 series per
+case).
+
+```{versionchanged} 2.6.0
+The threshold has a sampling margin, the bound comes from an autoregression with its order by
+AIC, and `tolerance` is a ratio (it was a fraction, default `0.10`). Through 2.5.0 the threshold
+was `0.90 * sigma * sqrt(2 / pi)` from an AR(1): the forecast above was HALTed in 13% to 14% of
+Gaussian series with 100 training and 100 test rows, in 50% to 67% of series with Laplace
+innovations, and in 76% of series from an AR(2).
+```
+
+---
+
 ### `gate_residual_diagnostics`
 
 Three tests on a model's residuals: autocorrelation (Ljung–Box), normality (Jarque–Bera) and a
