@@ -197,12 +197,17 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `long_run_covariance`, `newey_west_se` and `newey_west_covariance` with
   `kernel="quadratic_spectral"` stopped the sum at the bandwidth. The QS kernel is not zero
   beyond it, and the truncated weights are not of positive type, so the estimate could be
-  negative and differed from R's. Each lag `j` of the sample now has the weight
-  `QS(j / (bandwidth + 1))`, as in R's `sandwich::kernHAC(bw = bandwidth + 1)`, and the
-  estimate is positive semi-definite. The sum is formed by a fast Fourier transform, in
-  `O(k n log n)` operations. Against sandwich 3.1.3 (`docs/audits/evidence_2.6.0/hac_qs/`):
+  negative and differed from R's. At a bandwidth above 0, each lag `j` of the sample now has
+  the weight `QS(j / (bandwidth + 1))`, as in R's `sandwich::kernHAC(bw = bandwidth + 1)` up to
+  its last weight above `1e-7` (R leaves out the weights after it), and the estimate is
+  positive semi-definite. At bandwidth 0 every kernel weighs no lag, as before. The sum is
+  formed by a fast Fourier transform, in `O(k n log n + k² n)` operations. The weight
+  `3 (sin x / x - cos x) / x²` is taken from its series below `x = 1` (lags below about a
+  quarter of `bandwidth + 1`), where the difference lost about `2 log2(1 / x)` bits:
+  `quadratic_spectral_kernel(1, 100_000)` was 1.000000388 and is now 0.9999999998579. Against
+  sandwich 3.1.3 (`docs/audits/evidence_2.6.0/hac_qs/`):
   - On the audit's series (n = 200) at bandwidth 4, `Omega` moves from 2.394359714445 to
-    2.405144665459, R's value. Every QS value compared, 45 of them, is within 4.5e-14 of R's.
+    2.405144665459, R's value. Every QS value compared, 45 of them, is within 1.7e-13 of R's.
   - On the series 1, −1, … of 40 values at bandwidth 1 it moves from −0.3395 (which raised)
     to 0.0155. Of 10,000 series of an AR(1) with φ = −0.7, n = 40, at bandwidth 3, 1,101
     (11.01%) gave a negative estimate, and none do now.

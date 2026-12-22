@@ -68,10 +68,12 @@ omega = long_run_covariance(scores, bandwidth=6)   # (n, k) -> (k, k)
 Returns `Omega` (NOT divided by n). Always 2-D, including `(1, 1)` for a
 single series. Every kernel gives a positive semi-definite `Omega` in exact
 arithmetic, so up to floating-point round-off. Bartlett and Parzen weigh the
-lags up to the bandwidth; QS weighs every lag `j` of the sample with
-`QS(j / (bandwidth + 1))`, as R's `sandwich::kernHAC(bw = bandwidth + 1)`
-does. Through 2.5.0 the QS sum stopped at the bandwidth, which is not of
-positive type, and its estimate could be negative.
+lags up to the bandwidth; at a bandwidth above 0, QS weighs every lag `j` of
+the sample with `QS(j / (bandwidth + 1))`, as R's
+`sandwich::kernHAC(bw = bandwidth + 1)` does up to its last weight above
+`1e-7` (R leaves out the weights after it). At bandwidth 0 every kernel weighs
+no lag, and `Omega` is `Γ_0`. Through 2.5.0 the QS sum stopped at the
+bandwidth, which is not of positive type, and its estimate could be negative.
 
 ### `optimal_bandwidth`
 

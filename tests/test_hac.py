@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import FrozenInstanceError
+from decimal import Decimal, localcontext
 
 import numpy as np
 import pytest
@@ -562,11 +563,20 @@ class TestQuadraticSpectralAgainstR:
         assert result.bandwidth == (4 if bandwidth == "auto" else bandwidth)
         assert result.se == pytest.approx(QS_SE_R[result.bandwidth], rel=1e-12, abs=0)
 
-    @pytest.mark.parametrize("bandwidth", [3, 4, 8])
-    def test_sandwich_covariance(self, bandwidth: int) -> None:
+    @pytest.mark.parametrize("bandwidth", [3, 4, 8, "auto"])
+    def test_sandwich_covariance(self, bandwidth: int | str) -> None:
         e, x = _reference_inputs()
-        result = newey_west_covariance(e, x, bandwidth=bandwidth, kernel="quadratic_spectral")
-        np.testing.assert_allclose(result.covariance, QS_SANDWICH_R[bandwidth], rtol=1e-12, atol=0)
+        result = newey_west_covariance(
+            e,
+            x,
+            bandwidth=bandwidth,  # type: ignore[arg-type]
+            kernel="quadratic_spectral",
+        )
+        assert result.bandwidth == (4 if bandwidth == "auto" else bandwidth)
+        assert result.covariance is not None
+        np.testing.assert_allclose(
+            result.covariance, QS_SANDWICH_R[result.bandwidth], rtol=1e-12, atol=0
+        )
 
     def test_long_run_covariance_of_two_columns(self) -> None:
         e, x = _reference_inputs()
@@ -593,16 +603,78 @@ class TestQuadraticSpectralAgainstR:
         assert np.all(np.abs(_quadratic_spectral_sum(u, 3) - direct) <= 1e-12 * size)
 
     def test_positive_semi_definite(self) -> None:
-        # Scores whose sign alternates, where the truncated sum of 2.5.0 was negative.
+        # Negatively dependent scores, where the truncated sum of 2.5.0 was negative: sizes
+        # of alternating sign, an AR(1) with a negative coefficient, and columns that are
+        # nearly collinear.
         rng = np.random.default_rng(89)
-        for _ in range(300):
+        for trial in range(300):
             n, k = int(rng.integers(10, 200)), int(rng.integers(1, 4))
-            scores = rng.standard_normal((n, k)) * np.where(np.arange(n) % 2, -1.0, 1.0)[:, None]
+            signs = np.where(np.arange(n) % 2, -1.0, 1.0)[:, None]
+            if trial % 3 == 0:
+                scores = np.abs(rng.standard_normal((n, k))) * signs
+            elif trial % 3 == 1:
+                shocks, phi = rng.standard_normal((n, k)), -rng.uniform(0.5, 0.95)
+                scores = np.zeros((n, k))
+                for t in range(n):
+                    scores[t] = shocks[t] + (phi * scores[t - 1] if t else 0.0)
+            else:
+                base = np.abs(rng.standard_normal((n, 1))) * signs
+                scores = base + 1e-6 * rng.standard_normal((n, k))
             bandwidth = int(rng.integers(1, n))
             eigenvalues = np.linalg.eigvalsh(
                 long_run_covariance(scores, bandwidth=bandwidth, kernel="quadratic_spectral")
             )
             assert eigenvalues[0] >= -1e-12 * np.max(np.abs(eigenvalues))
+
+    @staticmethod
+    def _weight(j: int, bandwidth: int) -> Decimal:
+        """``3 (sin x - x cos x) / x**3`` from its series, in 60 digits, an independent reference."""
+        pi = Decimal("3.14159265358979323846264338327950288419716939937510582097494459")
+        with localcontext() as context:
+            context.prec = 60
+            x = 6 * pi * j / (5 * (bandwidth + 1))
+            total, k, power, factorial = Decimal(0), 0, Decimal(1), Decimal(6)
+            while True:
+                term = 3 * (-1) ** k * power * (2 * k + 2) / factorial
+                total += term
+                if k > 3 and abs(term) < Decimal(10) ** -58:
+                    return +total
+                k += 1
+                power *= x * x
+                factorial *= (2 * k + 2) * (2 * k + 3)
+
+    @pytest.mark.parametrize("bandwidth", [1, 3, 10, 1000, 100_000, 262_143, 10**7])
+    def test_weights_against_a_series_in_sixty_digits(self, bandwidth: int) -> None:
+        # Below x = 1, sin(x) / x - cos(x) cancels: at bandwidth 100,000 the weight of lag 1
+        # was 1.000000388, above its bound of 1.
+        lags = sorted({1, 2, 3, bandwidth // 7 + 1, bandwidth // 4 + 1, bandwidth, 2 * bandwidth})
+        for j in lags:
+            weight, exact = quadratic_spectral_kernel(j, bandwidth), self._weight(j, bandwidth)
+            assert weight <= 1.0
+            assert abs(Decimal(weight) - exact) <= Decimal("1e-15") * max(abs(exact), 1)
+            if 6 * np.pi * j / (5 * (bandwidth + 1)) < 1.0:  # the series: to the last bit
+                assert abs(Decimal(weight) - exact) <= Decimal(np.spacing(weight))
+
+    def test_a_long_series_whose_variance_is_nearly_zero(self) -> None:
+        # Bandwidth 262,143 and n = 262,146: the lag-1 weight, above 1, made Omega -4.47e-12.
+        n, bandwidth = 262_146, 262_143
+        u = np.r_[1.0, -1.0, np.zeros(n - 4), -1.0, 1.0]
+        w = [self._weight(j, bandwidth) for j in (1, n - 3, n - 2, n - 1)]
+        exact = (4 - 4 * w[0] + 2 * w[1] - 4 * w[2] + 2 * w[3]) / n
+        omega = long_run_covariance(u, bandwidth=bandwidth, kernel="quadratic_spectral")[0, 0]
+        assert omega > 0.0
+        assert abs(Decimal(omega) - exact) <= Decimal("1e-3") * exact
+
+    def test_scores_near_the_largest_float(self) -> None:
+        # The sum is halved before its two triangles are added, and does not overflow.
+        scores = np.array([7e153, 0.0, 0.0, -7e153])
+        omega = long_run_covariance(scores, bandwidth=1, kernel="quadratic_spectral")
+        direct = sum(
+            quadratic_spectral_kernel(abs(s - t), 1) * scores[s] * scores[t]
+            for s in range(4)
+            for t in range(4)
+        )
+        assert omega[0, 0] == pytest.approx(direct / 4, rel=1e-12, abs=0)
 
 
 class TestHACResultContract:

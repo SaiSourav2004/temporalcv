@@ -58,9 +58,10 @@ Deviations from dml_ts (deliberate, documented)
    dml_ts. ``rho`` is estimated by the lag-1 sample autocorrelation.
 7. ``bandwidth=None`` is not accepted (dml_ts silently mapped it to
    "andrews"); pass an int or an explicit method string.
-8. The quadratic-spectral kernel weighs every lag of the sample with
-   ``QS(j / (bandwidth + 1))``, as Andrews (1991) and R's ``sandwich``
-   (``kernHAC`` with ``bw = bandwidth + 1``) do. dml_ts, and temporalcv
+8. At a bandwidth above 0, the quadratic-spectral kernel weighs every lag of
+   the sample with ``QS(j / (bandwidth + 1))``, as Andrews (1991) does, and
+   R's ``sandwich`` (``kernHAC`` with ``bw = bandwidth + 1``) up to its last
+   weight above ``1e-7``, after which R leaves the weights out. dml_ts, and temporalcv
    through 2.5.0, stopped the sum at the bandwidth: such weights are not of
    positive semi-definite type, and the estimate was negative in 11% of
    samples of an AR(1) with phi = -0.7, n = 40 and bandwidth 3 (#89).
@@ -250,7 +251,8 @@ def quadratic_spectral_kernel(lag: int, bandwidth: int) -> float:
 
     Asymptotically MSE-optimal (Andrews 1991). Its support is unbounded: the
     estimators here weigh every lag of the sample with it, as R's ``sandwich``
-    does (``kernHAC`` with ``bw = bandwidth + 1``), and the estimate is then
+    does (``kernHAC`` with ``bw = bandwidth + 1``) up to its last weight above
+    ``1e-7``, after which R leaves the weights out, and the estimate is then
     positive semi-definite, since the kernel's spectral window is nonnegative.
     Through 2.5.0 the sum stopped at the bandwidth, which is not of positive
     semi-definite type. Where ``lag / (bandwidth + 1)`` is above about 1.19
@@ -264,7 +266,51 @@ def quadratic_spectral_kernel(lag: int, bandwidth: int) -> float:
     if bandwidth <= 0:
         return 0.0
     x = 6 * np.pi * lag / (5 * (bandwidth + 1))
-    return float(3 * (np.sin(x) / x - np.cos(x)) / x**2)
+    return float(_quadratic_spectral_weights(np.array([x]))[0])
+
+
+# 3 (-1)**k (2k + 2) / (2k + 3)!, k = 8 down to 0: the series of 3 (sin x / x - cos x) / x**2
+# in powers of x**2.
+_QS_SERIES = (
+    1 / 2252687044608000,
+    -1 / 7410154752000,
+    1 / 31135104000,
+    -1 / 172972800,
+    1 / 1330560,
+    -1 / 15120,
+    1 / 280,
+    -1 / 10,
+    1.0,
+)
+
+
+def _quadratic_spectral_weights(x: np.ndarray) -> np.ndarray:
+    """
+    ``3 (sin x / x - cos x) / x**2`` for each ``x > 0``, with an error below ``1e-15``.
+
+    Below ``x = 1`` the two terms agree in their leading digits and their difference
+    loses about ``2 log2(1 / x)`` bits (at bandwidth 100,000 the weight of lag 1 came out
+    above 1). There the weight is the series ``sum_k 3 (-1)**k (2k + 2) x**(2k) / (2k + 3)!``
+    to ``x**16``: the first term left out is below ``2**-59``, and the weight is within a
+    unit in its last place.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> weights = _quadratic_spectral_weights(np.array([1e-5, 0.5, 2.0]))
+    >>> bool(weights[0] < 1.0), bool(np.isclose(weights[1], 3 * (np.sin(0.5) / 0.5 - np.cos(0.5)) / 0.25))
+    (True, True)
+    """
+    small = x < 1.0
+    weights = np.empty_like(x)
+    square = x[small] ** 2
+    series = np.zeros_like(square)
+    for coefficient in _QS_SERIES:
+        series = series * square + coefficient
+    weights[small] = series
+    large = x[~small]
+    weights[~small] = 3 * (np.sin(large) / large - np.cos(large)) / large**2
+    return weights
 
 
 def _quadratic_spectral_sum(u: np.ndarray, bandwidth: int) -> np.ndarray:
@@ -275,7 +321,9 @@ def _quadratic_spectral_sum(u: np.ndarray, bandwidth: int) -> np.ndarray:
     biased (``1/n``) autocovariances of the rows of ``u``: ``U' T U``, with ``T`` the
     symmetric Toeplitz matrix of the weights. ``T U`` is formed by the fast Fourier
     transform of a circulant of size ``2n`` that contains ``T``, in
-    ``O(k n log n)`` operations, not the ``O(k**2 n**2)`` of a sum over lags.
+    ``O(k n log n)`` operations, and ``U' (T U)`` in ``O(k**2 n)``: not the
+    ``O(k**2 n**2)`` of a sum over lags. Its rounding error is bounded in norm, by
+    about ``eps log2(n)`` times the norms of ``u`` and of the weights, not term by term.
 
     Examples
     --------
@@ -291,12 +339,12 @@ def _quadratic_spectral_sum(u: np.ndarray, bandwidth: int) -> np.ndarray:
     n = u.shape[0]
     lags = np.arange(1, n)
     x = 6 * np.pi * lags / (5 * (bandwidth + 1))
-    weights = np.concatenate([[1.0], 3 * (np.sin(x) / x - np.cos(x)) / x**2])
+    weights = np.concatenate([[1.0], _quadratic_spectral_weights(x)])
     circulant = np.concatenate([weights, [0.0], weights[:0:-1]])
     spectrum = np.fft.rfft(circulant)
     weighted = np.fft.irfft(spectrum[:, None] * np.fft.rfft(u, n=2 * n, axis=0), n=2 * n, axis=0)
     total = u.T @ weighted[:n]
-    return np.asarray((total + total.T) / 2.0)
+    return np.asarray(0.5 * total + 0.5 * total.T)  # halves first: no overflow near the largest
 
 
 _KERNELS: dict[str, Callable[[int, int], float]] = {
