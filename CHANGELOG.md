@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The conformance checks check under `python -O`**
+  ([#137](https://github.com/brandon-behring/temporalcv/issues/137); audit of 2026-12-08, 03
+  CODE-08). `check_temporal_splitter`, `check_temporal_estimator`, `check_bootstrap_strategy` and
+  `check_forecast_adapter` were written with 44 `assert` statements, which `python -O` (and
+  `PYTHONOPTIMIZE=1`) removes. In 2.5.0, under `-O`,
+  `check_temporal_splitter(KFold(3, shuffle=True, random_state=0))` returned `None`; in a normal
+  run it raised `AssertionError` for the lookahead. Each check is now an `if` test that raises
+  `AssertionError` with the same message, so the two runs agree. Nothing changes in a normal run.
+
 ### Changed
 
 - **`gate_temporal_boundary` raises `ValueError` for a horizon below 1 or a negative `extra_gap`**

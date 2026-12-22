@@ -8,7 +8,9 @@ temporalcv CI.
 
 Each check raises ``AssertionError`` with a diagnostic message on the first violated
 invariant and returns ``None`` on success — mirroring sklearn's ``check_estimator``
-family. See ``STYLE.md`` and ``docs/adr/0001-v2-seams-and-layout.md`` for the rationale,
+family. The checks are ``if`` tests that raise, not ``assert`` statements, so they
+also run under ``python -O``, which removes every ``assert`` (until 2.5.0 each check
+then returned ``None`` for any object). See ``STYLE.md`` and ``docs/adr/0001-v2-seams-and-layout.md`` for the rationale,
 and ``~/Claude/lever_of_archimedes/patterns/library-design-playbook.md`` ("the
 conformance suite is the contract").
 """
@@ -73,46 +75,49 @@ def check_temporal_splitter(
         Number of rows when ``X`` is generated.
     """
     name = type(splitter).__name__
-    assert isinstance(splitter, Splitter), (
-        f"{name} does not satisfy the Splitter Protocol (needs split + get_n_splits)."
-    )
+    if not isinstance(splitter, Splitter):
+        raise AssertionError(
+            f"{name} does not satisfy the Splitter Protocol (needs split + get_n_splits)."
+        )
 
     X_arr = _default_X(n_samples) if X is None else np.asarray(X)
     n = X_arr.shape[0]
 
     folds = list(splitter.split(X_arr))
-    assert len(folds) > 0, f"{name}.split yielded no folds for n_samples={n}."
+    if not (len(folds) > 0):
+        raise AssertionError(f"{name}.split yielded no folds for n_samples={n}.")
 
     for k, fold in enumerate(folds):
-        assert isinstance(fold, tuple) and len(fold) == 2, (
-            f"{name}.split fold {k} is not a (train_idx, test_idx) pair."
-        )
+        if not (isinstance(fold, tuple) and len(fold) == 2):
+            raise AssertionError(f"{name}.split fold {k} is not a (train_idx, test_idx) pair.")
         train_idx, test_idx = fold
         for label, idx in (("train", train_idx), ("test", test_idx)):
             arr = np.asarray(idx)
-            assert arr.ndim == 1, f"{name} fold {k} {label}_idx is not 1-D."
-            assert np.issubdtype(arr.dtype, np.integer), (
-                f"{name} fold {k} {label}_idx is not integer-typed (got {arr.dtype})."
+            if not (arr.ndim == 1):
+                raise AssertionError(f"{name} fold {k} {label}_idx is not 1-D.")
+            if not np.issubdtype(arr.dtype, np.integer):
+                raise AssertionError(
+                    f"{name} fold {k} {label}_idx is not integer-typed (got {arr.dtype})."
+                )
+            if not (arr.size > 0):
+                raise AssertionError(f"{name} fold {k} {label}_idx is empty.")
+            if not (arr.min() >= 0 and arr.max() < n):
+                raise AssertionError(f"{name} fold {k} {label}_idx out of range [0, {n}).")
+        if not (np.intersect1d(train_idx, test_idx).size == 0):
+            raise AssertionError(f"{name} fold {k}: train and test indices overlap.")
+        if not (int(np.max(train_idx)) < int(np.min(test_idx))):
+            raise AssertionError(
+                f"{name} fold {k}: lookahead — max(train)={int(np.max(train_idx))} "
+                f">= min(test)={int(np.min(test_idx))}."
             )
-            assert arr.size > 0, f"{name} fold {k} {label}_idx is empty."
-            assert arr.min() >= 0 and arr.max() < n, (
-                f"{name} fold {k} {label}_idx out of range [0, {n})."
-            )
-        assert np.intersect1d(train_idx, test_idx).size == 0, (
-            f"{name} fold {k}: train and test indices overlap."
-        )
-        assert int(np.max(train_idx)) < int(np.min(test_idx)), (
-            f"{name} fold {k}: lookahead — max(train)={int(np.max(train_idx))} "
-            f">= min(test)={int(np.min(test_idx))}."
-        )
 
     # Determinism: a second pass must reproduce the folds exactly.
     folds2 = list(splitter.split(X_arr))
-    assert len(folds2) == len(folds), f"{name}.split is non-deterministic (fold count)."
+    if not (len(folds2) == len(folds)):
+        raise AssertionError(f"{name}.split is non-deterministic (fold count).")
     for k, ((tr1, te1), (tr2, te2)) in enumerate(zip(folds, folds2, strict=True)):
-        assert np.array_equal(tr1, tr2) and np.array_equal(te1, te2), (
-            f"{name}.split is non-deterministic at fold {k}."
-        )
+        if not (np.array_equal(tr1, tr2) and np.array_equal(te1, te2)):
+            raise AssertionError(f"{name}.split is non-deterministic at fold {k}.")
 
     # get_n_splits consistency (None allowed for lazy splitters per the contract).
     # Dispatch on the signature rather than catching TypeError, so a genuine TypeError
@@ -123,9 +128,10 @@ def check_temporal_splitter(
     )
     n_splits = splitter.get_n_splits(X_arr) if accepts_x else splitter.get_n_splits()
     if n_splits is not None:
-        assert int(n_splits) == len(folds), (
-            f"{name}.get_n_splits(X)={n_splits} != folds yielded={len(folds)}."
-        )
+        if not (int(n_splits) == len(folds)):
+            raise AssertionError(
+                f"{name}.get_n_splits(X)={n_splits} != folds yielded={len(folds)}."
+            )
 
     if isinstance(splitter, CrossFitter):
         _check_cross_fitter(splitter, X_arr, folds)
@@ -138,29 +144,34 @@ def check_temporal_splitter(
     tags_attr = getattr(splitter, "temporal_tags", None)
     if tags_attr is not None:
         tags = tags_attr() if callable(tags_attr) else tags_attr
-        assert isinstance(tags, TemporalTags), (
-            f"{name}.temporal_tags must be a TemporalTags (or a callable returning one); "
-            f"got {type(tags).__name__}."
-        )
+        if not isinstance(tags, TemporalTags):
+            raise AssertionError(
+                f"{name}.temporal_tags must be a TemporalTags (or a callable returning one); "
+                f"got {type(tags).__name__}."
+            )
         # produces_oof is cross-validated bidirectionally against CrossFitter membership. The
         # other three are consistency checks against the standard harness profile (which exercises
         # a forward-only, deterministic, group-free split): a tag that contradicts that observed
         # profile is rejected.
-        assert tags.forward_only, (
-            f"{name}.temporal_tags declares forward_only=False, yet every fold satisfied the "
-            f"no-lookahead invariant under the conformance harness."
-        )
-        assert tags.deterministic, (
-            f"{name}.temporal_tags declares deterministic=False, yet split(X) was reproducible."
-        )
-        assert tags.produces_oof == isinstance(splitter, CrossFitter), (
-            f"{name}.temporal_tags declares produces_oof={tags.produces_oof}, but "
-            f"isinstance(splitter, CrossFitter)={isinstance(splitter, CrossFitter)}."
-        )
-        assert not tags.requires_groups, (
-            f"{name}.temporal_tags declares requires_groups=True, yet split(X) produced folds "
-            f"without a groups argument."
-        )
+        if not tags.forward_only:
+            raise AssertionError(
+                f"{name}.temporal_tags declares forward_only=False, yet every fold satisfied the "
+                f"no-lookahead invariant under the conformance harness."
+            )
+        if not tags.deterministic:
+            raise AssertionError(
+                f"{name}.temporal_tags declares deterministic=False, yet split(X) was reproducible."
+            )
+        if not (tags.produces_oof == isinstance(splitter, CrossFitter)):
+            raise AssertionError(
+                f"{name}.temporal_tags declares produces_oof={tags.produces_oof}, but "
+                f"isinstance(splitter, CrossFitter)={isinstance(splitter, CrossFitter)}."
+            )
+        if tags.requires_groups:
+            raise AssertionError(
+                f"{name}.temporal_tags declares requires_groups=True, yet split(X) produced folds "
+                f"without a groups argument."
+            )
 
 
 def _check_cross_fitter(
@@ -177,23 +188,24 @@ def _check_cross_fitter(
     y = X[:, 0] * 1.5 + rng.standard_normal(n) * 0.1
 
     preds = np.asarray(cf.fit_predict(LinearRegression(), X, y))
-    assert preds.shape == (n,), f"{name}.fit_predict shape {preds.shape} != ({n},)."
+    if not (preds.shape == (n,)):
+        raise AssertionError(f"{name}.fit_predict shape {preds.shape} != ({n},).")
 
     covered = np.unique(np.concatenate([te for _, te in folds]))
     uncovered = np.setdiff1d(np.arange(n), covered)
-    assert np.all(np.isfinite(preds[covered])), (
-        f"{name}.fit_predict left non-finite values on covered rows."
-    )
+    if not np.all(np.isfinite(preds[covered])):
+        raise AssertionError(f"{name}.fit_predict left non-finite values on covered rows.")
     if uncovered.size:
-        assert np.all(np.isnan(preds[uncovered])), (
-            f"{name}.fit_predict produced predictions on uncovered rows (must be NaN)."
-        )
+        if not np.all(np.isnan(preds[uncovered])):
+            raise AssertionError(
+                f"{name}.fit_predict produced predictions on uncovered rows (must be NaN)."
+            )
 
     resid = np.asarray(cf.fit_predict_residuals(LinearRegression(), X, y))
-    assert resid.shape == (n,), f"{name}.fit_predict_residuals shape {resid.shape} != ({n},)."
-    assert np.allclose(resid[covered], (y - preds)[covered], atol=1e-8), (
-        f"{name}.fit_predict_residuals != y - fit_predict on covered rows."
-    )
+    if not (resid.shape == (n,)):
+        raise AssertionError(f"{name}.fit_predict_residuals shape {resid.shape} != ({n},).")
+    if not np.allclose(resid[covered], (y - preds)[covered], atol=1e-8):
+        raise AssertionError(f"{name}.fit_predict_residuals != y - fit_predict on covered rows.")
 
 
 def check_temporal_estimator(
@@ -226,8 +238,10 @@ def check_temporal_estimator(
     from temporalcv.cv import CrossFitCV
 
     name = type(estimator).__name__
-    assert callable(getattr(estimator, "fit", None)), f"{name} has no callable fit()."
-    assert callable(getattr(estimator, "predict", None)), f"{name} has no callable predict()."
+    if not callable(getattr(estimator, "fit", None)):
+        raise AssertionError(f"{name} has no callable fit().")
+    if not callable(getattr(estimator, "predict", None)):
+        raise AssertionError(f"{name} has no callable predict().")
 
     X_arr = _default_X(n_samples) if X is None else np.asarray(X)
     n = X_arr.shape[0]
@@ -244,17 +258,19 @@ def check_temporal_estimator(
         est = estimator
     est.fit(X_arr, y_arr)
     pred = np.asarray(est.predict(X_arr))
-    assert pred.shape == (n,), f"{name}.predict returned shape {pred.shape}, expected ({n},)."
-    assert np.all(np.isfinite(pred)), f"{name}.predict returned non-finite values."
+    if not (pred.shape == (n,)):
+        raise AssertionError(f"{name}.predict returned shape {pred.shape}, expected ({n},).")
+    if not np.all(np.isfinite(pred)):
+        raise AssertionError(f"{name}.predict returned non-finite values.")
 
     # Integration with the cross-fitting seam.
     cv = CrossFitCV(n_splits=4)
     oof = np.asarray(cv.fit_predict(estimator, X_arr, y_arr))
-    assert oof.shape == (n,), f"{name} cross-fit OOF shape {oof.shape} != ({n},)."
+    if not (oof.shape == (n,)):
+        raise AssertionError(f"{name} cross-fit OOF shape {oof.shape} != ({n},).")
     covered = np.unique(np.concatenate([te for _, te in cv.split(X_arr)]))
-    assert np.all(np.isfinite(oof[covered])), (
-        f"{name} produced non-finite OOF predictions on covered rows."
-    )
+    if not np.all(np.isfinite(oof[covered])):
+        raise AssertionError(f"{name} produced non-finite OOF predictions on covered rows.")
 
 
 def check_bootstrap_strategy(
@@ -293,10 +309,11 @@ def check_bootstrap_strategy(
         Number of bootstrap samples requested from ``generate_samples``.
     """
     name = type(strategy).__name__
-    assert isinstance(strategy, SupportsBootstrap), (
-        f"{name} does not satisfy the SupportsBootstrap Protocol "
-        f"(needs generate_samples + transform_for_predict)."
-    )
+    if not isinstance(strategy, SupportsBootstrap):
+        raise AssertionError(
+            f"{name} does not satisfy the SupportsBootstrap Protocol "
+            f"(needs generate_samples + transform_for_predict)."
+        )
 
     X_arr = _default_X(n_samples) if X is None else np.asarray(X)
     n = X_arr.shape[0]
@@ -306,29 +323,37 @@ def check_bootstrap_strategy(
         y_arr = np.asarray(y, dtype=float)
 
     samples = strategy.generate_samples(X_arr, y_arr, n_boot, np.random.default_rng(123))
-    assert len(samples) == n_boot, (
-        f"{name}.generate_samples returned {len(samples)} samples, expected n_boot={n_boot}."
-    )
+    if not (len(samples) == n_boot):
+        raise AssertionError(
+            f"{name}.generate_samples returned {len(samples)} samples, expected n_boot={n_boot}."
+        )
     for k, pair in enumerate(samples):
-        assert isinstance(pair, tuple) and len(pair) == 2, (
-            f"{name}.generate_samples item {k} is not an (X_boot, y_boot) pair."
-        )
+        if not (isinstance(pair, tuple) and len(pair) == 2):
+            raise AssertionError(
+                f"{name}.generate_samples item {k} is not an (X_boot, y_boot) pair."
+            )
         x_boot, y_boot = np.asarray(pair[0]), np.asarray(pair[1])
-        assert len(x_boot) == len(y_boot), (
-            f"{name}.generate_samples item {k}: X_boot/y_boot length mismatch "
-            f"({len(x_boot)} vs {len(y_boot)})."
-        )
-        assert x_boot.ndim == 2 and x_boot.shape[1] >= 1, (
-            f"{name}.generate_samples item {k}: X_boot must be 2-D with >=1 feature "
-            f"(got shape {x_boot.shape})."
-        )
+        if not (len(x_boot) == len(y_boot)):
+            raise AssertionError(
+                f"{name}.generate_samples item {k}: X_boot/y_boot length mismatch "
+                f"({len(x_boot)} vs {len(y_boot)})."
+            )
+        if not (x_boot.ndim == 2 and x_boot.shape[1] >= 1):
+            raise AssertionError(
+                f"{name}.generate_samples item {k}: X_boot must be 2-D with >=1 feature "
+                f"(got shape {x_boot.shape})."
+            )
 
     # Determinism: identical seed must reproduce the samples exactly.
     samples2 = strategy.generate_samples(X_arr, y_arr, n_boot, np.random.default_rng(123))
     for k, ((x1, y1), (x2, y2)) in enumerate(zip(samples, samples2, strict=True)):
-        assert np.array_equal(np.asarray(x1), np.asarray(x2)) and np.array_equal(
-            np.asarray(y1), np.asarray(y2)
-        ), f"{name}.generate_samples is non-deterministic at sample {k} (uses non-rng randomness?)."
+        if not (
+            np.array_equal(np.asarray(x1), np.asarray(x2))
+            and np.array_equal(np.asarray(y1), np.asarray(y2))
+        ):
+            raise AssertionError(
+                f"{name}.generate_samples is non-deterministic at sample {k} (uses non-rng randomness?)."
+            )
 
     # rng-consumption: the strategy must draw from the *supplied* Generator, not global/fixed
     # state. Two DIFFERENT generators must yield at least one differing sample — otherwise the
@@ -340,16 +365,18 @@ def check_bootstrap_strategy(
         and np.array_equal(np.asarray(a[1]), np.asarray(b[1]))
         for a, b in zip(samples, other, strict=True)
     )
-    assert not all_identical, (
-        f"{name}.generate_samples produced identical samples under two different rngs — it "
-        f"ignores the supplied Generator (global or fixed RNG?), which would defeat per-estimator "
-        f"seeding in TimeSeriesBagger."
-    )
+    if all_identical:
+        raise AssertionError(
+            f"{name}.generate_samples produced identical samples under two different rngs — it "
+            f"ignores the supplied Generator (global or fixed RNG?), which would defeat per-estimator "
+            f"seeding in TimeSeriesBagger."
+        )
 
     transformed = np.asarray(strategy.transform_for_predict(X_arr, 0))
-    assert transformed.shape[0] == n, (
-        f"{name}.transform_for_predict changed the row count ({transformed.shape[0]} != {n})."
-    )
+    if not (transformed.shape[0] == n):
+        raise AssertionError(
+            f"{name}.transform_for_predict changed the row count ({transformed.shape[0]} != {n})."
+        )
 
 
 def check_forecast_adapter(
@@ -379,28 +406,32 @@ def check_forecast_adapter(
     test_size, horizon : int, default=5
         Forecast length / horizon passed to ``fit_predict``.
     """
-    assert test_size >= 1, f"check_forecast_adapter requires test_size >= 1, got {test_size}."
+    if not (test_size >= 1):
+        raise AssertionError(f"check_forecast_adapter requires test_size >= 1, got {test_size}.")
     name = type(adapter).__name__
-    assert isinstance(adapter, SupportsForecast), (
-        f"{name} does not satisfy the SupportsForecast Protocol "
-        f"(needs model_name, package_name, fit_predict, get_params)."
-    )
-    assert isinstance(adapter.model_name, str) and adapter.model_name, (
-        f"{name}.model_name must be a non-empty str."
-    )
-    assert isinstance(adapter.package_name, str) and adapter.package_name, (
-        f"{name}.package_name must be a non-empty str."
-    )
-    assert isinstance(adapter.get_params(), dict), f"{name}.get_params() must return a dict."
+    if not isinstance(adapter, SupportsForecast):
+        raise AssertionError(
+            f"{name} does not satisfy the SupportsForecast Protocol "
+            f"(needs model_name, package_name, fit_predict, get_params)."
+        )
+    if not (isinstance(adapter.model_name, str) and adapter.model_name):
+        raise AssertionError(f"{name}.model_name must be a non-empty str.")
+    if not (isinstance(adapter.package_name, str) and adapter.package_name):
+        raise AssertionError(f"{name}.package_name must be a non-empty str.")
+    if not isinstance(adapter.get_params(), dict):
+        raise AssertionError(f"{name}.get_params() must return a dict.")
 
     train = np.linspace(0.0, 1.0, 60) if train_values is None else np.asarray(train_values)
     preds = np.asarray(adapter.fit_predict(train, test_size, horizon))
-    assert preds.ndim >= 1, (
-        f"{name}.fit_predict returned a 0-d/scalar result (shape {preds.shape}); expected a "
-        f"1-D array of length test_size={test_size} (or 2-D (n_series, test_size))."
-    )
-    assert preds.shape[-1] == test_size, (
-        f"{name}.fit_predict returned {preds.shape[-1]} predictions on its trailing axis, "
-        f"expected test_size={test_size}."
-    )
-    assert np.all(np.isfinite(preds)), f"{name}.fit_predict returned non-finite predictions."
+    if not (preds.ndim >= 1):
+        raise AssertionError(
+            f"{name}.fit_predict returned a 0-d/scalar result (shape {preds.shape}); expected a "
+            f"1-D array of length test_size={test_size} (or 2-D (n_series, test_size))."
+        )
+    if not (preds.shape[-1] == test_size):
+        raise AssertionError(
+            f"{name}.fit_predict returned {preds.shape[-1]} predictions on its trailing axis, "
+            f"expected test_size={test_size}."
+        )
+    if not np.all(np.isfinite(preds)):
+        raise AssertionError(f"{name}.fit_predict returned non-finite predictions.")
