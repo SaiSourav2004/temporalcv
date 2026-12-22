@@ -401,12 +401,15 @@ class TestTheDecisionIsTheDatas:
         moved = d.tolist()
         moved[1] += 64
 
-        with (
-            pytest.warns(UserWarning, match="needs 30 autocovariances"),
-            pytest.warns(UserWarning, match="too close to zero to be told from it"),
-        ):
+        # One record of every warning: before pytest 8, a pytest.warns inside another kept
+        # the warnings it did not match, and the outer one saw none.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             result = dm_test(e1, e2, h=31, loss="absolute")
 
+        messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+        assert any("needs 30 autocovariances" in m for m in messages), messages
+        assert any("too close to zero to be told from it" in m for m in messages), messages
         assert 32 * exact_long_run(d.tolist(), 31) == 2
         assert 32 * exact_long_run(moved, 31) == -6
         expected = exact_statistic(d.tolist(), 31, weights="bartlett")
@@ -456,7 +459,7 @@ class TestAVariationTheDataResolveIsUsed:
         """
         Errors of size + 1 and size + 3 in turn against size: a differential of 1, 3, 1, ...
 
-        With unit weights at h = 2 the sum is -98 (32 times the long-run variance), and
+        With unit weights at h = 2 the sum is -98 (100 times the long-run variance), and
         the Bartlett weights give 1. Every value is known to within 2**-10 at 2**40 and
         2**-6 at 2**44, which cannot carry the Bartlett sum to zero: the Bartlett weights
         are used, as for the same differential at errors of 0.
@@ -541,6 +544,64 @@ class TestAVariationTheDataResolveIsUsed:
 
         assert math.isnan(result.statistic)
         assert result.mean_loss_diff == 0.0
+
+    def test_at_one_step_a_resolved_variation_is_used(self) -> None:
+        """
+        Errors of 2**50 + 1 and 2**50 + 5.5 in turn against 2**50, each value known to 1.
+
+        The intervals [0, 2] and [4.5, 6.5] do not meet. At h = 1 the sum is a sum of
+        squares, which the second-order part of a change cannot lower, so the variance
+        is used, as for the same differential at errors of 0.
+        """
+        size = 2.0**50
+        e1, e2 = np.tile([size + 1, size + 5.5], 20), np.full(40, size)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = dm_test(e1, e2, loss="absolute")
+
+        reference = dm_test(np.tile([1.0, 5.5], 20), np.zeros(40), loss="absolute")
+        assert result.statistic == pytest.approx(reference.statistic, rel=1e-12)
+
+    def test_the_exact_mean_does_not_depend_on_the_order(self) -> None:
+        """
+        65,537 values: 1 and -1 in the first block of 65,536, and 2**-55 in the second.
+
+        Summed block by block, the reversed series lost 2**-55 when its first block, which
+        holds 2**-55 and -1, was rounded to -1. One sum, exactly rounded, keeps it.
+        """
+        n = 65_537
+        d = np.zeros(n)
+        d[0], d[1], d[-1] = 1.0, -1.0, 2.0**-55
+        e1, e2 = np.maximum(d, 0), np.maximum(-d, 0)
+
+        forward = dm_test(e1, e2, loss="absolute")
+        backward = dm_test(e1[::-1], e2[::-1], loss="absolute")
+
+        assert forward.mean_loss_diff == backward.mean_loss_diff == math.fsum(d) / n
+
+    def test_a_sum_that_is_clearly_signed_needs_no_gradient(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A negative sum with unit weights, and a clearly positive one with Bartlett's."""
+
+        def refuse(*args: object) -> np.ndarray:
+            raise AssertionError("the gradient threshold was computed")
+
+        monkeypatch.setattr(statistical_tests, "_band_sums", refuse)
+
+        with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+            result = dm_test(np.tile([1.0, 3.0], 50), np.zeros(100), h=2, loss="absolute")
+
+        assert result.statistic == pytest.approx(2 * 100 * math.sqrt(97.02 / 100), rel=1e-12)
+
+    def test_a_warning_names_the_line_that_called(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            dm_test(np.ones(40), np.ones(40))
+
+        assert caught
+        assert all(w.filename == __file__ for w in caught), [w.filename for w in caught]
 
 
 class TestLossesThatDifferInTheirLastDigits:
@@ -741,6 +802,56 @@ class TestTheUnitOfTheErrors:
         moved = dm_test(first * factor, second * factor, loss="absolute")
         assert result.statistic == pytest.approx(moved.statistic, rel=1e-12)
         assert result.statistic == pytest.approx(16.155494, rel=1e-6)
+
+    @pytest.mark.parametrize("loss", ["absolute", "squared"])
+    def test_subnormal_errors_are_known_to_their_last_place(self, loss: str) -> None:
+        """
+        Errors of b + q and b + 2q in turn against b, with b = 2**-1034 and q = 2**-1074.
+
+        Below 2**-1022 the last place of a float is q whatever its size, so these errors
+        differ by one and two units in their last place: the data do not tell the losses
+        apart. Multiplied by 2**100 the same numbers are normal floats, whose last place
+        is 2**-986, and the differences are resolved.
+        """
+        q, b = 2.0**-1074, 2.0**-1034
+        e1, e2 = np.tile([b + q, b + 2 * q], 20), np.full(40, b)
+
+        with pytest.warns(UserWarning, match="too small to be told from zero"):
+            result = dm_test(e1, e2, loss=loss)
+
+        assert math.isnan(result.statistic) and result.pvalue == 1.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            resolved = dm_test(e1 * 2.0**100, e2 * 2.0**100, loss=loss)
+        assert resolved.pvalue < 1e-10
+
+    @pytest.mark.parametrize(
+        ("e1", "e2"),
+        [
+            (
+                np.r_[2.0**1000, 2.0**-100 * np.tile([1.0, 3.0], 20)],
+                np.r_[2.0**1000, np.full(40, 2.0**-100)],
+            ),
+            (
+                np.r_[1.0, 0.0, 0.0, 2.0**-600, 0.0, np.zeros(35)],
+                np.r_[0.0, 1.0, 0.0, 0.0, 2.0**-600, np.zeros(35)],
+            ),
+        ],
+        ids=["equal errors of 2**1000 beside 2**-100", "centred values of 2**-600"],
+    )
+    def test_underflow_is_not_an_error_under_strict_settings(
+        self, e1: np.ndarray, e2: np.ndarray
+    ) -> None:
+        """Values that fall below the smallest float are part of the arithmetic."""
+        with warnings.catch_warnings(record=True) as default:
+            warnings.simplefilter("always")
+            expected = dm_test(e1, e2, loss="absolute", h=2)
+        with warnings.catch_warnings(record=True) as strict, np.errstate(under="raise"):
+            warnings.simplefilter("always")
+            result = dm_test(e1, e2, loss="absolute", h=2)
+
+        assert (result.statistic, result.pvalue) == (expected.statistic, expected.pvalue)
+        assert [str(w.message) for w in strict] == [str(w.message) for w in default]
 
 
 class TestTheHorizonIsAWholeNumber:

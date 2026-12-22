@@ -1,0 +1,16 @@
+temporalcv 2.5.0; code of gates.py f7bfb9c65390 (Python 3.11); 4000 series per cell
+                                                      ljung_box           further_lags
+series                                 rows  max_lag  at 5%    at 1%      at 5%    at 1%
+the lags are enough: white noise       100   10       0.02800  0.00475    0.00625  0.00050
+the lags are enough: AR(1) 0.7         100   10       0.01975  0.00325    0.00850  0.00100
+the lags are enough: AR(1) 0.7         500   10       0.02275  0.00275    0.01675  0.00300
+the lags are enough: AR(2) 1.2, -0.5   200   10       0.01975  0.00300    0.01300  0.00125
+the lags are enough: season 7, 0.8     200   10       0.06425  0.01325    0.01550  0.00250
+the lags are enough: season 12, 0.8    150   12       0.23800  0.08325    0.03050  0.00525
+the lags are enough: season 12, 0.8    480   12       0.24050  0.06550    0.04150  0.00700
+the lags are enough: season 12, 0.8    1000  12       0.24475  0.07625    0.04350  0.00925
+lags are left out:   season 12, 0.8    150   10       1.00000  1.00000    1.00000  0.99975
+lags are left out:   season 12, 0.8    480   10       1.00000  1.00000    1.00000  1.00000
+lags are left out:   season 12, 0.3    480   10       0.99325  0.96375    0.99125  0.95650
+lags are left out:   season 7, 0.8     60    10       0.93825  0.84850    0.88975  0.74700
+standard error of a rate of 0.05: 0.0034

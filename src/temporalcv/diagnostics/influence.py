@@ -28,6 +28,7 @@ from temporalcv._validation import check_option
 from temporalcv.statistical_tests import (
     _dm_variance_of_mean,
     _scaled_loss_differential,
+    _underflow_ignored,
     _whole_number,
 )
 
@@ -85,6 +86,7 @@ class InfluenceDiagnostic:
         return result_to_dict(self)
 
 
+@_underflow_ignored
 def compute_dm_influence(
     errors1: ArrayLike,
     errors2: ArrayLike,

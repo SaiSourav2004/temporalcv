@@ -72,13 +72,15 @@ References
 
 from __future__ import annotations
 
+import functools
+import itertools
 import math
 import numbers
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, ClassVar, Literal, NamedTuple, SupportsInt, cast
+from typing import Any, ClassVar, Literal, NamedTuple, SupportsInt, TypeVar, cast
 
 import numpy as np
 from scipy import stats
@@ -589,6 +591,27 @@ def _whole_number(value: object, name: str) -> int:
     return int(cast(SupportsInt, value))
 
 
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _underflow_ignored(function: _F) -> _F:
+    """
+    Run ``function`` with NumPy's floating-point underflow ignored, as is NumPy's default.
+
+    Values that fall below the smallest float are part of the arithmetic of this module:
+    the bounds on its rounding allow for them. A caller's ``np.errstate(under="raise")``
+    should not turn them into errors. It is for functions that emit no warning: the frame
+    it adds would move the line a warning names by one.
+    """
+
+    @functools.wraps(function)
+    def ignoring_underflow(*args: Any, **kwargs: Any) -> Any:
+        with np.errstate(under="ignore"):
+            return function(*args, **kwargs)
+
+    return cast(_F, ignoring_underflow)
+
+
 class _Differential(NamedTuple):
     """
     A loss differential divided by a power of two, and how precisely its values are known.
@@ -597,9 +620,11 @@ class _Differential(NamedTuple):
     value bounds what it can move by then, together with the rounding of the arithmetic
     that formed it: ``6 * eps * (e1**2 + e2**2)`` for squared loss and
     ``2 * eps * (|e1| + |e2|)`` for absolute loss, in the unit of the losses, and that
-    divided by ``2 ** exponent`` in the unit of ``values``. It is zero where
-    ``|e1| = |e2|``: a change of units moves two errors of the same size alike, and their
-    losses stay equal.
+    divided by ``2 ** exponent`` in the unit of ``values``. Below ``2**-1022`` the last
+    place of a float is ``q = 2**-1074`` whatever its size, so a subnormal error ``e``
+    adds ``3 * q * |e| + 2 * q**2`` (squared loss) or ``2 * q`` (absolute loss). The
+    uncertainty is zero where ``|e1| = |e2|``: a change of units moves two errors of the
+    same size alike, and their losses stay equal.
 
     Attributes
     ----------
@@ -688,18 +713,27 @@ def _each_uncertainty(
     eps = float(np.finfo(float).eps)
     first, second = np.abs(errors_1), np.abs(errors_2)
     equal = first == second
+    # Below 2**-1022 the last place of a float is 2**-1074, not eps times its size.
+    subnormal_1, subnormal_2 = first < 2.0**-1022, second < 2.0**-1022
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         if loss == "squared":
             largest = np.maximum(first, second)
             np.copyto(largest, 0.0, where=equal)
             unit = math.frexp(float(largest.max(initial=0.0)))[1]
             first, second = np.ldexp(first, -unit), np.ldexp(second, -unit)
-            size = first * first + second * second
-            uncertainty = np.ldexp(6.0 * eps * size, 2 * unit - exponent)
+            size = 6.0 * eps * (first * first + second * second)
+            if subnormal_1.any() or subnormal_2.any():
+                last = math.ldexp(1.0, -1074 - unit)  # 2**-1074 in the unit 2**unit
+                size += np.where(subnormal_1, 3.0 * last * first + 2.0 * last * last, 0.0)
+                size += np.where(subnormal_2, 3.0 * last * second + 2.0 * last * last, 0.0)
+            uncertainty = np.ldexp(size, 2 * unit - exponent)
         else:
             # 2 * eps = 2**-51, applied with the change of unit so that nothing overflows
             # or vanishes before the sum
             uncertainty = np.ldexp(first, -exponent - 51) + np.ldexp(second, -exponent - 51)
+            if subnormal_1.any() or subnormal_2.any():
+                count = subnormal_1.astype(float) + subnormal_2.astype(float)
+                uncertainty += np.ldexp(2.0 * count, -1074 - exponent)
         np.copyto(uncertainty, 0.0, where=equal)  # also where the scaling overflowed
     return np.asarray(uncertainty)
 
@@ -822,11 +856,15 @@ def _absolute_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Diffe
     raw = np.abs(errors_1)
     second = np.abs(errors_2)
     top_1, top_2 = float(raw.max(initial=0.0)), float(second.max(initial=0.0))
+    # Errors below 2**-1022, whose last place is 2**-1074 whatever their size
+    subnormal = int(np.count_nonzero(raw < 2.0**-1022) + np.count_nonzero(second < 2.0**-1022))
     # The sum of the sizes, in a unit 2**unit where it cannot overflow
     unit = 0
     if n * max(top_1, top_2) >= 2.0**1000:
         unit = math.frexp(max(top_1, top_2))[1]
-        sizes = float(np.ldexp(raw, -unit).sum()) + float(np.ldexp(second, -unit).sum())
+        with np.errstate(under="ignore"):  # the smallest sizes may vanish: they are added below
+            sizes = float(np.ldexp(raw, -unit).sum()) + float(np.ldexp(second, -unit).sum())
+        sizes += n * 2.0**-1074
     else:
         sizes = float(raw.sum()) + float(second.sum())
     sizes *= 1.0 + 2.0 * n * eps
@@ -834,17 +872,21 @@ def _absolute_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Diffe
     largest = _largest_magnitude(raw, "the differential")
     scale = math.frexp(largest)[1]
     _times_power_of_two(raw, -scale)
-    # 2 * eps = 2**-51, applied with the change of unit
+    # 2 * eps = 2**-51, applied with the change of unit; 2 * 2**-1074 for each subnormal error
     largest_size = _ldexp_or_infinity(top_1, -scale - 51) + _ldexp_or_infinity(top_2, -scale - 51)
+    if subnormal:
+        largest_size += _ldexp_or_infinity(4.0, -1074 - scale)
     return _Differential(
         raw,
         scale,
-        _ldexp_or_infinity(sizes, unit - scale - 51),
+        _ldexp_or_infinity(sizes, unit - scale - 51)
+        + _ldexp_or_infinity(2.0 * subnormal, -1074 - scale),
         largest_size * (1.0 + eps),
         lambda: _each_uncertainty(errors_1, errors_2, "absolute", scale),
     )
 
 
+@_underflow_ignored
 def _scaled_loss_differential(
     errors_1: np.ndarray,
     errors_2: np.ndarray,
@@ -940,6 +982,7 @@ class _Centring(NamedTuple):
     sum_of_squares: float
 
 
+@_underflow_ignored
 def _centred(d: np.ndarray) -> _Centring:
     """
     ``d`` minus its mean, in two passes.
@@ -947,8 +990,8 @@ def _centred(d: np.ndarray) -> _Centring:
     The second pass subtracts the mean of what the first left over, so that the error of
     the mean subtracted is of the order of ``n * eps`` times the variation of ``d``, not
     times its size. Where the values cancel so far that this does not fix the mean to
-    four digits, the mean reported is a sum over ``n``: the exactly rounded sum
-    (``math.fsum``) of the exactly rounded sums of blocks of 65,536 values.
+    four digits, the mean reported is the exactly rounded sum (``math.fsum``) over ``n``,
+    given its values 65,536 at a time so that no list of all of them is built.
 
     Examples
     --------
@@ -973,9 +1016,11 @@ def _centred(d: np.ndarray) -> _Centring:
     if sum_of_squares == 0.0:
         mean = float(d[0])  # every value is the mean
     elif abs(mean) <= 1e4 * shift:
-        # Blocks keep the lists small; a series of up to 65,536 values is one block.
-        blocks = [math.fsum(d[i : i + 65536].tolist()) for i in range(0, n, 65536)]
-        mean = math.fsum(blocks) / n
+        # One sum, exactly rounded, in whatever order the values come
+        values = itertools.chain.from_iterable(
+            d[i : i + 65536].tolist() for i in range(0, n, 65536)
+        )
+        mean = math.fsum(values) / n
     return _Centring(centred, mean, shift, sum_of_squares)
 
 
@@ -1081,10 +1126,11 @@ def _gradient_threshold(
     The first term is at least ``-2 * sum(u_i * |(P K c)_i|)``, by the gradient itself,
     which is far below the bound by Cauchy-Schwarz where ``K c`` is small: for a series
     that alternates, Bartlett's ``K c`` is zero but at the ends. The second term is at
-    least ``-(2h - 1) * sum(u**2)`` with unit weights. With Bartlett's weights it is
-    never negative: their ``K`` is a section of Fejer's kernel, which is positive
-    semidefinite, so the second term can raise their sum but not lower it. The bound
-    allows for the rounding of ``K c`` and for the error of the mean in ``c``.
+    least ``-(2h - 1) * sum(u**2)`` with unit weights at ``h > 1``. At ``h = 1`` ``K``
+    is the identity, and with Bartlett's weights it is a section of Fejer's kernel: both
+    are positive semidefinite, so there the second term can raise the sum but not lower
+    it. The bound allows for the rounding of ``K c`` and for the error of the mean in
+    ``c``.
 
     Examples
     --------
@@ -1109,7 +1155,7 @@ def _gradient_threshold(
         squares = float(np.einsum("i,i->", uncertainty, uncertainty))
         total_u = float(uncertainty.sum())
     norm = h if bartlett else 2 * h - 1  # the largest sum of the weights in a row of K
-    second = 0.0 if bartlett else norm * squares
+    second = 0.0 if bartlett or h == 1 else norm * squares
     # Each computed (K c)_i is within 4h eps norm max|c| of the exact one, and their mean
     # within that and n eps max|K c|; the exact centred values are within shift + eps |c_i|
     # of the computed ones, which moves P K c by at most twice norm times that.
@@ -1215,6 +1261,7 @@ def _above_the_precision(
     return float(exact_value) if exact_value > threshold else None
 
 
+@_underflow_ignored
 def _dm_variance_of_mean(
     d: np.ndarray,
     h: int,
@@ -1330,8 +1377,10 @@ def _dm_variance_of_mean(
         return cast(tuple[Fraction, Fraction], found["exact"])
 
     def positive(value: float, bartlett: bool, exact: Callable[[], Fraction]) -> float | None:
-        if value - rounding > quick and rounding <= _ACCURACY * value:
-            return value
+        if value - rounding > quick:  # positive; exact only if the rounding is too large
+            return _above_the_precision(value, quick, rounding, exact)
+        if value + rounding <= 0.0:  # not positive, whatever the threshold
+            return None
         return _above_the_precision(value, threshold(bartlett), rounding, exact)
 
     chosen = positive(float(sums[0] + 2.0 * sums[1:].sum()), False, lambda: exact_sums()[0])
@@ -1493,6 +1542,7 @@ def _sn_tail_points(sided: str) -> tuple[np.ndarray, np.ndarray]:
 _SN_TAIL_POINTS = {sided: _sn_tail_points(sided) for sided in ("two-sided", "one-sided")}
 
 
+@_underflow_ignored
 def compute_self_normalized_variance(d: ArrayLike) -> float:
     """
     Compute the self-normalizer of a series from its partial sums.
@@ -1874,7 +1924,7 @@ def dm_test(
 
         # Self-normalized DM statistic: sqrt(n) * mean / sqrt(V). V is of the order of
         # the long-run variance, so without sqrt(n) the statistic shrinks like n^(-1/2).
-        dm_stat = np.sqrt(n) * scaled_mean / np.sqrt(var_d)
+        dm_stat = math.sqrt(n) * scaled_mean / math.sqrt(var_d)
 
         # Use non-standard distribution for p-value [T1]
         # Note: Harvey correction not applicable for self-normalized
@@ -1940,11 +1990,11 @@ def dm_test(
         )
 
     # DM statistic
-    dm_stat = scaled_mean / np.sqrt(var_d)
+    dm_stat = scaled_mean / math.sqrt(var_d)
 
     # Harvey et al. (1997) small-sample adjustment
     if harvey_correction:
-        adjustment = np.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
+        adjustment = math.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
         dm_stat = dm_stat * adjustment
 
     # Compute p-value

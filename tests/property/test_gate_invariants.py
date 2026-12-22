@@ -6,14 +6,23 @@ These tests verify invariants that should ALWAYS hold:
 3. GateResult always has required fields
 """
 
+import numpy as np
+import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from temporalcv.gates import (
     GateResult,
     GateStatus,
+    gate_residual_diagnostics,
     gate_suspicious_improvement,
+    gate_theoretical_bounds,
     run_gates,
+)
+
+# These tests are about the rule without ``actuals``, which gives a FutureWarning from 2.6.0
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:gate_suspicious_improvement was called without actuals:FutureWarning"
 )
 
 # === Strategies ===
@@ -211,3 +220,87 @@ class TestPriorityOrderInvariants:
 
         # Only SKIP: nothing was judged, so the report does not pass
         assert run_gates([gates[3]]).status == "SKIP"
+
+
+# === Units and level ===
+
+
+@st.composite
+def autoregressive_series(draw):
+    """An AR(2) path of 80 to 300 values, from a drawn seed and drawn coefficients."""
+    rng = np.random.default_rng(draw(st.integers(min_value=0, max_value=2**32 - 1)))
+    n = draw(st.integers(min_value=80, max_value=300))
+    first = draw(st.floats(min_value=-0.9, max_value=0.9))
+    second = draw(st.floats(min_value=-0.5, max_value=0.5)) * (1.0 - abs(first))
+    shocks = rng.standard_normal(n + 50)
+    path = np.zeros(n + 50)
+    for t in range(2, n + 50):
+        path[t] = first * path[t - 1] + second * path[t - 2] + shocks[t]
+    return path[50:]
+
+
+# Powers of two change the exponent of every value and none of its digits; powers of ten
+# and the levels below round, so decisions within rounding error of a threshold may differ
+factors = st.sampled_from([2.0**k for k in (-200, -40, -3, 5, 30, 200)])
+levels = st.sampled_from([-1024.0, 3.0, 4096.0])
+
+
+class TestUnitsAndLevelInvariants:
+    """A series in other units, or at another level, is the same series."""
+
+    @given(autoregressive_series(), factors, st.floats(min_value=-0.5, max_value=0.5))
+    @settings(max_examples=60, deadline=None)
+    def test_residual_diagnostics_does_not_depend_on_the_units(self, x, factor, mean):
+        base = gate_residual_diagnostics(x + mean)
+        scaled = gate_residual_diagnostics((x + mean) * factor)
+
+        assert scaled.status == base.status
+        assert scaled.details["failing_tests"] == base.details["failing_tests"]
+        assert scaled.details["inconclusive_tests"] == base.details["inconclusive_tests"]
+
+    @given(autoregressive_series(), factors, st.floats(min_value=0.05, max_value=2.0))
+    @settings(max_examples=60, deadline=None)
+    def test_theoretical_bounds_does_not_depend_on_the_units(self, y, factor, mae):
+        base = gate_theoretical_bounds(mae, y, n_test=100)
+        scaled = gate_theoretical_bounds(mae * factor, y * factor, n_test=100)
+
+        assert scaled.status == base.status
+        assert scaled.details["ar_order"] == base.details["ar_order"]
+
+    @given(autoregressive_series(), levels, st.floats(min_value=0.05, max_value=2.0))
+    @settings(max_examples=60, deadline=None)
+    def test_theoretical_bounds_does_not_depend_on_the_level(self, y, level, mae):
+        base = gate_theoretical_bounds(mae, y, n_test=100)
+        assume(abs(mae - base.threshold) > 1e-6 * base.threshold)  # not at the threshold
+        shifted = gate_theoretical_bounds(mae, y + level, n_test=100)
+
+        assert shifted.status == base.status
+        assert shifted.details["ar_order"] == base.details["ar_order"]
+
+    @given(
+        autoregressive_series(),
+        factors,
+        st.floats(min_value=0.05, max_value=1.5),
+        st.sampled_from(["MAE", "RMSE", "MSE"]),
+    )
+    @settings(max_examples=60, deadline=None)
+    def test_suspicious_improvement_does_not_depend_on_the_units(self, y, factor, share, metric):
+        power = 2 if metric == "MSE" else 1
+        base = gate_suspicious_improvement(share, 1.0, metric_name=metric, actuals=y)
+        scaled = gate_suspicious_improvement(
+            share * factor**power, factor**power, metric_name=metric, actuals=y * factor
+        )
+
+        assert scaled.status == base.status
+        assert scaled.details["ar_order"] == base.details["ar_order"]
+
+    @given(autoregressive_series(), levels, st.floats(min_value=0.05, max_value=1.5))
+    @settings(max_examples=60, deadline=None)
+    def test_suspicious_improvement_does_not_depend_on_the_level(self, y, level, share):
+        base = gate_suspicious_improvement(share, 1.0, actuals=y)
+        levels_of_the_rule = (base.details["halt_above"], base.details["warn_above"])
+        assume(all(abs(1.0 - share - at) > 1e-6 for at in levels_of_the_rule))
+        shifted = gate_suspicious_improvement(share, 1.0, actuals=y + level)
+
+        assert shifted.status == base.status
+        assert shifted.details["ar_order"] == base.details["ar_order"]

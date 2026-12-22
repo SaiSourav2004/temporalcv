@@ -292,10 +292,11 @@ print("=" * 70)
 
 print(
     """
-gate_suspicious_improvement() can flag when a model's accuracy gain
-over baseline is unrealistically high.
+gate_suspicious_improvement() flags a model whose error is too far below
+that of persistence, here the label of the previous row. With actuals it
+first estimates how much better a forecast from the labels' own past is.
 
-For classification, a naive baseline might be:
+Other naive baselines are worth printing too:
 - Always predict majority class
 - Random guessing
 - A simple rule-based classifier
@@ -311,31 +312,46 @@ print("\n📊 Baseline: Always predict majority class")
 print(f"   Majority class: {majority_class}")
 print(f"   Baseline accuracy: {acc_baseline * 100:.1f}%")
 
+# The gate's baseline is persistence: the label of the previous row. With actuals the
+# gate estimates how much better a forecast from the labels' own past is than
+# persistence. The error rate of a forecast of 0 or 1 is its MAE.
+error_persistence = 1 - accuracy_score(y_test, y[split_idx - 1 : -1])
+print(f"   Persistence error rate (the gate's baseline): {error_persistence * 100:.1f}%")
+
 # Check WRONG approach
 improvement_wrong = (acc_wrong - acc_baseline) / acc_baseline
 gate_wrong = gate_suspicious_improvement(
     model_metric=1 - acc_wrong,  # Lower is better for error rate
-    baseline_metric=1 - acc_baseline,
-    threshold=0.40,  # HALT if >40% improvement over baseline
+    baseline_metric=error_persistence,
+    threshold=0.40,  # HALT if more than 40% better than a forecast from the labels' past
     warn_threshold=0.25,
+    actuals=y_test,
 )
 
 print("\n🔍 Gate check for WRONG approach:")
-print(f"   Improvement over baseline: {improvement_wrong * 100:.1f}%")
+print(f"   Accuracy gain over majority class: {improvement_wrong * 100:.1f}%")
 print(f"   Status: {gate_wrong.status}")
+print(f"   Message: {gate_wrong.message}")
 
 # Check CORRECT approach
 improvement_correct = (acc_correct - acc_baseline) / acc_baseline
 gate_correct = gate_suspicious_improvement(
     model_metric=1 - acc_correct,
-    baseline_metric=1 - acc_baseline,
+    baseline_metric=error_persistence,
     threshold=0.40,
     warn_threshold=0.25,
+    actuals=y_test,
 )
 
 print("\n🔍 Gate check for CORRECT approach:")
-print(f"   Improvement over baseline: {improvement_correct * 100:.1f}%")
+print(f"   Accuracy gain over majority class: {improvement_correct * 100:.1f}%")
 print(f"   Status: {gate_correct.status}")
+print(f"   Message: {gate_correct.message}")
+
+if str(gate_wrong.status) == "GateStatus.PASS":
+    print("\n⚠️  The gate PASSes the leaky threshold: against persistence its gain is too")
+    print("   small for this gate to see. A PASS does not show that the threshold is clean;")
+    print("   tune it on the training data only, as in PART 4.")
 
 # =============================================================================
 # PART 7: Other Scenarios Where This Bug Appears
@@ -400,10 +416,11 @@ print(
    - Threshold at deployment = threshold from full training set
    - Never retune threshold using production data
 
-4. VALIDATION GATES CATCH THIS
-   - Unrealistically high accuracy flags possible leakage
-   - Compare to a genuine baseline (majority class, random)
-   - If you're "beating" baseline by 50%+, investigate
+4. THE GATE DOES NOT CATCH THIS ONE
+   - gate_suspicious_improvement PASSes the leaky threshold here: its gain
+     over persistence is under the gate's limits
+   - Unrealistically high accuracy still flags possible leakage
+   - A PASS does not show that a threshold is clean: tune it on training data
 
 5. CHECK ALL PREPROCESSING STEPS
    - Any step that uses target information is suspect

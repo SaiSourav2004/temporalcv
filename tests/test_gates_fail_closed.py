@@ -34,6 +34,11 @@ from temporalcv.gates import (
 from temporalcv.guardrails import check_suspicious_improvement
 from temporalcv.validators.theoretical import check_against_ar1_bounds
 
+# The calls below are of the rule without ``actuals``, which gives a FutureWarning from 2.6.0
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:gate_suspicious_improvement was called without actuals:FutureWarning"
+)
+
 NON_FINITE = [float("nan"), float("inf"), float("-inf")]
 
 

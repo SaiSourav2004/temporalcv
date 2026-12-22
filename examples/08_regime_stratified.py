@@ -287,8 +287,9 @@ overall_gates = [
     gate_suspicious_improvement(
         model_metric=global_mae,
         baseline_metric=persistence_mae,
-        threshold=0.20,  # HALT if >20% improvement
-        warn_threshold=0.10,  # WARN if >10% improvement
+        threshold=0.20,  # HALT if more than 20% better than a forecast from y_test's own past
+        warn_threshold=0.10,  # WARN if more than 10% better
+        actuals=y_test,  # lets the gate estimate that forecast
     ),
 ]
 

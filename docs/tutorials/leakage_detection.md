@@ -97,15 +97,16 @@ def walk_forward_mae(X):
     return np.mean(model_errors), np.mean(naive_errors)
 
 
-improvement_lags = gate_suspicious_improvement(*walk_forward_mae(X_lags))
-improvement_leaky = gate_suspicious_improvement(*walk_forward_mae(X_leaky))
+# actuals=y lets the gate estimate what the series' own past predicts
+improvement_lags = gate_suspicious_improvement(*walk_forward_mae(X_lags), actuals=y)
+improvement_leaky = gate_suspicious_improvement(*walk_forward_mae(X_leaky), actuals=y)
 print("lags: ", improvement_lags)
 print("leaky:", improvement_leaky)
 ```
 
 ```text
-lags:  [PASS] suspicious_improvement: Improvement 1.5% is reasonable
-leaky: [HALT] suspicious_improvement: Model 38.1% better than baseline (max: 20%)
+lags:  [PASS] suspicious_improvement: Improvement 1.5% is reasonable (a forecast from the series' own past is expected to be 1.4% better than persistence)
+leaky: [HALT] suspicious_improvement: Model 38.1% better than baseline (max: 21.1%; a forecast from the series' own past is expected to be 1.4% better than persistence)
 ```
 
 The baseline must be the real persistence forecast, `y[t-1]`. A baseline of zeros makes almost any
@@ -116,6 +117,14 @@ model look suspicious on a series of levels.
 The limits (`threshold=0.20` for HALT, `warn_threshold=0.10` for WARN) are rules of thumb, not
 statistics. A leak that improves the model by less passes, so a PASS does not show that the features
 are clean. Set the limits for your domain.
+
+With `actuals` the limits are counted from what the series' own past predicts, not from zero. The
+gate fits an autoregression to `actuals` and HALTs a model whose error is more than 20% below that
+forecast's. Here the series is close to a random walk, the own-past forecast is 1.4% better than
+persistence, and the HALT level is 21.1%. On a series with little persistence the difference is
+large: the best forecast of white noise is 29% better than persistence, and without `actuals` the
+gate HALTs it. A call without `actuals` gives a `FutureWarning`; the argument will be required in
+3.0.0.
 
 ---
 
@@ -183,7 +192,7 @@ for failure in report.failures:
 
 ```text
 HALT
-- suspicious_improvement: Model 38.1% better than baseline (max: 20%)
+- suspicious_improvement: Model 38.1% better than baseline (max: 21.1%; a forecast from the series' own past is expected to be 1.4% better than persistence)
 - temporal_boundary: Gap 0 < required 2 for h=2
 ```
 

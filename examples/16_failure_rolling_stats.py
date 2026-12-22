@@ -189,8 +189,9 @@ print(f"   Improvement over persistence:     {improvement_wrong:+.1f}%")
 gate_result_wrong = gate_suspicious_improvement(
     model_metric=mae_wrong,
     baseline_metric=persistence_mae,
-    threshold=0.15,  # HALT if >15% improvement (suspicious for random features)
-    warn_threshold=0.08,  # WARN if >8% improvement
+    threshold=0.15,  # HALT if more than 15% better than a forecast from the series' own past
+    warn_threshold=0.08,  # WARN if more than 8% better
+    actuals=y_series[split_idx:],  # the test rows: lets the gate estimate that forecast
 )
 
 print("\n🔍 Running gate_suspicious_improvement...")
@@ -199,7 +200,7 @@ print(f"   Message: {gate_result_wrong.message}")
 
 if str(gate_result_wrong.status) == "GateStatus.HALT":
     print("\n🛑 HALT DETECTED!")
-    print("   >15% improvement over persistence is suspicious.")
+    print("   More than 15% better than a forecast from the series' own past is suspicious.")
     print("   This often indicates leakage in feature engineering.")
 else:
     print("\n⚠️  The gate finds nothing. A PASS does not show that the features are clean.")
@@ -281,6 +282,7 @@ gate_result_correct = gate_suspicious_improvement(
     baseline_metric=persistence_mae,
     threshold=0.15,
     warn_threshold=0.08,
+    actuals=y_test_c,
 )
 
 print("\n🔍 Running gate_suspicious_improvement on CORRECT features...")

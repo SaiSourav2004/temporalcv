@@ -60,8 +60,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
     Bartlett weights, no sum came within the rounding error of it, and the exact arithmetic
     was never needed (`docs/audits/evidence_2.6.0/dm_multistep/threshold_margin.py`). It
     is needed where a long-run variance is a small remainder of large sums, as for a series
-    that alternates or is differenced once too often; for 100,000 values it took 50 to
-    170 ms.
+    that alternates or is differenced once too often: for 100,000 values it took about 40
+    and 140 ms, where release 2.5.0 took under 1 ms.
   - Errors that differ only in their last digits give a loss differential within the
     precision of the losses: `dm_test` warns and returns `nan` with a p-value of 1.0, at
     every horizon and with both variance methods. Release 2.5.0 returned a statistic: 60
@@ -175,6 +175,19 @@ For the three tests delegated to arch, the scripts and their outputs are in
   −2.3e14 and a p-value of 0.
 - **Results for a given `random_state` differ from 2.5.0** in `spa_test` and `reality_check_test`:
   the draws are arch's.
+- **`tolerance` of `gate_theoretical_bounds` is a ratio, as in the two other AR(1) checks**
+  ([#128](https://github.com/brandon-behring/temporalcv/issues/128); audit of 2026-12-08, C03
+  CODE-04). It was a fraction here (`0.10`: HALT below `0.90 * bound`) and a ratio in
+  `gate_synthetic_ar1` and `check_against_ar1_bounds` (`1.5`: HALT below `bound / 1.5`). The
+  default is now `1.1`, where it was `0.10`: `bound / 1.1` is `0.909 * bound`. The signature shows
+  `tolerance=None`, which means that default, so that the gate can tell a value that was passed.
+  - A value below 1 is read as the fraction it was, with a `FutureWarning` that prints the equal
+    ratio, `1 / (1 - fraction)`, in full (`0.1` is `1.1111111111111112`); it will raise
+    `ValueError` in 3.0.0. A negative value raises now.
+  - **A value of 1 or more could not HALT through 2.5.0** (the threshold was zero or negative)
+    **and can now**: `tolerance=1.0` is the strictest rule. When such a value is passed and the
+    result is HALT or WARN, a `FutureWarning` says so. `float("inf")` switches the HALT off.
+
 - **`gate_temporal_boundary` raises `ValueError` for a horizon below 1 or a negative `extra_gap`**
   ([#134](https://github.com/brandon-behring/temporalcv/issues/134); audit of 2026-12-08, C05
   CVG-26). The gate added the two numbers and compared. In 2.5.0, for adjacent folds
@@ -236,7 +249,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `mean_loss_diff` is returned in the unit of the errors; squared errors of 1e154 and 0 in
   turn gave a mean of `inf` and now give 5e307. A loss differential far smaller than the
   errors is divided by its own size as well: errors of 1 with differences of a few times
-  2**-660 gave `nan`.
+  2**-660 gave `nan`. Under `np.errstate(under="raise")` the function, and
+  `compute_dm_influence`, return what they return under NumPy's default settings: for 60
+  errors of the order of 1e-200 at `h = 2`, release 2.5.0 raised `FloatingPointError`
+  there and returned `nan` without it.
 - **The R reference of `dm_test` was not R's output**
   ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
   committed CSV held rounded numbers that R does not return for the script's data, and the
@@ -273,6 +289,198 @@ For the three tests delegated to arch, the scripts and their outputs are in
   1e80 `nan`. The errors and then the loss differential are now divided by powers of two
   before any product is taken, and the statistic is 12.757033 in each of these units; a power
   of two as the factor changes no bit of it.
+- **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
+  series, and `run_gates_stratified` does so in each regime**
+  ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better
+  than persistence. One step ahead, the conditional mean of a Gaussian AR(1) with coefficient φ, the
+  best forecast there is, improves on persistence by `1 - sqrt((1 + φ) / 2)` in MAE: 29.3% at φ = 0
+  and 19.4% at 0.3.
+  - New keyword-only arguments `actuals`, `horizon` and `max_lag`. With `actuals` the gate fits an
+    autoregression to the series (order by AIC, up to `max_lag` lags, default 10), takes the
+    expected improvement `E` of a forecast from the series' own past over persistence, and HALTs
+    when `model_metric < baseline_metric * (1 - E) * (1 - threshold)`. On a random walk `E` is 0 and
+    the rule is the old one. `details` gains `expected_improvement`, `reference_ratio`,
+    `halt_above`, `warn_above`, `improvement_beyond_expected`, `ar_order`, `max_lag`,
+    `lag_autocorrelation`, `horizon`, `n_actuals`, `autoregression_adequate`, `adequacy_p_value`
+    and `adequacy_lags`.
+  - **A call without `actuals` gives the results of 2.5.0 and a `FutureWarning`.** The fixed
+    thresholds assume a series close to a random walk. `actuals` will be required in 3.0.0. The
+    library does not call the gate without it. The examples, the notebooks and the documentation
+    pass it, except two pages that show the call of 2.5.0 beside the new one (the API page of the
+    gates, and episode 03 of the leakage knowledge base). Where an example compared with another
+    baseline, the gate now gets persistence on the same rows. Five results change:
+    `12_iot_sensor.py` HALT → PASS; `14_energy_load.py` HALT → WARN; the leaky threshold of
+    `17_failure_threshold_leak.py` WARN → PASS; the φ = 0.3 series of
+    `03_persistence_baseline.ipynb`, in two cells, WARN → PASS.
+  - HALT rates, 4,000 series per case
+    (`docs/audits/evidence_2.6.0/gates/suspicious_improvement_oracle.py`):
+
+    | Series and forecast | 2.5.0, and now without `actuals` | Now, with `actuals` |
+    |---|---|---|
+    | Best forecast of an AR(1), 500 rows, φ = 0, 0.3, 0.5, 0.9 | 100.0%, 37.4%, 0.0%, 0.0% | 0.0% |
+    | The same two steps ahead, φ = 0.5 | 68.3% | 0.0% |
+    | Best forecast of an AR(2), 500 rows | 17.5% | 0.0% |
+    | Forecast 0 of independent zeros and ones (10% ones), 500 rows | 100.0% | 0.0% |
+    | Best forecast of a season of 12 (coefficient 0.8), 400 rows | 100.0% | 0.0%, WARN 100.0% |
+    | The same with `max_lag=12` | 100.0% | 0.0%, WARN 0.0% |
+    | Half the weight on the outcome, AR(1) | 100.0% | 99.7% to 99.9%, WARN the rest |
+    | Half the weight on the outcome, season of 12, `max_lag=12` | 100.0% | 99.3% |
+
+  - **A season longer than `max_lag`.** The autoregression misses it and `E` is too low. The gate
+    tests the one-step autoregression for the lags it leaves out (an F test that the lags up to
+    `max_lag + 10` add nothing, at the 1% level) and gives WARN where it would give HALT when the
+    test rejects, for the best forecast and for a leak alike. Set `max_lag` to the season. A series
+    too short for its season is not always seen: of weekly series of 62 rows, which leave 6 lags,
+    the best forecast is HALT in 4.8% and WARN in 78.8% (2.5.0: HALT in 100.0%).
+  - **MAE.** The forecast with the smallest absolute error is the conditional median, and least
+    squares estimates the mean. For MAE the reference is the better of the fitted values plus the
+    median of their residuals and the median of the series.
+  - **Long horizons.** Forecast errors `horizon` steps ahead overlap, so a regression fitted to few
+    separate forecast origins overstates what can be gained. Fewer than `31 * horizon` values raise
+    `ValueError`. With exactly that many rows of a random walk, at horizons 5 and 12, persistence
+    itself is HALTed in 0.0% of series and a leak in 99.8% to 99.9%.
+  - The result does not depend on the units or the level of the series.
+  - `run_gates_stratified` judges each regime against what the series' own past predicts on the
+    rows of that regime, and its per-regime `details` gain `expectation_from` and
+    `expectation_rows`. For the conditional mean the report was HALT in 100.0% of series at φ = 0,
+    in 85.2% to 86.6% at 0.3 and in 2.9% to 19.0% at 0.5; it is now HALT in 0.0% and WARN in 0.0%.
+    With regimes that depend on the previous value (white noise of 5,000 rows) the forecast 0 was
+    HALT in 100.0% and is now in 0.0%, and a forecast that leaks in one regime only is HALT in
+    99.7%.
+  - With `actuals`, `metric_name` must be `MAE`, `RMSE` or `MSE`, because the expected improvement
+    depends on the metric. These raise `ValueError`: fewer than `31 * horizon` values, complex
+    values, a series on which persistence has no error, `horizon` or `max_lag` given without
+    `actuals`, and a `metric_name` that is not a string (it was `AttributeError`).
+  - Not changed: `guardrails.check_suspicious_improvement` has the fixed 20% rule and its own WARN
+    rule (15%, against the gate's 10%).
+- **`gate_theoretical_bounds` has a sampling margin and no longer HALTs the best forecast**
+  ([#128](https://github.com/brandon-behring/temporalcv/issues/128); audit of 2026-12-08, C05
+  CVG-08 and C16 E7). The gate HALTed below `0.90 * sigma * sqrt(2 / pi)`, with `sigma` from an
+  AR(1) fitted to `y_train`. That rule had no margin for the sampling error of the bound or of
+  `model_mae`, was right for Gaussian innovations only, and fitted one lag whatever the series.
+  - The rule now: HALT when
+    `model_mae < bound / tolerance - z * s * sqrt(1 / (m * tolerance**2) + 1 / n_test)`. `bound`
+    is the mean absolute error, on `y_train`, of an autoregression with its order by AIC up to
+    `min(max_lag, n // 10)`; `s` is the standard deviation of those absolute errors and `m` their
+    number; `z` is the normal quantile of `1 - alpha`. The series is centred and scaled before the
+    fit, so the result does not depend on its units or its level.
+  - **The bound is about a median.** The forecast with the smallest absolute error is the
+    conditional median, and least squares estimates the mean. The errors are those of the better
+    of two forecasts: the fitted values plus the median of their residuals, and the median of the
+    series.
+  - How often the best forecast is HALTed, 20,000 series per case
+    (`docs/audits/evidence_2.6.0/gates/theoretical_bounds_oracle.py`):
+
+    | Series (training + test rows) | 2.5.0 | Now, with `n_test` |
+    |---|---|---|
+    | Gaussian AR(1), 100 + 100 | 13.3% to 14.2% | 0.2% to 0.3% |
+    | Laplace AR(1), 100 + 100 | 50.3% to 50.7% | 0.4% to 0.6% |
+    | Laplace AR(1), 2,000 + 2,000 | 66.4% to 67.2% | 0.0% |
+    | Student t(3) AR(1), 2,000 + 2,000 | 93.5% to 93.7% | 0.0% |
+    | AR(2), coefficients 1.2 and −0.5, 500 + 500 | 76.2% | 0.0% |
+    | Gaussian AR(1), 1,000 + 50 | 17.1% | 0.4% |
+    | AR(1) with exponential innovations, 500 + 500 | 65.2% | 0.1% |
+    | Independent zeros and ones (37.5% ones), 500 + 500 | 10.2% | 0.2% |
+    | Season of 12 (coefficient 0.8), 150 + 100 | 99.7% | 0.0%, WARN 67.7% |
+    | The same with `max_lag=12` | 99.7% | 0.1% |
+    | Noise with a switching standard deviation, 500 + 500 | 49.5% | 0.5%, WARN 16.6% |
+    | AR(1) with GARCH(1,1) innovations, 500 + 500 | 33.1% | 0.1%, WARN 10.5% |
+    | AR(1) with a level shift in training, 500 + 500 | 46.7% | 0.1% |
+
+    With `tolerance=1`, which leaves the sampling margin alone, the Gaussian, Laplace and
+    Student t(3) rates are 2.2% to 4.6% against a level of 5%.
+  - A forecast with half its weight on the outcome is HALTed in 97.3% to 98.7% of the AR(1) and
+    AR(2) series and WARN in the rest (2.5.0: 100%), and in 97.3% of the seasonal series with
+    `max_lag=12`.
+  - **Three checks, and WARN where there would be HALT when one fails.** The lags describe the
+    series (an F test that the lags up to `max_lag + 10` add nothing to the autoregression, at
+    the 1% level); the absolute errors are independent (Ljung–Box on the absolute residuals at
+    the 1% level; volatility that clusters makes the margin too small); and there are at least
+    30 forecasts (the margin is a normal approximation). In 2.5.0 an AR(1) that did not fit was
+    recorded in `details` and the gate HALTed. With a season longer than `max_lag` or with
+    clustered volatility the best forecast and a leak are both WARN (the leak in 100.0% and
+    97.4% of series): the gate says that it cannot tell them apart.
+  - New keyword `n_test`, the number of forecasts behind `model_mae`. A call without it warns
+    with `FutureWarning` and leaves the sampling error of `model_mae` out of the margin: the best
+    forecast is then HALTed in 1.0% to 1.3% of Gaussian series of 100 + 100 rows, and in 11.1%
+    with 1,000 + 50 rows. `n_test` will be required in 3.0.0. **With a short test period the call
+    without `n_test` can be worse than 2.5.0**: with 1,000 training rows and 5 test rows of
+    innovations of −1, 0 and 1 the best forecast is HALTed in 29.7% of series (2.5.0: 8.4%),
+    because the Gaussian formula of 2.5.0 put the bound of that series too low; for Gaussian
+    series it is 37.3% (2.5.0: 41.3%).
+  - New keyword `alpha` (default 0.05), the one-sided level of the margin. A nominal level.
+  - New keyword `max_lag` (default 10), the largest order tried: set it to the length of the
+    season or more.
+  - **SKIP when no MAE could HALT**: `model_mae` is below `bound / tolerance` and the margin is at
+    least that large. With one forecast from 1,000 training rows this is 53.4% of Gaussian
+    series; release 2.5.0 HALTed 53.0% of them
+    (`docs/audits/evidence_2.6.0/gates/theoretical_bounds_short_test.py`). With fewer than 30
+    forecasts whose errors are often exactly zero (innovations of −1, 0 and 1), the best forecast
+    is WARN in 10.2% of series with one forecast and in 4.3% with five, where 2.5.0 HALTed 10.3%
+    and 8.4%.
+  - A negative `model_mae` raises `ValueError` (it was a HALT), and so do complex values in
+    `y_train` (the imaginary part was dropped with a warning).
+  - A series the autoregression fits exactly has a bound of 0 and is PASS. An exact fit is judged
+    with a tolerance scaled to the data, so `[0, 1, 0, 1, ...]` and a noiseless seasonal series
+    are exact fits and a series with noise of relative size 1e-9 is not.
+  - `details` gains `ar_order`, `ar_coefficients`, `max_lag`, `standard_error`, `margin`, `alpha`,
+    `n_test`, `n_residuals`, `adequacy_p_value`, `adequacy_lags`, `margin_assumption_warning`,
+    `margin_p_value` and `few_forecasts_warning`. `theoretical_mae` is the bound, and
+    `phi_estimate` is still the lag-1 autocorrelation.
+  - Not changed: the bound is for a forecast from the series' own past. A correct model that uses
+    another regressor is HALTed as before (98.6% of series when the regressor explains 64% of the
+    variance; 100% in 2.5.0). The docstring says not to run the gate on such a model.
+- **`gate_residual_diagnostics` no longer HALTs autocorrelated residuals whose mean is zero**
+  ([#132](https://github.com/brandon-behring/temporalcv/issues/132); audit of 2026-12-08, C05 CVG-10). Its test of a zero mean was the one-sample
+  t test, which assumes independent residuals, and a rejection is a HALT with the default flags.
+  The residuals are now regressed on a constant and their own lags (the order by AIC, at most
+  `min(max_lag, n // 10)`), and the test is the t test of the intercept. When AIC chooses no lag it
+  is the one-sample t test, with the same statistic and p-value as before.
+  - **The test of the mean can be inconclusive, and then it cannot HALT.** The gate gives WARN,
+    names the reason, and lists the test in the new `details["inconclusive_tests"]`. Two things are
+    checked: that a unit root is rejected (Dickey–Fuller statistic of the fitted autoregression
+    against its 5% critical value), because residuals that trend or wander have no mean to test;
+    and that the fit leaves no lags out (an F test that the lags up to `max_lag + 10` add nothing,
+    at the 1% level), which is how a season longer than `max_lag` shows.
+  - HALT rate on residuals whose mean is zero, 20,000 series per case, level 5%
+    (`docs/audits/evidence_2.6.0/gates/residual_mean_test.py`):
+
+    | Residuals | 2.5.0 | Now | Inconclusive now |
+    |---|---|---|---|
+    | AR(1), 200 rows, coefficient 0, 0.3, 0.6, 0.9 | 4.9%, 14.7%, 32.5%, 65.7% | 5.5%, 5.5%, 5.9%, 7.1% | 0.2%, 0.2%, 0.3%, 16.6% |
+    | AR(1), 500 rows | 4.8%, 14.8%, 32.8%, 65.5% | 5.0%, 5.1%, 5.3%, 6.0% | 0.2%, 0.2%, 0.2%, 0.3% |
+    | AR(1), 50 rows | 5.0%, 15.0%, 32.8%, 68.4% | 6.6%, 8.8%, 7.7%, 7.5% | 2.1%, 4.6%, 16.2%, 83.9% |
+    | Random walk, 200 rows | 94.5% | 4.8% | 94.3% |
+    | Season of 12 (coefficient 0.8), 240 rows | 46.3% | 0.0% | 100.0% |
+    | The same with `max_lag=12` | 47.0% | 4.9% | 90.9% |
+    | Weekly season (coefficient 0.9), 50 rows | 44.4% | 3.9% | 95.0% |
+    | Errors of a three-step forecast, 200 rows | 25.7% | 3.2% | 32.9% |
+
+  - **Still oversized in short samples**: 6.6% to 8.8% with 50 rows, against a level of 5%.
+  - **Power.** A mean 3 standard errors from zero is HALTed in 84%, 81% and 66% of series of 200
+    rows at coefficients 0, 0.6 and 0.9, and in 81%, 65% and 16% of series of 50 rows: persistent
+    residuals of a short sample are mostly inconclusive.
+  - Four other tests of the mean were measured on the same design (`mean_test_candidates.py`). At
+    coefficient 0.9 with 200 rows, `newey_west_se` rejected in 34.7% of series,
+    `newey_west_se(prewhiten=True)` in 10.4%, the self-normalized statistic in 9.4%, and the test
+    adopted in 7.4%.
+  - The result does not depend on the units of the residuals. The regression is fitted to the
+    scaled series and the intercept's variance comes from a decomposition of the design.
+  - A fit that is exact is judged with a tolerance scaled to the data: `[-1, 1, -1, ...]` has a
+    mean of zero and is not a bias HALT, and `[0, 1, 0, ...]` is.
+  - `max_lag=0` gives the one-sample t test (the Ljung–Box test still uses one lag). Complex
+    residuals, and a `max_lag` that is negative or not an integer, raise `ValueError`.
+  - New keyword `halt_on_bias` (default `True`): with `False` a rejected mean is a WARN, as
+    `halt_on_autocorr` and `halt_on_normality` do for the other two tests.
+  - `details["tests"]["mean_zero"]` gains `ar_order`, `degrees_of_freedom`, `method`, `conclusive`,
+    `reason`, `unit_root_statistic`, `unit_root_critical_value`, `adequacy_p_value` and
+    `adequacy_lags`.
+  - Constant residuals: all zeros give a p-value of 1 (it was NaN); another constant gives 0, as
+    before. Residuals in two columns raise `ValueError` naming `residuals` (they raised
+    `TypeError` from a conversion).
+  - The three tests are not corrected for one another, and the docstring says so: Gaussian white
+    noise is WARN or HALT in 14.5% of series of 200 rows (14.0% in 2.5.0) and in 17.2% of series of
+    50 rows.
 
 - **`spa_test`: the main p-value could not reject, and the statistic was √n too large**
   ([#81](https://github.com/brandon-behring/temporalcv/issues/81); audit of 2026-12-08, C04 STAT-04

@@ -11,6 +11,7 @@ References:
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from temporalcv.gates import (
     GateStatus,
@@ -75,7 +76,7 @@ class TestTheoreticalBoundsBasic:
         result = gate_theoretical_bounds(model_mae, y)
 
         assert result.status == GateStatus.HALT, f"Impossible MAE should HALT, got {result.status}"
-        assert "beats theoretical minimum" in result.message
+        assert "is below the threshold" in result.message
         assert result.recommendation is not None
         assert "leakage" in result.recommendation.lower()
 
@@ -96,19 +97,27 @@ class TestTheoreticalBoundsBasic:
         y = rng.standard_normal(100)
 
         # Get result to find theoretical MAE
-        result_default = gate_theoretical_bounds(model_mae=0.5, y_train=y)
+        result_default = gate_theoretical_bounds(model_mae=0.5, y_train=y, n_test=100)
         theoretical = result_default.details["theoretical_mae"]
+        margin = result_default.details["margin"]
 
-        # MAE at 95% of theoretical
-        model_mae = theoretical * 0.95
+        # MAE at 70% of the bound
+        model_mae = theoretical * 0.70
 
-        # With 10% tolerance (default), should PASS (0.95 > 0.90)
-        result_10 = gate_theoretical_bounds(model_mae, y, tolerance=0.10)
-        assert result_10.status == GateStatus.PASS
+        # With a ratio of 2, the gate can HALT only below half the bound: PASS
+        result_2 = gate_theoretical_bounds(model_mae, y, tolerance=2.0, n_test=100)
+        assert result_2.status == GateStatus.PASS
+        assert result_2.threshold == pytest.approx(theoretical / 2.0 - result_2.details["margin"])
+        # The sampling error of bound / 2 is half that of the bound: a narrower margin
+        assert result_2.details["margin"] < margin
 
-        # With 3% tolerance, should HALT (0.95 < 0.97)
-        result_3 = gate_theoretical_bounds(model_mae, y, tolerance=0.03)
-        assert result_3.status == GateStatus.HALT
+        # With a ratio of 1, only the sampling margin is left: HALT. A tolerance of 1 or
+        # more could not HALT through 2.5.0, so this HALT comes with a notice.
+        with pytest.warns(FutureWarning, match="could not HALT"):
+            result_1 = gate_theoretical_bounds(model_mae, y, tolerance=1.0, n_test=100)
+        assert result_1.status == GateStatus.HALT
+        assert result_1.threshold == pytest.approx(theoretical - result_1.details["margin"])
+        assert result_1.details["margin"] > margin
 
 
 class TestTheoreticalBoundsTheory:
@@ -175,27 +184,33 @@ class TestTheoreticalBoundsTheory:
 
     def test_theoretical_mae_formula(self) -> None:
         """
-        theoretical_mae = sigma_innovation * sqrt(2/pi).
+        theoretical_mae is the mean absolute residual of the autoregression.
 
-        Verify the formula is correctly applied.
+        Through 2.5.0 it was sigma_innovation * sqrt(2/pi), which is the mean
+        absolute value of Gaussian innovations only. For white noise the
+        autoregression has no lag, and its residuals are the deviations from
+        the mean.
         """
         rng = np.random.default_rng(42)
         y = rng.standard_normal(100)
 
-        result = gate_theoretical_bounds(model_mae=0.5, y_train=y)
+        result = gate_theoretical_bounds(model_mae=0.5, y_train=y, n_test=50)
 
         sigma = result.details["sigma_innovation"]
         theoretical = result.details["theoretical_mae"]
 
-        expected = sigma * np.sqrt(2 / np.pi)
-
-        assert abs(theoretical - expected) < 1e-10, (
-            f"Theoretical MAE ({theoretical}) should equal sigma * sqrt(2/pi) ({expected})"
-        )
+        assert result.details["ar_order"] == 0
+        # About the median: the forecast with the smallest absolute error
+        assert theoretical == pytest.approx(float(np.mean(np.abs(y - np.median(y)))), rel=1e-12)
+        assert theoretical <= float(np.mean(np.abs(y - y.mean())))
+        assert sigma == pytest.approx(float(np.std(y, ddof=1)), rel=1e-12)
+        # Near the Gaussian value, and never above the standard deviation
+        assert theoretical == pytest.approx(sigma * np.sqrt(2 / np.pi), rel=0.10)
+        assert theoretical <= sigma
 
 
 class TestAR1AssumptionWarning:
-    """Tests for AR(1) assumption checking via Ljung-Box."""
+    """Tests of the check that the fitted lags describe the series (an F test on further lags)."""
 
     def test_ar1_data_no_warning(self) -> None:
         """
@@ -218,11 +233,12 @@ class TestAR1AssumptionWarning:
             "AR(1) data should not trigger assumption warning"
         )
 
-    def test_ar2_data_triggers_warning(self) -> None:
+    def test_ar2_data_is_fitted_with_two_lags(self) -> None:
         """
-        AR(2) data should trigger AR(1) assumption warning.
+        AR(2) data is described by an autoregression with a second lag: no warning.
 
-        AR(1) model can't capture second-order dynamics.
+        Through 2.5.0 the gate fitted one lag whatever the series, and the
+        warning fired on every AR(2) series.
         """
         rng = np.random.default_rng(42)
         n = 300
@@ -236,37 +252,38 @@ class TestAR1AssumptionWarning:
         for t in range(2, n):
             y[t] = phi1 * y[t - 1] + phi2 * y[t - 2] + rng.standard_normal()
 
-        result = gate_theoretical_bounds(model_mae=1.0, y_train=y)
+        result = gate_theoretical_bounds(model_mae=1.0, y_train=y, n_test=100)
 
-        # AR(1) residuals should show autocorrelation
-        assert result.details["ar1_assumption_warning"] is True, (
-            "AR(2) data should trigger AR(1) assumption warning"
-        )
+        assert result.details["ar_order"] >= 2
+        assert result.details["ar1_assumption_warning"] is False
+
+    @staticmethod
+    def weekly_series() -> np.ndarray:
+        """60 rows that depend on the value 7 rows before: more lags than the fit may use."""
+        rng = np.random.default_rng(2)
+        shocks = rng.standard_normal(360)
+        y = np.zeros(360)
+        for t in range(7, 360):
+            y[t] = 0.8 * y[t - 7] + shocks[t]
+        return y[300:]
+
+    def test_dynamics_beyond_the_fit_trigger_the_warning(self) -> None:
+        """With 60 rows the autoregression has at most 6 lags; the season is at lag 7."""
+        result = gate_theoretical_bounds(model_mae=10.0, y_train=self.weekly_series(), n_test=30)
+
+        assert result.details["ar_order"] <= 6
+        assert result.details["ar1_assumption_warning"] is True
         assert "ar1_assumption_message" in result.details
+        assert result.status == GateStatus.PASS
+        assert "lags the autoregression leaves out" in result.message
 
-    def test_warning_included_in_pass_message(self) -> None:
-        """
-        When AR(1) assumption fails but MAE is valid, message should note it.
-        """
-        rng = np.random.default_rng(42)
-        n = 300
-        phi1 = 0.6
-        phi2 = 0.3
+    def test_below_the_threshold_with_the_warning_is_warn_not_halt(self) -> None:
+        """The bound may not apply to a series the fit does not describe."""
+        result = gate_theoretical_bounds(model_mae=0.01, y_train=self.weekly_series(), n_test=30)
 
-        # Generate AR(2)
-        y = np.zeros(n)
-        y[0] = rng.standard_normal()
-        y[1] = phi1 * y[0] + rng.standard_normal()
-        for t in range(2, n):
-            y[t] = phi1 * y[t - 1] + phi2 * y[t - 2] + rng.standard_normal()
-
-        # Use high MAE so we get PASS
-        result = gate_theoretical_bounds(model_mae=10.0, y_train=y)
-
-        if result.details["ar1_assumption_warning"]:
-            assert "may not hold" in result.message, (
-                "Pass message should note AR(1) assumption caveat"
-            )
+        assert result.metric_value < result.threshold
+        assert result.status == GateStatus.WARN
+        assert "may not apply" in result.message
 
 
 class TestTheoreticalBoundsEdgeCases:
