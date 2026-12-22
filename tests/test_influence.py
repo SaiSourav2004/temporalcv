@@ -179,17 +179,21 @@ class TestLossDifferencesThatAgreeInMostDigits:
         assert diagnostic.n_high_influence_blocks == 0
 
 
-class TestBlocksWhoseSumsAreEqual:
+class TestBlocksWhoseLossesAreEqualUpToTheirPrecision:
     """
-    Squared errors of 0, 0, 5 in nine blocks of three rows and 0, 3, 4 in the tenth,
-    against zeros: every block's differential sums to 25, and no block has any influence.
-
-    The centred values are 25 less a mean of 25/3, which is not a float: the sums of the
-    rounded values differ by rounding, by 3.6e-16 in the tenth block. That rounding was
-    taken for influence, and the tenth block was flagged.
+    A block's sum is known to the uncertainty of its losses (each error taken as known to one
+    unit in its last place, as in ``dm_test``), its share of that of the mean, and the
+    rounding of the sum. Where every block is within that of the mean, the blocks' losses
+    are equal up to their precision: every score is zero and no block is flagged.
     """
 
-    def test_no_block_has_influence(self) -> None:
+    def test_equal_block_sums(self) -> None:
+        """
+        Squared errors of 0, 0, 5 in nine blocks of three rows and 0, 3, 4 in the tenth,
+        against zeros: every block's differential sums to 25. The centred values are 25 less
+        a mean of 25/3, which is not a float: the sums of the rounded values differed by
+        3.6e-16 in the tenth block, and that rounding was taken for influence.
+        """
         errors = np.array([0.0, 0.0, 5.0] * 9 + [0.0, 3.0, 4.0])
 
         result = compute_dm_influence(errors, np.zeros(30), h=3, loss="squared")
@@ -197,21 +201,85 @@ class TestBlocksWhoseSumsAreEqual:
         assert result.block_influence.tolist() == [0.0] * 10
         assert result.n_high_influence_blocks == 0
 
-    def test_blocks_near_the_mean_keep_their_sign(self) -> None:
+    @pytest.mark.parametrize("loss", ["squared", "absolute"])
+    def test_the_same_errors_in_every_block(self, loss: str) -> None:
         """
-        The 5 of the first block raised by one unit in its last place, 2**-50: its square
-        rounds to 25 + 3 * 2**-48. The first block lies 2.7 * 2**-48 above the mean of the
-        block sums, the nine others 0.3 * 2**-48 below it, less than their rounding.
+        Errors of 0, 0.1 and 1 in every block of both models, in another order in the tenth
+        block of the second. The losses of 0.1 are rounded, and in the tenth block their
+        difference from 1 is rounded again: the exact sums of the rounded differentials
+        differ by about 1e-17, and the tenth block was flagged.
+        """
+        errors1 = np.array([0.0, 0.1, 1.0] * 10)
+        errors2 = np.array([0.1, 0.0, 1.0] * 9 + [0.1, 1.0, 0.0])
+
+        result = compute_dm_influence(errors1, errors2, h=3, loss=loss)
+
+        assert result.block_influence.tolist() == [0.0] * 10
+        assert result.n_high_influence_blocks == 0
+
+    @pytest.mark.parametrize(
+        ("errors1", "errors2", "h"),
+        [
+            (
+                np.array([0.0, 0.0, 5 * 2.0**300] * 9 + [1.0, 3 * 2.0**300, 4 * 2.0**300]),
+                np.zeros(30),
+                3,
+            ),
+            (
+                np.r_[2.0**480, 2.0**32, 0.0, 2.0**-60, np.tile([2.0**480, 2.0**32, 0.0, 0.0], 9)],
+                np.tile([2.0**480, 0.0, 2.0**32, 0.0], 10),
+                4,
+            ),
+        ],
+        ids=["one of 25 * 2**600", "2**-120 beside 2**64"],
+    )
+    def test_a_difference_far_below_the_precision_of_the_losses(
+        self, errors1: np.ndarray, errors2: np.ndarray, h: int
+    ) -> None:
+        """
+        Squared losses that sum alike in every block, but for 1 beside 25 * 2**600 in the
+        last block of the first case, and 2**-120 beside 2**64 in the first block of the
+        second: far below the precision of the large losses. In the first case the scores
+        were -0.020 and 0.183, whose squares vanished in the unit of the differential, and no
+        block was flagged. In the second the first block was flagged in one revision.
+        """
+        result = compute_dm_influence(errors1, errors2, h=h, loss="squared")
+
+        assert result.block_influence.tolist() == [0.0] * 10
+        assert result.n_high_influence_blocks == 0
+
+    def test_a_difference_of_one_unit_in_the_last_place(self) -> None:
+        """
+        The 5 of the first block raised by 2**-50, one unit in its last place: its square
+        rounds to 25 + 3 * 2**-48, within the precision of a square of 25.
         """
         errors = np.array([0.0, 0.0, 5.0] * 9 + [0.0, 3.0, 4.0])
         errors[2] += 2.0**-50
 
         result = compute_dm_influence(errors, np.zeros(30), h=3, loss="squared")
 
+        assert result.block_influence.tolist() == [0.0] * 10
+        assert result.n_high_influence_blocks == 0
+
+    def test_a_difference_beyond_the_precision_keeps_its_sign(self) -> None:
+        """
+        Raised by 2**-30, the first block's sum exceeds the others' by 10 * 2**-30, about
+        1e5 times the precision of a square of 25: it lies 0.9 of that above the mean of the
+        block sums, three standard deviations of the scores, and the nine others 0.1 below.
+        The sums are as computed: the tenth block's, of 9 and 16, differs from those of 25 by
+        their rounding, 3.6e-16, which is within its precision.
+        """
+        errors = np.array([0.0, 0.0, 5.0] * 9 + [0.0, 3.0, 4.0])
+        errors[2] += 2.0**-30
+
+        result = compute_dm_influence(errors, np.zeros(30), h=3, loss="squared")
+
         scores = result.block_influence
         assert scores[0] > 0 and np.all(scores[1:] < 0)
-        assert scores[1:].tolist() == [scores[1]] * 9
-        assert scores[0] / scores[1] == pytest.approx(-9.0, rel=1e-12)
+        assert scores[1:9].tolist() == [scores[1]] * 8
+        assert scores[9] == pytest.approx(scores[1], rel=1e-5)
+        assert scores[0] / scores[1] == pytest.approx(-9.0, rel=1e-4)
+        assert result.block_high_mask.tolist() == [True] + [False] * 9
 
 
 class TestTheInfluenceFunctionChecksWhatDMTestChecks:

@@ -55,15 +55,16 @@ def test_the_permissions_of_a_replaced_file_are_kept(
     assert (target / "b.txt").stat().st_mode & 0o777 == control.stat().st_mode & 0o777
 
 
-# The umask belongs to the whole process: a child process sets it.
+# The umask belongs to the whole process: a child process sets it, after the import, under
+# which Python could make a __pycache__ folder beside the script that it cannot search.
 UNDER_A_UMASK_OF_0O177 = """
 import importlib.util, os, sys
 from pathlib import Path
 
-os.umask(0o177)
 spec = importlib.util.spec_from_file_location("make_reference", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+os.umask(0o177)
 with module.scratch_folder() as work:
     (work / "dm_data.csv").write_text("written")
     print((work / "dm_data.csv").read_text())
@@ -81,7 +82,7 @@ def test_a_umask_that_takes_the_owners_search_bit(tmp_path: Path) -> None:
     source, target = folders(tmp_path, ("a.csv",))
 
     run = subprocess.run(
-        [sys.executable, "-c", UNDER_A_UMASK_OF_0O177, str(SCRIPT), str(source), str(target)],
+        [sys.executable, "-B", "-c", UNDER_A_UMASK_OF_0O177, str(SCRIPT), str(source), str(target)],
         capture_output=True,
         text=True,
         check=False,
@@ -91,6 +92,8 @@ def test_a_umask_that_takes_the_owners_search_bit(tmp_path: Path) -> None:
     assert run.stdout.strip() == "written"
     assert (target / "a.csv").read_text() == "new a.csv"
     assert [path.name for path in target.iterdir()] == ["a.csv"]
+    cache = SCRIPT.parent / "__pycache__"
+    assert not cache.exists() or cache.stat().st_mode & 0o100  # the owner can search it
 
 
 def test_a_failed_rename_leaves_no_copies(

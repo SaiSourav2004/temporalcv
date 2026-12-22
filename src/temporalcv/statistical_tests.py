@@ -755,11 +755,13 @@ def _quick_squared_differential(
     ``e1 - e2`` and ``e1 + e2`` neither overflow nor lose digits to underflow: a sum or a
     difference that falls among the subnormal floats is exact. Both are divided by
     ``2**u``, the power of two just above the largest error ``top``, before their product
-    is taken: every value is computed relative to ``2**u``, and rounds alike in any unit.
-    What the division and the product lose to underflow is below ``2**(2u - 1072)`` for
-    each value (both factors are below 2 after the division), far below the uncertainty of
-    the largest value. Returns ``None`` where the largest value is below ``2**(2u - 900)``:
-    ``_rescaled_squared_differential`` handles it.
+    is taken, so that no product overflows. Returns ``None`` where a product falls below
+    ``2**-1022`` while ``|e1| != |e2|``, which happens when an error whose loss differs is
+    far smaller than ``top``: that product lost digits to underflow, and in another unit it
+    would not. ``_rescaled_squared_differential`` takes such errors: it divides by the
+    largest of the errors whose losses differ. Where this function returns values, no
+    product lost digits, and they are those of that function, bit for bit. Also returns
+    ``None`` where the largest value is below ``2**(2u - 900)``.
 
     The bounds on the uncertainties come from ``(e1 - e2)**2 + (e1 + e2)**2``, which is
     ``2 * (e1**2 + e2**2)``: a sum of squares in one pass, and the largest factors.
@@ -783,6 +785,11 @@ def _quick_squared_differential(
         return _Differential(raw, 0, 0.0, 0.0, lambda: np.zeros(n))
     if largest < 2.0**-900:  # also every product vanished where |e1| != |e2|
         return None
+    np.abs(raw, out=total)  # the sums are no longer needed
+    if total.min() < 2.0**-1022 and np.any(
+        (total < 2.0**-1022) & (np.abs(errors_1) != np.abs(errors_2))
+    ):
+        return None  # a product lost digits to underflow (a zero where |e1| = |e2| is exact)
     scale = math.frexp(largest)[1]
     with np.errstate(under="ignore"):
         raw *= 2.0**-scale
@@ -1589,6 +1596,39 @@ def _self_normalizer(centred: np.ndarray) -> float:
 
 
 @_underflow_ignored
+def _self_normalizer_in_a_unit(d: np.ndarray) -> tuple[float, int]:
+    """
+    The self-normalizer of ``d`` divided by ``4**exponent``, and ``exponent``.
+
+    ``d`` is divided by ``2**exponent``, the power of two just above its largest value:
+    exact, but for values below ``2**-1022`` of it. The values are then below 1 and the
+    partial sums below ``2n``, so that no square overflows, and a square that vanishes is
+    below ``2**-1074`` of the largest's. The arithmetic is in the type of ``d``; the
+    result, at most 1, is returned in double precision.
+
+    Examples
+    --------
+    Divided by 4, [3, -3, 3, -3] has partial sums 0.75 and 0 in turn: 2 * 0.5625 / 16.
+
+    >>> import numpy as np
+    >>> _self_normalizer_in_a_unit(np.array([3.0, -3.0, 3.0, -3.0]))
+    (0.0703125, 2)
+    """
+    n = len(d)
+    top = np.max(np.abs(d))
+    exponent = int(np.frexp(top)[1]) if np.isfinite(top) and top > 0 else 0
+    scaled = np.ldexp(d, -exponent)
+
+    # The mean is removed in two passes: the second removes what the rounding of the first
+    # left, which decides the partial sums when the values hardly vary.
+    d_demeaned = scaled - np.mean(scaled)
+    d_demeaned -= np.mean(d_demeaned)
+    partial_sums = np.cumsum(d_demeaned)
+
+    # V_n^SN = (1/n²) Σ S_k², in the unit 2**exponent
+    return float(np.sum(partial_sums**2) / (n**2)), exponent
+
+
 def compute_self_normalized_variance(d: ArrayLike) -> float:
     """
     Compute the self-normalizer of a series from its partial sums.
@@ -1638,7 +1678,9 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
        such as ``np.longdouble``, is kept), after ``d`` is divided by a power of two near
        its largest value. Through 2.5.0 the rounding of a mean computed in one pass
        decided the result for values that agree in most digits, float32 values of
-       ``±1e-23`` gave 0, and values of ``±1e154`` gave ``inf``.
+       ``±1e-23`` gave 0, and values of ``±1e154`` gave ``inf``. A result beyond the range
+       of floats overflows or underflows as NumPy's settings say (``np.errstate``); values
+       that vanish on the way are ignored.
 
     References
     ----------
@@ -1657,27 +1699,12 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
     # of values near 1e-23 vanish. A wider floating type keeps its digits.
     wider = np.issubdtype(d.dtype, np.floating) and np.finfo(d.dtype).eps < np.finfo(float).eps
     d = np.asarray(d, dtype=d.dtype if wider else np.float64)
-    n = len(d)
-    if n == 0:
+    if len(d) == 0:
         return 0.0
-
-    # Divided by the power of two just above the largest value: exact, but for values below
-    # 2**-1022 of it. The values are then below 1 and the partial sums below 2n, so that no
-    # square overflows, and a square that vanishes is below 2**-1074 of the largest's.
-    top = np.max(np.abs(d))
-    exponent = int(np.frexp(top)[1]) if np.isfinite(top) and top > 0 else 0
-    scaled = np.ldexp(d, -exponent)
-
-    # The mean is removed in two passes: the second removes what the rounding of the first
-    # left, which decides the partial sums when the values hardly vary.
-    d_demeaned = scaled - np.mean(scaled)
-    d_demeaned -= np.mean(d_demeaned)
-    partial_sums = np.cumsum(d_demeaned)
-
-    # V_n^SN = (1/n²) Σ S_k², in the unit of d
-    variance = np.sum(partial_sums**2) / (n**2)
-
-    return float(np.ldexp(variance, 2 * exponent))
+    variance, exponent = _self_normalizer_in_a_unit(d)
+    # Back in the unit of d, in double precision. Only here can the result overflow or
+    # underflow, and NumPy reports it as the caller's np.errstate says.
+    return float(np.ldexp(np.float64(variance), 2 * exponent))
 
 
 def _sn_tail(abs_stat: float, sided: str) -> float:
@@ -2612,13 +2639,23 @@ def cw_test(
     d_adjusted = d_unadjusted - adjustment
     mean_d_adjusted = float(np.mean(d_adjusted))
 
-    # Compute variance of adjusted loss differential
+    # The statistic is computed on the adjusted differential divided by the power of two
+    # just above its largest value, which is exact but for values below 2**-1022 of it: it
+    # does not depend on the unit, and no variance of small or large values vanishes or
+    # overflows. A value that vanishes in the division is far below the largest.
+    top = float(np.max(np.abs(d_adjusted)))
+    unit = math.frexp(top)[1] if math.isfinite(top) and top > 0 else 0
+    with np.errstate(under="ignore"):
+        d_unit = np.ldexp(d_adjusted, -unit)
+        mean_unit = float(np.mean(d_unit))
+
+    # Compute variance of adjusted loss differential, in that unit
     if variance_method == "hac":
         # HAC variance with bandwidth h-1 for MA(h-1) structure
         bandwidth = max(0, h - 1)
-        variance = _dm_hac_variance(d_adjusted, bandwidth=bandwidth)
+        variance = _dm_hac_variance(d_unit, bandwidth=bandwidth)
     else:  # self_normalized
-        variance = compute_self_normalized_variance(d_adjusted)
+        variance = compute_self_normalized_variance(d_unit)
 
     # The Harvey et al. (1997) factor corrects the HAC variance at h > 1. It does
     # not apply to the self-normalized statistic.
@@ -2650,9 +2687,9 @@ def cw_test(
     # Compute test statistic
     if self_normalized:
         # sqrt(n) * mean / sqrt(V): the self-normalizer is not divided by n.
-        cw_stat = np.sqrt(n) * mean_d_adjusted / np.sqrt(variance)
+        cw_stat = np.sqrt(n) * mean_unit / np.sqrt(variance)
     else:
-        cw_stat = mean_d_adjusted / np.sqrt(variance)
+        cw_stat = mean_unit / np.sqrt(variance)
 
     if harvey_applied:
         # Adjustment factor: sqrt((n + 1 - 2h + h(h-1)/n) / n)

@@ -27,7 +27,10 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     Where the computed sum is within `R` of `T`, or `R` is more than 2⁻²⁰ of the sum, the
     sum is computed again in exact integer arithmetic.
   - The loss differential is computed as `(e1 − e2)(e1 + e2)` for squared loss, after the
-    errors are divided by a power of two: equal losses give exactly zero, in any unit.
+    errors are divided by a power of two: equal losses give exactly zero, in any unit. Where
+    a product would lose digits to underflow while `|e1| ≠ |e2|`, the power of two is that
+    of the largest error whose loss differs, so that an equal loss far larger than the
+    others cannot erase them.
   - Series built to cancel or to sit at the threshold are pinned in
     `tests/known_answer/test_dm_multistep_reference.py`: an exact zero in eight units, a long-run
     variance of 1/16 beside a variance of 4.4e12 (used), a zero that the rounded mean made positive,
@@ -35,12 +38,19 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     last digits, the same decision in another unit and in reversed time, differentials far
     below the errors whose variation the errors still fix, errors at both ends of the
     floats, subnormal errors that differ in their last place, the same decision on both
-    sides of 2⁻¹⁰²², products below the smallest float in one unit only, and the same result
-    under `np.errstate(under="raise")`, also for errors in long double.
+    sides of 2⁻¹⁰²², products below the smallest float in one unit only, an equal loss far
+    larger than the others, and the same result under `np.errstate(under="raise")`, also
+    for errors in long double.
   - The mean is removed in two passes for both variance methods: the self-normalizer of
     values that agree in most digits was decided by the rounding of a mean of one pass.
   - `compute_dm_influence` uses the same differential, the same centring and the same
-    variance. A block sum within its rounding of zero is computed in exact arithmetic.
+    variance. Where every block's sum is within its precision of zero (the uncertainty of
+    its losses, its share of that of the mean, and the rounding of the sum), every score is
+    zero: the blocks' losses are equal up to their precision. A flag whose score is within
+    that precision of the threshold is not decided by the data, and can differ with the
+    order of the values in a block.
+  - `cw_test` computes its statistic on the adjusted differential divided by a power of two,
+    under both variance methods.
 
 ## 1. Rejection rates when the hypothesis holds
 

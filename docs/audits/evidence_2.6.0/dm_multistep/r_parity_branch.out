@@ -1,5 +1,5 @@
 temporalcv: this branch; reference: R version 4.5.2 (2025-10-31), forecast 9.1.0
-sha256 of the statistical_tests.py that was imported: 55a54ed00b1d22af
+sha256 of the statistical_tests.py that was imported: 57e923cc6b0507c9
 rows where R's variance estimate is positive: against R's default
 h | rows | max abs diff, statistic | max abs diff, p-value | rows with a warning
 1 | 72 | 3.553e-15 | 3.886e-16 | 0

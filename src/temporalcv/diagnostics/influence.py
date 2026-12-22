@@ -18,7 +18,6 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass
-from fractions import Fraction
 from typing import Any, ClassVar, Literal
 
 import numpy as np
@@ -28,6 +27,7 @@ from temporalcv._typing import ArrayLike
 from temporalcv._validation import check_option
 from temporalcv.statistical_tests import (
     _centred,
+    _Differential,
     _dm_variance_of_mean,
     _scaled_loss_differential,
     _underflow_ignored,
@@ -88,33 +88,60 @@ class InfluenceDiagnostic:
         return result_to_dict(self)
 
 
-def _exact_block_sums(d: np.ndarray, blocks: list[tuple[int, int]]) -> np.ndarray:
+def _blocks_equal_within_precision(
+    sums: np.ndarray,
+    rounding: np.ndarray,
+    starts: np.ndarray,
+    lengths: np.ndarray,
+    differential: _Differential,
+) -> bool:
     """
-    For each block given, the sum of ``d - mean(d)`` over its rows: exact, then rounded once.
+    Whether every block's centred sum is within its precision of zero.
 
-    Every float is a whole number over a power of two. With one common denominator the
-    values are integers, and so is ``n * sum(block) - len(block) * sum(all)``.
+    The precision of a block's sum is the rounding of the sum, plus what the precision of
+    the errors lets the sum move: the uncertainties of the block's own values, and its share
+    of those of the mean, ``len(block) / n`` of their total. Where every block is within it,
+    the blocks' losses are equal up to their precision, and what their sums differ by is
+    the rounding of the losses and of the sums.
+
+    Parameters
+    ----------
+    sums : np.ndarray
+        The sum of the centred values of each block, in the unit of ``differential.values``.
+    rounding : np.ndarray
+        A bound on the rounding of each sum, in the same unit.
+    starts : np.ndarray
+        The first row of each block.
+    lengths : np.ndarray
+        The number of rows of each block.
+    differential : _Differential
+        The loss differential and the uncertainty of its values.
 
     Examples
     --------
-    Blocks whose sums are equal lie exactly at the mean, whatever the rounding of the
-    floats 0.1 and 0.05:
+    Four values each known to 1e-16, in two blocks of two: a block's sum is known to
+    2e-16 from its own values and to 2e-16 from the mean.
 
     >>> import numpy as np
-    >>> d = np.array([0.0, 0.0, 0.1, 0.0, 0.05, 0.05, 0.1, 0.0, 0.0])
-    >>> _exact_block_sums(d, [(0, 3), (3, 6), (6, 9)]).tolist()
-    [0.0, 0.0, 0.0]
+    >>> from temporalcv.statistical_tests import _Differential
+    >>> values = np.array([0.5, -0.5, 0.5, -0.5])
+    >>> differential = _Differential(values, 0, 4e-16, 1e-16, lambda: np.full(4, 1e-16))
+    >>> starts, lengths = np.array([0, 2]), np.array([2.0, 2.0])
+    >>> sums = np.array([3e-16, -3e-16])
+    >>> _blocks_equal_within_precision(sums, np.zeros(2), starts, lengths, differential)
+    True
+    >>> _blocks_equal_within_precision(sums * 2, np.zeros(2), starts, lengths, differential)
+    False
     """
-    ratios = [x.as_integer_ratio() for x in d.tolist()]
-    denominator = max(den for _, den in ratios)
-    values = [num * (denominator // den) for num, den in ratios]
-    n, total = len(values), sum(values)
-    return np.array(
-        [
-            float(Fraction(n * sum(values[start:end]) - (end - start) * total, n * denominator))
-            for start, end in blocks
-        ]
-    )
+    magnitude = np.abs(sums)
+    # A first bound that needs no uncertainty of each value: none exceeds the largest.
+    if np.any(magnitude > rounding + 2.0 * lengths * differential.uncertainty_max):
+        return False
+    uncertainty = differential.uncertainty()
+    n = uncertainty.size
+    own = np.add.reduceat(uncertainty, starts)
+    precision = rounding + own + lengths / n * float(np.sum(uncertainty))
+    return bool(np.all(magnitude <= precision))
 
 
 @_underflow_ignored
@@ -289,11 +316,12 @@ def compute_dm_influence(
     # and the sum by eps of the sizes for each term: twice that bounds the rounding.
     eps = float(np.finfo(float).eps)
     rounding = 2.0 * (lengths * centring.shift + (lengths + 1.0) * eps * sizes)
-    close = np.flatnonzero(np.abs(sums) <= rounding)
-    if close.size and np.any(sizes):
-        # Blocks whose sums are at the mean, or nearly: their rounding must not pass for
-        # influence. (Where every centred value is zero, the series is constant.)
-        sums[close] = _exact_block_sums(scaled, [block_indices[b] for b in close])
+    if _blocks_equal_within_precision(sums, rounding, starts, lengths, differential):
+        # Losses equal up to their precision are equal losses, as in dm_test: the sums
+        # differ by rounding only, which must not pass for influence.
+        sums = np.zeros(n_blocks)
+    # Otherwise some block's sum exceeds its precision. A score that is not zero is then
+    # at least about eps * len(block) / n in this unit, whose square does not vanish.
     scaled_block_influence = sums / (n - lengths) * np.sqrt(n)
 
     # Flag high-influence blocks, in the unit of the scaled differential: in the unit of

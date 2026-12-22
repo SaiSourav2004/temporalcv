@@ -1,4 +1,4 @@
-statistical_tests.py sha256 55a54ed00b1d22af
+statistical_tests.py sha256 57e923cc6b0507c9
 20,000 samples per cell; T is the threshold, R the rounding bound of the sum
    dgp  h    n  not above T  of them > 0  within R of T  exact calls  min |S - T| / R
   flat  2   50            0            0              0            0          5.6e+12

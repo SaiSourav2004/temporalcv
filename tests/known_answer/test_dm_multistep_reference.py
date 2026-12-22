@@ -880,7 +880,7 @@ class TestTheUnitOfTheErrors:
         a = 2**-449 and b = 2**-540: a differential of 0.75 a**2, -0.75 a**2 and
         0.75 b**2, of mean b**2 / 4.
 
-        The products (e1 - e2) * (e1 + e2) of the third periods are 0.75 * 2**-1081, below
+        The products (e1 - e2) * (e1 + e2) of the third periods are 0.75 * 2**-1080, below
         the smallest float, and normal floats in the unit 2**100. The errors are normal
         floats in every unit tested. Release 2.5.0 returned nan in the first four units.
         At h = 3 the long-run variance with unit weights is negative, and Bartlett weights
@@ -900,6 +900,31 @@ class TestTheUnitOfTheErrors:
         assert all(message == messages[0] for message in messages)
         expected = exact_statistic(differential, h, weights)
         assert results[0].statistic == pytest.approx(expected, rel=1e-12, abs=0)
+
+    def test_an_equal_loss_far_larger_than_the_others(self) -> None:
+        """
+        Squared errors of a and a, b and 0, 0 and b, and 0 and 0 in turn, a = 2**480 and
+        b = 2**32, the first 0 of model 1 raised to 2**-60: differentials of 0, 2**64,
+        -2**64 and 0, and 2**-120 in the fourth period. Divided by the largest error, which
+        is in a period of equal losses, the product of the fourth period vanished: the
+        statistic was 0 in the units 1 and 1/2, and 9.0e-57 in the units 2 and 8.
+        """
+        a, b = 2.0**480, 2.0**32
+        e1, e2 = np.array([a, b, 0.0, 0.0] * 10), np.array([a, 0.0, b, 0.0] * 10)
+        e1[3] = 2.0**-60
+        differential = [0, 2**184, -(2**184), 0] * 10  # in the unit 2**-120
+        differential[3] = 1
+        units = (-900, -1, 0, 1, 3, 479)  # at 2**480, 2**(32 + 480) squared overflows
+
+        results = [dm_test(e1 * 2.0**k, e2 * 2.0**k) for k in units]
+
+        assert len({(result.statistic, result.pvalue) for result in results}) == 1
+        expected = exact_statistic(differential, 1)
+        assert results[0].statistic == pytest.approx(expected, rel=1e-12, abs=0)
+        assert expected == pytest.approx(9.00467635e-57, rel=1e-8)
+        assert [result.mean_loss_diff for result in results] == pytest.approx(
+            [2.0 ** (2 * k - 120) / 40 for k in units], rel=1e-12, abs=0
+        )
 
     @pytest.mark.parametrize(
         ("e1", "e2"),
@@ -961,14 +986,16 @@ class TestTheMeanIsRemovedInTwoPasses:
     def test_the_clark_west_statistic_in_both_orders(self) -> None:
         """
         ``cw_test(variance_method="self_normalized")`` calls the public self-normalizer.
-        Errors of 1 + k * eps against zeros, with equal predictions, have squared losses of
-        1 + 2k * eps: release 2.5.0 gave 1.042e16, and 6.145e15 in reverse order.
+        Errors of 1 + k * eps against zeros, with equal predictions, have squared losses
+        that round to 1 + 2k * eps: release 2.5.0 gave 1.042e16, and 6.145e15 in reverse
+        order. The expected value is that of exact arithmetic on those losses.
         """
         k = [4, 5, 7, 9, 0, 1, 8, 9, 2, 3, 8, 4, 2, 8, 2, 4, 6, 5, 0, 0]
         k += [8, 7, 8, 5, 8, 3, 4, 7, 1, 3, 1, 4, 9, 1, 3, 4, 9, 2, 5, 2]
         errors = 1.0 + np.array(k) * 2.0**-52
-        values = [Fraction(x) ** 2 for x in errors]
-        assert [float(v) for v in values] == (errors**2).tolist()  # the squares are exact
+        # (1 + k eps)**2 rounds to 1 + 2k eps: k**2 eps**2 is below half its last place
+        assert (errors**2).tolist() == [1.0 + 2 * j * 2.0**-52 for j in k]
+        values = [Fraction(x) for x in (errors**2).tolist()]
         mean = sum(values, Fraction(0)) / 40
         partial, total = Fraction(0), Fraction(0)
         for x in values:
@@ -1016,6 +1043,35 @@ class TestTheMeanIsRemovedInTwoPasses:
 
 class TestThePublicSelfNormalizer:
     """``compute_self_normalized_variance``, which ``cw_test`` also calls."""
+
+    @pytest.mark.skipif(
+        np.finfo(np.longdouble).eps >= np.finfo(np.float64).eps,
+        reason="long double is double precision here",
+    )
+    def test_a_long_double_result_beyond_the_floats(self) -> None:
+        """
+        [1e200, -1e200] * 2 in long double has a self-normalizer of 1.25e399, beyond the
+        floats: it overflows as the same values in double precision do, which NumPy reports
+        and np.errstate(over="raise") turns into an error. It was inf, unreported.
+        """
+        series = np.array([1e200, -1e200] * 2, dtype=np.longdouble)
+
+        with pytest.warns(RuntimeWarning, match="overflow"):
+            assert statistical_tests.compute_self_normalized_variance(series) == math.inf
+        with np.errstate(over="raise"), pytest.raises(FloatingPointError):
+            statistical_tests.compute_self_normalized_variance(series)
+
+    def test_a_result_below_the_floats_follows_the_error_settings(self) -> None:
+        """
+        [1e-200, -1e-200] * 2 has a self-normalizer of 1.25e-401, below the floats: 0 under
+        NumPy's defaults, and an error under np.errstate(under="raise"), as the caller asks.
+        Values that vanish on the way to a result that does not are ignored (below).
+        """
+        series = np.array([1e-200, -1e-200] * 2)
+
+        assert statistical_tests.compute_self_normalized_variance(series) == 0.0
+        with np.errstate(under="raise"), pytest.raises(FloatingPointError):
+            statistical_tests.compute_self_normalized_variance(series)
 
     @pytest.mark.skipif(
         np.finfo(np.longdouble).eps >= np.finfo(np.float64).eps,
@@ -1075,6 +1131,36 @@ class TestThePublicSelfNormalizer:
             )
 
         assert (result.statistic, result.pvalue) == (expected.statistic, expected.pvalue)
+
+    @pytest.mark.parametrize(
+        ("variance_method", "expected"),
+        [("hac", -10.5409255339), ("self_normalized", -94.2809041582)],
+    )
+    def test_the_clark_west_test_in_a_small_unit(
+        self, variance_method: str, expected: float
+    ) -> None:
+        """
+        Restricted errors of 1e-100 and 2e-100 in turn, unrestricted errors of 0, and each
+        model's predictions the negatives of its errors: an adjusted differential of -2e-200
+        and -8e-200 in turn, whose variance is of the order of 1e-400. Release 2.5.0
+        returned nan with a p-value of 1.0, and -94.28 with the errors multiplied by 1e100.
+        """
+        results = []
+        for scale in (1.0, 1e100):
+            restricted = np.array([1e-100, 2e-100] * 20) * scale
+            for setting in ("ignore", "raise"):
+                with np.errstate(under=setting):
+                    results.append(
+                        statistical_tests.cw_test(
+                            np.zeros(40),
+                            restricted,
+                            np.zeros(40),
+                            -restricted,
+                            variance_method=variance_method,
+                        )
+                    )
+
+        assert [result.statistic for result in results] == pytest.approx([expected] * 4, rel=1e-10)
 
 
 class TestTheHorizonIsAWholeNumber:
