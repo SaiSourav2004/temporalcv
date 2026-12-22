@@ -19,7 +19,9 @@ the acceptance line of #124 is "size 2–5% at h = 4 for n = 100 to 2,000 on E3'
   - Directions in which the products do not vary (products that are combinations of the
     others in the sample) are left out first, and the statistic has one degree of freedom for
     each direction kept. Where `Ω` is not positive definite on the directions kept, the
-    function warns and uses the Bartlett weights `1 − j/h` for that call.
+    function warns and uses the Bartlett weights `1 − j/h` for that call. That choice, and
+    the statistic to within `2⁻³⁰` of its size, are those of exact arithmetic on the
+    products as formed, along the directions kept (section 4).
   - At `h = 1` the two forms are the same number, and the function computes `n · R²` as in
     2.5.0.
 - **Also in this branch, at every horizon:** `GWTestResult.q` is the number of products that
@@ -103,7 +105,10 @@ exact rational arithmetic, in the test file itself, for three integer series, on
 lagged instruments and horizons 1, 2, 3, 4 and 6 (45 cases). Whether the matrix with unit
 weights is positive definite is decided exactly, by its leading minors: it is not in 25 of the
 45 cases, and `gw_test` warns in exactly those. Every statistic agrees to a relative 1e-10;
-ten of them are also written out as numbers.
+ten of them are also written out as numbers. The same file holds, against exact arithmetic,
+each case in which an earlier form of the weighing failed (section 4), the series of
+section 4 whose mean is below the smallest normal float, and 150 series of five designs on
+which floating point and exact arithmetic are compared (section 5).
 
 ## 4. Choices
 
@@ -136,30 +141,54 @@ ten of them are also written out as numbers.
 - **Each period in its own unit.** The loss differential of a period is formed from its two
   errors divided by the power of two above the larger of them, and kept with that power; the
   products and the mean are formed from those pairs. A period of large errors sets no unit in
-  which the others vanish or lose their precision. Where the mean is below the smallest
-  normal float it is computed again, exactly, and rounded once: of 12,000 series in which
-  large differentials cancel exactly among small ones (`gw_subnormal_mean.py`), 7,619 have
-  an exact mean below `2⁻¹⁰²²`, and `mean_loss_diff` is the nearest float to it in all of
-  them (`gw_subnormal_mean_branch.out`). At commit 2cfb9b5 of this branch, which took the
-  mean of two passes in the unit of the largest differential, it was another value in
-  2,719, most often 0.
-- **The rounding of the products and of the change of coordinates counts, entry by entry.**
-  The products are expressed in the directions of their singular vectors, each scaled to a
-  mean square of one. A direction of small variance is a combination of products that nearly
-  cancel. Whether the matrix with unit weights is positive definite is decided with one bound
-  on the rounding of every eigenvalue: no eigenvalue moves by more than the norm of the errors
-  in the matrix (Weyl's inequality), which is at most the largest row sum of the bounds on its
-  entries. The error of each coordinate is bounded in each row: `ε` of each product, which
-  was rounded when formed and when divided by its column's root mean square, and `γ_q` of the
-  magnitudes of the terms of the change of coordinates. Each entry of a lag covariance is
-  bounded from the magnitudes and the errors of the pairs of rows that it sums, so that a pair
-  of which one row is zero adds nothing. Where a coordinate may err by more than `2⁻⁴⁰`, or
-  the bound leaves the weights or a direction undecided, the coordinates are computed again
-  with compensated dot products (Ogita, Rump and Oishi 2005) from the products as they are
-  exactly, each the sum of two floats (Dekker's TwoProduct), before the division by their root
-  mean square, which the change of coordinates takes over: no rounding of the products is left
-  to count. Each earlier form of the bound failed a case, compared with exact arithmetic on
-  the same errors:
+  which the others vanish or lose their precision. The mean is that of the differentials as
+  formed: each rounded in the unit of its period, and zero where within its precision of
+  zero. It is computed in two passes in the unit of the largest differential; where the
+  exact mean may be below `2⁻¹⁰²¹`, or is within the precision of the two passes of zero, it
+  is computed again, exactly, and rounded once, below the smallest normal float to a
+  subnormal float or a zero of its sign. `gw_subnormal_mean.py` builds 6,000 series of each
+  of two designs, runs each in both orders of the models, and counts a result as wrong
+  unless it is the nearest float to the exact mean, with its sign bit:
+
+  | Design | Calls with an exact mean below `2⁻¹⁰²²` (negative) | Wrong at 2cfb9b5 | At e33b73e | Now |
+  |---|---|---|---|---|
+  | Large values that cancel exactly among small ones | 7,570 (3,579) | 2,715 | 0 | 0 |
+  | Small values that round one way in the unit of the largest | 4,716 (2,358) | 4,716 | 3,082 | 0 |
+
+  At 2cfb9b5 the mean was that of the two passes, most often 0 where wrong. At e33b73e it was
+  computed again only where that mean was below `2⁻¹⁰²¹`. In the second design the small
+  values are, in the unit of the largest, `a` and `b` times `2⁻¹⁰⁷⁴` with `a` above one
+  half and `b` below it: each of the first rounds up and each of the second to zero, and the
+  two passes gave 2, 4, 8 or 16 times `2⁻¹⁰²²` (2 times in 2,146 of the 3,082 calls), where
+  the exact mean is 0.13 to 0.997 times it. The seventh review of the change found such a
+  series (16 times `2⁻¹⁰²²` for 0.7578); it is a test. In
+  all three commits 4,666 calls warn that one of the two products does not vary and 2 that
+  the losses differ only in their last digits (`gw_subnormal_mean_2cfb9b5.out`,
+  `gw_subnormal_mean_e33b73e.out`, `gw_subnormal_mean_branch.out`).
+- **Floating point where a bound on its rounding shows the answer, exact arithmetic
+  where it does not.** The products are expressed in the directions of their singular
+  vectors, each scaled so that `Γ_0` is near the identity; call them `W`, with `b` the sum
+  of its rows. With unit weights `n·Ω` is `M = W′W + W′P + P′W`, where row `s` of `P` is the
+  sum of the `h − 1` rows of `W` before it, and the statistic is `b′M⁻¹b`. With Bartlett
+  weights `n·Ω` is `S′S / h`, where row `t` of `S` is the sum of the `h` rows of `W` up to
+  row `t`, and the statistic is `h·b′(S′S)⁻¹b`; `S′S` is positive definite wherever `W` has
+  full column rank. Both matrices are formed in floating point with a bound on the error of
+  every entry: of each product, rounded when formed; of the change of coordinates, `γ_q` of
+  the magnitudes of its terms; of the sums of rows, formed by doubling, each term rounded at
+  most twice for each binary digit of `h`; and of the sums over rows, in blocks of 64 and
+  then in pairs. The
+  errors are carried entry by entry, so that a pair of rows of which one is zero adds
+  nothing. No eigenvalue moves by more than the norm of the errors (Weyl's inequality), at
+  most the largest row sum of their bounds. A Cholesky factorization of the matrix less a
+  multiple of the identity that covers those errors, the rounding of the factorization and
+  that of the solve (Higham 2002, Theorems 8.5 and 10.3; Rump 2006, "Verification of
+  positive definiteness", BIT 46) shows the matrix positive definite and the statistic
+  within `2⁻³⁰` of its size of the exact one; a vector `x` with `x′Mx` below zero by more
+  than its rounding shows it not positive definite. Where neither is shown, the matrix and
+  the statistic are computed in exact arithmetic, on the products as exact integers (each
+  product the sum of two floats, Dekker's TwoProduct) along the directions kept, and the
+  statistic is rounded once. Each earlier form of the weighing failed a case, compared with
+  exact arithmetic on the same errors; each case is now a test:
   - One bound for each column lost both directions of a series whose nonzero differentials are
     ten periods apart at `h = 10`, so that every lag covariance is zero: a statistic of 0
     (p = 1), where exact arithmetic gives 7 (p = 0.0302).
@@ -177,17 +206,68 @@ ten of them are also written out as numbers.
     gives 6.3827 and 0.32684. Coordinates computed again from the rounded products gave
     6.00004 for another series, and 5.98392 with its errors times 3 (p = 0.04979 and 0.05019),
     where exact arithmetic gives 5.99558 (p = 0.04990) in both units.
-
-  The exact products give the exact values in each of these cases. Where the smallest
-  eigenvalue is still within the bound of zero, the arithmetic does not decide its sign, and
-  Bartlett weights are used.
+  - Coordinates computed again with compensated dot products (Ogita, Rump and Oishi 2005)
+    from the exact products, at e33b73e, still summed the lag covariances in floating point,
+    and the bound covered the signs of the eigenvalues, not the statistic. Four blocks
+    `[1, −1 + u, 0, 0]` of loss differentials, `u = 1375·2⁻³³`, at `h = 2` have a long-run
+    variance with unit weights of about `1.3·10⁻¹⁴` of `Γ_0`: the statistic was 3.94511
+    (p = 0.04701) where exact arithmetic gives 4 (p = 0.04550), and with the errors times 3
+    Bartlett weights gave 0 (p = 1). With `u = 2⁻²²` and a fifth block, so that two
+    directions vary, it was 6.01257 (p = 0.04948), and 6.00226 times 3, where exact
+    arithmetic gives 5.98689 (p = 0.05011): the rounding moved the p-value across 5%. The
+    seventh review of the change found both.
 - **A decomposition that fails raises.** Through 2.5.0 a `LinAlgError` of the
   least-squares routine, which does not fail on singular matrices, returned a p-value of 1.0
   with a warning of a singular instrument matrix.
-- **Not taken:** a guard on the cost of the lag covariances. Their computation is
-  `O(n · h · q²)`, the cost of the estimator; `dm_test` has the same order at a horizon.
+- **The cost.** In floating point the weighing costs `O(n·q²)` for the sums over rows and
+  `O(n·q·log h)` for the sums of rows, whatever the horizon; through e33b73e the lag
+  covariances cost `O(n·h·q²)`. Exact arithmetic costs more, and only the calls that need it
+  pay it (section 6). No guard on the cost was added.
 - **No warning for long horizons.** Where there are few observations for each step the test is
   conservative (section 1), not liberal.
+
+## 5. Floating point against exact arithmetic
+
+`gw_certified.py` runs `gw_test` on 4,000 series of five designs, three of them built so
+that the long-run covariance is near singular, at horizons 2 to 12 with one to three lags.
+Each call records what the floating-point weighing returned, discards it and goes on in
+exact arithmetic; a case fails where floating point settled it with other weights than
+exact arithmetic, or with a statistic farther than `2⁻³⁰` of its size from the exact one
+(`gw_certified_branch.out`):
+
+| Design | Calls | Settled in floating point | Of them with Bartlett weights | Exact arithmetic |
+|---|---|---|---|---|
+| Independent normal errors | 788 | 788 | 23 | 0 |
+| Blocks `[1, −1 + u, 0, 0]`, as in the seventh review | 758 | 537 | 224 | 221 |
+| Differentials nearly constant | 784 | 241 | 2 | 543 |
+| Differentials of alternating sign | 783 | 282 | 222 | 501 |
+| Student's t with 1.5 degrees of freedom | 793 | 791 | 53 | 2 |
+
+No case failed. The largest relative error of a settled statistic is `1.4·10⁻¹³`, and of a
+settled R-squared `1.2·10⁻¹⁴`; the bound is `2⁻³⁰`, `9.3·10⁻¹⁰`.
+
+## 6. How often exact arithmetic is needed, and its cost
+
+`gw_exact_rate.py` counts the calls that reach exact arithmetic on four ordinary designs
+(independent normal errors, moving averages of order `h − 1`, Student's t with 2 degrees of
+freedom, and one model far better than the other), for 100 to 2,000 errors, horizons 2 to 24
+and one to ten lags, 900 calls each (`gw_exact_rate_branch.out`): 1, 9, 4 and 3, 17 of 3,600
+in all. Bartlett weights were used in 478 of them.
+
+`gw_timing.py` times one call on two independent normal series, best of five, on one core of
+one machine, in milliseconds. The last column forces exact arithmetic (`--exact`); at `h = 1`
+the weighing is not used, and the columns are the same path (`gw_timing_*.out`):
+
+| n | h | `n_lags` | 2cfb9b5 | e33b73e | Now | Now, exact arithmetic |
+|---|---|---|---|---|---|---|
+| 250 | 1 | 1 | 0.281 | 0.283 | 0.284 | 0.282 |
+| 1,000 | 1 | 1 | 0.349 | 0.350 | 0.353 | 0.350 |
+| 250 | 4 | 1 | 0.409 | 0.518 | 0.545 | 0.815 |
+| 1,000 | 4 | 1 | 0.515 | 0.708 | 0.667 | 1.758 |
+| 2,000 | 12 | 1 | 0.856 | 1.593 | 0.825 | 2.891 |
+| 2,000 | 12 | 10 | 3.015 | 7.957 | 3.890 | 69.439 |
+| 10,000 | 30 | 10 | 29.175 | 87.851 | 20.275 | 287.383 |
+| 10,000 | 100 | 1 | 11.393 | 33.079 | 2.098 | 15.428 |
 
 ## Not measured
 
@@ -197,3 +277,6 @@ ten of them are also written out as numbers.
 - The one-sided alternatives under the hypothesis.
 - The published Econometrica (2006) text was not read; section and equation numbers are the
   working paper's.
+- Which directions of the products are kept is decided in floating point, from the singular
+  values at a relative tolerance of `max(n, q)·ε`, as `np.linalg.lstsq` decides a rank; the
+  comparisons with exact arithmetic start from those directions.

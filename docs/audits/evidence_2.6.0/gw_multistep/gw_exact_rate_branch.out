@@ -1,0 +1,7 @@
+sha256 of the statistical_tests.py that was imported: 45181a6456a719aa
+design          calls  exact arithmetic  Bartlett weights
+independent       900                 1                79
+moving average    900                 9               123
+heavy tails       900                 4               123
+one better        900                 3               153
+all              3600                17               478

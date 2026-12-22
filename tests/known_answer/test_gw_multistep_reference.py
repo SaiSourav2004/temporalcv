@@ -13,13 +13,15 @@ paper of April 2003, and not from the code under test:
   degrees of freedom.
 
 Where that ``Omega`` is not positive definite (decided here by its leading minors, exactly),
-the weights are Bartlett's ``1 - j/h``.
+the weights are Bartlett's ``1 - j/h``. A column of products that is zero in every period is
+left out, as ``gw_test`` leaves it out, with its degree of freedom.
 
 Release 2.5.0 had no ``horizon`` argument: it took every error for a one-step error.
 """
 
 from __future__ import annotations
 
+import math
 import warnings
 from collections.abc import Sequence
 from fractions import Fraction
@@ -29,10 +31,11 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from temporalcv import statistical_tests
 from temporalcv.statistical_tests import (
     GWTestResult,
-    _compensated_matmul,
     _gw_differential,
+    _gw_exact_wald,
     _gw_products,
     _gw_wald,
     gw_test,
@@ -56,7 +59,9 @@ def exact_mean_and_omega(
         [Fraction(d[s])] + [Fraction(d[s] * d[s - h - k]) for k in range(lags)]
         for s in range(first, len(d))
     ]
-    n, q = len(rows), 1 + lags
+    varying = [i for i in range(1 + lags) if any(row[i] for row in rows)]
+    rows = [[row[i] for i in varying] for row in rows]
+    n, q = len(rows), len(varying)
     mean = [sum(row[i] for row in rows) / n for i in range(q)]
 
     def gamma(j: int) -> Matrix:
@@ -846,10 +851,6 @@ class TestProductsThatVaryInFewerDirections:
         assert expected == pytest.approx(5.99557808, rel=1e-8)
         assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0)
 
-    def test_compensated_products_need_matching_shapes(self) -> None:
-        with pytest.raises(ValueError, match="2 columns against 1 rows"):
-            _compensated_matmul(np.ones((1, 2)), np.ones((1, 1)))
-
     def test_the_r_squared_of_nearly_collinear_products(self) -> None:
         """
         52 absolute errors of 1, the first raised by 2**-42, against zeros, at horizon 2:
@@ -890,6 +891,151 @@ class TestProductsThatVaryInFewerDirections:
         assert ["Bartlett" in str(w.message) for w in caught] == [True]
         assert result.q == 2
         assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
+
+    @pytest.mark.parametrize("factor", [1.0, 3.0])
+    def test_lag_covariances_that_cancel_to_a_small_long_run_variance(self, factor: float) -> None:
+        """
+        [1, -1 + u, 0, 0] four times between zeros, u = 1375 * 2**-33, at horizon 2: the
+        lagged product is zero in every period, and the long-run variance of the other,
+        Gamma_0 + 2 Gamma_1, is about 1.3e-14 of Gamma_0. From lag covariances summed in
+        floating point the statistic was 3.94511 (p = 0.04701) for the exact 4
+        (p = 0.04550); times 3 the variance came out as not above its rounding, and
+        Bartlett weights gave a statistic of 0 (p = 1.0). The seventh review of the change
+        found it.
+        """
+        u = 1375 * 2.0**-33
+        d = [factor * x for x in [0.0, 0.0] + [1.0, -1.0 + u, 0.0, 0.0] * 4 + [0.0] * 34]
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(e1, e2, loss="absolute", horizon=2)
+
+        assert not fell_back
+        assert expected == pytest.approx(4.0, rel=1e-12, abs=0)
+        assert not any("Bartlett" in str(w.message) for w in caught)
+        assert result.q == 1
+        assert result.statistic == pytest.approx(expected, rel=2.0**-30, abs=0)
+
+    @pytest.mark.parametrize("factor", [1.0, 3.0])
+    def test_lag_covariances_that_nearly_cancel_in_two_directions(self, factor: float) -> None:
+        """
+        As above with u = 2**-22, and a fifth block [1, -1 + 7u / 8, 0, 1]: both products
+        vary, and the smallest eigenvalue of Omega is about 7e-14 of the largest. Its sign was
+        clear, but from lag covariances summed in floating point the statistic was 6.01257
+        (p = 0.04948), and times 3 6.00226, for the exact 5.98689 (p = 0.05011). The seventh
+        review of the change found it.
+        """
+        u = 2.0**-22
+        block = [1.0, -1.0 + 7 * u / 8, 0.0, 1.0]
+        d = [factor * x for x in [0.0, 0.0] + [1.0, -1.0 + u, 0.0, 0.0] * 4 + block + [0.0] * 30]
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(e1, e2, loss="absolute", horizon=2)
+
+        assert not fell_back
+        assert expected == pytest.approx(5.98688525, rel=1e-8, abs=0)
+        assert caught == []
+        assert result.q == 2
+        assert result.statistic == pytest.approx(expected, rel=2.0**-30, abs=0)
+
+
+class TestFloatingPointAndExactArithmetic:
+    @staticmethod
+    def cases(rng: np.random.Generator) -> list[tuple[np.ndarray, np.ndarray, int, int, str]]:
+        """Errors of five designs, with a horizon, a number of lags and a loss for each."""
+        cases = []
+        for trial in range(150):
+            n = int(rng.integers(52, 160))
+            design = trial % 5
+            if design == 0:
+                e1, e2 = rng.standard_normal(n), 1.1 * rng.standard_normal(n)
+            elif design == 1:  # lag covariances that nearly cancel, as in the tests above
+                u = int(rng.integers(1, 2**12)) * 2.0 ** -int(rng.integers(12, 52))
+                blocks = [1.0, -1.0 + u, 0.0, 0.0] * int(rng.integers(2, 12))
+                d = np.array([0.0, 0.0, *blocks] + [0.0] * int(rng.integers(30, 60)))
+                e1, e2 = errors_with_absolute_loss_differential(d * float(rng.choice([1, 3])))
+            elif design == 2:  # nearly constant differentials: nearly collinear products
+                d = 1.0 + 2.0 ** -int(rng.integers(10, 45)) * rng.standard_normal(n)
+                e1, e2 = errors_with_absolute_loss_differential(d)
+            elif design == 3:  # alternating signs: lag covariances near minus Gamma_0
+                scale = 1 + 2.0 ** -int(rng.integers(8, 40)) * rng.standard_normal(n)
+                e1, e2 = errors_with_absolute_loss_differential((-1.0) ** np.arange(n) * scale)
+            else:
+                e1, e2 = rng.standard_t(1.5, n), rng.standard_t(1.5, n)
+            horizon = int(rng.choice([2, 3, 4, 6]))
+            lags = int(rng.choice([1, 2, 3]))
+            loss = "absolute" if design in (1, 2, 3) else str(rng.choice(["squared", "absolute"]))
+            cases.append((e1, e2, horizon, lags, loss))
+        return cases
+
+    @staticmethod
+    def call(
+        e1: np.ndarray, e2: np.ndarray, horizon: int, lags: int, loss: str
+    ) -> tuple[GWTestResult, bool]:
+        """The result, and whether Bartlett weights were used."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(e1, e2, n_lags=lags, loss=loss, horizon=horizon)  # type: ignore[arg-type]
+        return result, any("Bartlett weights are used" in str(w.message) for w in caught)
+
+    def test_where_floating_point_settles_a_case_it_agrees_with_exact_arithmetic(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        150 series of five designs, three of them built to cancel: each is weighed as
+        ``gw_test`` weighs it, and again in exact arithmetic alone. The choice of weights and
+        the degrees of freedom are the same, and the statistics within 2**-30 of each other.
+        Both ways of weighing occur: floating point settles most cases, and exact arithmetic
+        the others.
+        """
+        exact_calls = []
+        exact_wald = statistical_tests._gw_exact_wald
+
+        def counted(*args: object, **kwargs: object) -> tuple[float, bool, float]:
+            exact_calls.append(1)
+            return exact_wald(*args, **kwargs)  # type: ignore[arg-type]
+
+        settled = 0
+        for e1, e2, horizon, lags, loss in self.cases(np.random.default_rng(124)):
+            try:
+                with monkeypatch.context() as patched:
+                    patched.setattr(statistical_tests, "_gw_exact_wald", counted)
+                    before = len(exact_calls)
+                    result, bartlett = self.call(e1, e2, horizon, lags, loss)
+                    settled += len(exact_calls) == before
+            except ValueError:
+                continue  # too few periods for the lags at this horizon
+            with monkeypatch.context() as patched:
+                patched.setattr(statistical_tests, "_gw_weighed", lambda *_: None)
+                exact, exact_bartlett = self.call(e1, e2, horizon, lags, loss)
+
+            assert bartlett == exact_bartlett
+            assert result.q == exact.q
+            assert result.statistic == pytest.approx(exact.statistic, rel=2.0**-30, abs=0)
+        assert settled >= 60
+        assert len(exact_calls) >= 20
+
+    def test_ordinary_errors_stay_in_floating_point(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def failing(*args: object, **kwargs: object) -> None:
+            raise AssertionError("exact arithmetic was not needed")
+
+        monkeypatch.setattr(statistical_tests, "_gw_exact_wald", failing)
+        e1, e2 = TestOneStepIsUnchanged.sample()
+
+        for horizon in (2, 3, 4, 6):
+            assert gw_test(e1, e2, horizon=horizon).statistic > 0.0
+
+    def test_directions_dependent_in_exact_arithmetic_raise(self) -> None:
+        """``_gw_wald`` keeps no such direction; were one kept, no statistic would be true."""
+        rows = np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]])
+
+        with pytest.raises(np.linalg.LinAlgError, match="dependent in exact arithmetic"):
+            _gw_exact_wald(rows, np.zeros_like(rows), None, 2)
 
 
 class TestTheDirectionIsThatOfThePeriodsTested:
@@ -1026,6 +1172,48 @@ class TestTheDirectionIsThatOfThePeriodsTested:
         assert result.mean_loss_diff == float(expected)
         assert result.mean_loss_diff > 0.0
 
+    @pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
+    def test_a_subnormal_mean_of_values_that_round_one_way_in_the_largest_unit(
+        self, sign: int
+    ) -> None:
+        """
+        2**55 and -2**55, then 33 differentials of 8.5 and 29 of -8 times 2**-1022: the exact
+        mean is 0.7578125 times 2**-1022. In the unit of the largest, 2**56, the small values
+        fall below the normal floats, where each of the first rounds up and each of the second
+        to zero: the mean of the two passes was 16 times 2**-1022, too large to be taken for a
+        subnormal mean. The seventh review of the change found it.
+        """
+        m = 2.0**-1022
+        d = sign * np.array([0.0, 2.0**55, -(2.0**55)] + [8.5 * m] * 33 + [-8 * m] * 29)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the products that vary are not the subject
+            result = gw_test(e1, e2, loss="absolute")
+
+        expected = sign * (Fraction(33 * 17, 2) - 29 * 8) / 64 * Fraction(m)
+        assert expected == sign * Fraction(97, 128) * Fraction(m)
+        assert result.mean_loss_diff == float(expected)
+        assert math.copysign(1.0, result.mean_loss_diff) == sign
+
+    def test_the_mean_is_that_of_the_differentials_as_formed(self) -> None:
+        """
+        Errors of 1 and 2**-1022, then of 0 and 1, thirty times each, after a period that
+        is an instrument only: the losses differ by 1 - 2**-1022 and by -1, whose mean is
+        -2**-1023. In the unit of its larger error, 2, the first differential is
+        0.5 - 2**-1023, which rounds to 0.5: formed, the differentials are 1 and -1, and their
+        mean, the one reported, is 0. The seventh review of the change asked that the
+        documentation say so.
+        """
+        e1 = np.array([0.0] + [1.0, 0.0] * 30)
+        e2 = np.array([0.0] + [2.0**-1022, 1.0] * 30)
+        values, powers, _, _ = _gw_differential(e1, e2, "absolute")
+
+        result = gw_test(e1, e2, loss="absolute")
+
+        assert np.ldexp(values[1:3], powers[1:3]).tolist() == [1.0, -1.0]
+        assert result.mean_loss_diff == 0.0
+
 
 class TestTheHorizonArgument:
     def test_it_is_keyword_only(self) -> None:
@@ -1104,24 +1292,31 @@ class TestTheHorizonArgument:
 
 
 class TestTheResult:
-    @pytest.mark.parametrize(("horizon", "routine"), [(1, "lstsq"), (2, "eigh"), (2, "svd")])
+    @pytest.mark.parametrize(
+        ("horizon", "routine", "alternating"),
+        [(1, "lstsq", False), (2, "eigh", True), (2, "svd", False)],
+    )
     def test_a_decomposition_that_does_not_converge_raises(
-        self, monkeypatch: pytest.MonkeyPatch, horizon: int, routine: str
+        self, monkeypatch: pytest.MonkeyPatch, horizon: int, routine: str, alternating: bool
     ) -> None:
         """
         A decomposition that does not converge is a failure of the arithmetic. Through
         2.5.0 one in the least-squares routine returned a p-value of 1.0, with a warning of
-        a singular instrument matrix.
+        a singular instrument matrix. The eigendecomposition looks for a direction in which
+        the unit weights fail, as they do for the alternating series at horizon 2.
         """
 
         def failing(*args: object, **kwargs: object) -> None:
             raise np.linalg.LinAlgError(f"{routine} did not converge")
 
         monkeypatch.setattr(np.linalg, routine, failing)
-        e1, e2 = TestOneStepIsUnchanged.sample()
+        if alternating:
+            e1, e2 = errors_with_absolute_loss_differential(ALTERNATING)
+        else:
+            e1, e2 = TestOneStepIsUnchanged.sample()
 
         with pytest.raises(np.linalg.LinAlgError, match="a decomposition of the products"):
-            gw_test(e1, e2, horizon=horizon)
+            gw_test(e1, e2, loss="absolute", horizon=horizon)
 
     def test_it_names_the_horizon(self) -> None:
         result, _ = run(CUBIC, 4)

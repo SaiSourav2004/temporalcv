@@ -1,0 +1,10 @@
+sha256 of the statistical_tests.py that was imported: 45181a6456a719aa
+design         calls  settled in floating point (Bartlett weights)  exact
+normal           788       788 (  23)                                  0
+cancelling       758       537 ( 224)                                221
+near constant    784       241 (   2)                                543
+alternating      783       282 ( 222)                                501
+heavy            793       791 (  53)                                  2
+largest relative error of a settled statistic: 1.405e-13 (allowed 9.313e-10)
+largest relative error of a settled R-squared: 1.249e-14
+settled with other weights, or a statistic beyond 2**-30: 0

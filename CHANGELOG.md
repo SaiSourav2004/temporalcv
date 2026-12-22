@@ -33,7 +33,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `d_{t−h}, …, d_{t−h−n_lags+1}`. The covariance of the products of instruments and loss
   differential adds their autocovariances up to lag `h − 1`, each with weight one: equation (8)
   of Giacomini and White's working paper of April 2003. Where that matrix is not positive
-  definite, the function warns and uses Bartlett weights `1 − j/h` for that call. `horizon` is
+  definite, the function warns and uses Bartlett weights `1 − j/h` for that call. That choice,
+  and the statistic to within `2⁻³⁰` of its size, are those of exact arithmetic on the loss
+  differentials as the test forms them: where a bound on the rounding of the floating-point
+  computation does not show them, they are computed in exact arithmetic. `horizon` is
   keyword-only, as ADR 0003 asks of new parameters; its default of 1 gives the numbers of
   2.5.0. `GWTestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key. It is the last
   field of the dataclass, with the default 1. A result pickled by 2.5.0 loads without the new
@@ -364,10 +367,12 @@ For the three tests delegated to arch, the scripts and their outputs are in
   Each column of products is formed relative to its largest product, from the values of its
   factors and their powers of two, and the mean relative to the largest differential. The statistic
   is 12.757033 in each of these units, and a power of two as the factor changes no bit of it.
-  Where the mean is below the smallest normal float, `mean_loss_diff` is the exact mean
-  rounded once, a subnormal float or a zero of its sign, and the one-sided alternatives take
-  the sign of the mean before that rounding: for 61 squared errors of 2⁻⁵³⁸ against zeros,
-  2.5.0 returned a statistic of 0.0 with p-values of 1.0, and `"greater"` now has 4.7e-15.
+  Where the mean may be below `2⁻¹⁰²¹`, `mean_loss_diff` is the exact mean of the loss
+  differentials as the test forms them (each rounded in the unit of its period) rounded once,
+  below the smallest normal float a subnormal float or a zero of its sign, and the one-sided
+  alternatives take the sign of the mean before that rounding: for 61 squared errors of 2⁻⁵³⁸
+  against zeros, 2.5.0 returned a statistic of 0.0 with p-values of 1.0, and `"greater"` now
+  has 4.7e-15.
 - **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
   series, and `run_gates_stratified` does so in each regime**
   ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better
