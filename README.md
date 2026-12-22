@@ -64,8 +64,9 @@ def walk_forward_mae(X):
 
 signal_lags = gate_signal_verification(Ridge(), lags, y, random_state=0)
 signal_leaky = gate_signal_verification(Ridge(), leaky, y, random_state=0)
-improvement_lags = gate_suspicious_improvement(*walk_forward_mae(lags))
-improvement_leaky = gate_suspicious_improvement(*walk_forward_mae(leaky))
+# actuals=y lets the gate estimate what the series' own past predicts
+improvement_lags = gate_suspicious_improvement(*walk_forward_mae(lags), actuals=y)
+improvement_leaky = gate_suspicious_improvement(*walk_forward_mae(leaky), actuals=y)
 
 for result in (signal_lags, signal_leaky, improvement_lags, improvement_leaky):
     print(result)
@@ -74,8 +75,8 @@ for result in (signal_lags, signal_leaky, improvement_lags, improvement_leaky):
 ```text
 [HALT] signal_verification: Permutation test: p=0.0099 < α=0.05 (model has signal)
 [HALT] signal_verification: Permutation test: p=0.0099 < α=0.05 (model has signal)
-[PASS] suspicious_improvement: Improvement 1.5% is reasonable
-[HALT] suspicious_improvement: Model 38.1% better than baseline (max: 20%)
+[PASS] suspicious_improvement: Improvement 1.5% is reasonable (a forecast from the series' own past is expected to be 1.4% better than persistence)
+[HALT] suspicious_improvement: Model 38.1% better than baseline (max: 21.1%; a forecast from the series' own past is expected to be 1.4% better than persistence)
 ```
 
 Both models carry signal, so the signal gate HALTs on both: it cannot tell a useful lag from
@@ -84,7 +85,7 @@ a leak. The comparison with the naive forecast can.
 | Gate | HALT means | PASS means |
 |------|------------|------------|
 | `gate_signal_verification` | The model predicts better than it does on shuffled targets. Expected of a model that works; find out where the signal comes from | No detectable signal: check the features |
-| `gate_suspicious_improvement` | More than 20% better than the naive forecast: look for a leak | The improvement is plausible |
+| `gate_suspicious_improvement` | An error more than 20% below that of a forecast from the series' own past (which `actuals` lets the gate estimate): look for a leak | The improvement is plausible |
 | `gate_temporal_boundary` | The gap between training and test is shorter than the horizon | The gap is long enough |
 
 ---
@@ -168,7 +169,7 @@ from temporalcv import run_gates
 from temporalcv.gates import gate_temporal_boundary
 
 report = run_gates([
-    gate_suspicious_improvement(*walk_forward_mae(lags)),
+    gate_suspicious_improvement(*walk_forward_mae(lags), actuals=y),
     gate_temporal_boundary(train_end_idx=train[-1], test_start_idx=test[0], horizon=2),
 ])
 if report.status == "HALT":

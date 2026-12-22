@@ -66,7 +66,7 @@ df['volatility_20'] = df['price'].shift(1).rolling(20).std()
 from temporalcv.gates import gate_suspicious_improvement
 
 # Both errors on the same walk-forward test rows
-result = gate_suspicious_improvement(model_mae, persistence_mae)
+result = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)
 if result.status == "HALT":
     print("Implausible improvement: leave the rolling features out one at a time")
 ```

@@ -27,7 +27,8 @@ The 20% threshold became the "too good to be true" heuristic.
 For high-persistence series (ACF(1) > 0.9):
 - Persistence (predict no change) is a strong baseline
 - The theoretical optimal forecast is `φ × y_{t-1}` where φ ≈ 0.95
-- Expected improvement: `(1 - φ) × σ_y / σ_ε` ≈ 5-15%
+- That forecast improves on persistence by `1 - sqrt((1 + φ) / 2)`: 1.3% at φ = 0.95 and
+  2.5% at φ = 0.9
 
 Beating persistence by >20% means either:
 1. Persistence is not the right baseline (rare for financial data)
@@ -67,6 +68,10 @@ print(result.status)   # GateStatus.HALT
 print(result.message)  # "Model 23.6% better than baseline (max: 20%)"
 ```
 
+This is the fixed rule, which assumes a series close to a random walk. From 2.6.0 a call without
+the series gives a `FutureWarning`; pass `actuals=y`, as shown below, and it will be required in
+3.0.0.
+
 ---
 
 ## Calibrating the Threshold
@@ -79,9 +84,25 @@ The 20% threshold is [T3] (assumption needing justification). You may need to ad
 - Data where persistence is theoretically optimal
 
 ### When to Raise (More Lenient)
-- Lower persistence series (ACF(1) < 0.8)
 - Data with strong seasonal patterns
 - Situations where external information genuinely helps
+
+### When the Series Has Little Persistence
+
+Do not raise the threshold by hand: pass the series. For a Gaussian AR(1) with coefficient φ,
+forecast one step ahead, the best forecast improves on persistence by `1 - sqrt((1 + φ) / 2)` in
+MAE and in RMSE, which is 13% at φ = 0.5 and 29% at φ = 0, so the fixed 20% HALTs a correct model
+whenever φ is below about 0.28. In MSE the improvement is `(1 - φ) / 2`: 25% at φ = 0.5 and 50% at
+φ = 0, above 20% whenever φ is below 0.6. For other series, horizons and error distributions there
+is no such formula, and the gate estimates the number from the series.
+
+```python
+result = gate_suspicious_improvement(model_mae, persistence_mae, actuals=y)
+```
+
+With `actuals` the gate estimates what a forecast from the series' own past gains over
+persistence, and HALTs a model whose error is more than 20% below that forecast's. See the
+[API page](../../api/gates.md).
 
 **Always document your justification** in SPECIFICATION.md Amendment History.
 
@@ -138,19 +159,20 @@ Leave each feature out in turn
 
 ```python
 def test_suspicious_improvement_detection():
-    """Gate should HALT on >20% improvement."""
-    # Model appears to beat baseline by 25%
-    model_mae = 0.045
-    baseline_mae = 0.060
+    """Gate should HALT on >20% improvement where persistence is the best forecast."""
+    y = np.cumsum(np.random.default_rng(0).standard_normal(500))  # a random walk
+    baseline_mae = float(np.mean(np.abs(np.diff(y))))  # persistence, y[t-1]
+    model_mae = 0.75 * baseline_mae  # appears to beat persistence by 25%
 
     result = gate_suspicious_improvement(
         model_metric=model_mae,
         baseline_metric=baseline_mae,
-        threshold=0.20
+        threshold=0.20,
+        actuals=y,  # the HALT limit becomes 20.2%: the own past adds 0.2%
     )
 
     assert result.status == GateStatus.HALT
-    assert "25" in result.message  # 25% improvement
+    assert "25.0%" in result.message  # 25% improvement
 ```
 
 ---

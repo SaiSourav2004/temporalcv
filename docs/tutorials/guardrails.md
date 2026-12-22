@@ -100,7 +100,8 @@ from temporalcv.gates import gate_suspicious_improvement
 result = gate_suspicious_improvement(
     model_metric=model_mae,
     baseline_metric=persistence_mae,
-    threshold=0.20  # 20% improvement threshold
+    threshold=0.20,  # HALT when the error is 20% below that of the series' own past
+    actuals=y,       # the series, from which that forecast is estimated
 )
 ```
 
@@ -136,7 +137,7 @@ if signal.status == "PASS":
 
 # 2. Is the result plausible, and the gap long enough?
 report = run_gates([
-    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_suspicious_improvement(model_mae, persistence_mae, actuals=y),
     gate_temporal_boundary(train[-1], test[0], horizon=1),
 ])
 if report.status == "HALT":

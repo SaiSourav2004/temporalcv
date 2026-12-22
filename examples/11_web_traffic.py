@@ -362,17 +362,24 @@ print("=" * 70)
 best_model_mae = min(gb_mae, ridge_mae)
 improvement = (seasonal_naive_mae - best_model_mae) / seasonal_naive_mae
 
+# The gate's baseline is persistence, y[t-1], on the same rows. With actuals the gate
+# estimates how much better a forecast from the series' own past is than persistence;
+# max_lag=7 lets that forecast use the same day last week.
+persistence_mae = np.mean(np.abs(y_test - df_test["traffic_lag1"].values))
 gate_result = gate_suspicious_improvement(
     model_metric=best_model_mae,
-    baseline_metric=seasonal_naive_mae,
-    threshold=0.30,  # HALT if >30% improvement
-    warn_threshold=0.15,  # WARN if >15% improvement
+    baseline_metric=persistence_mae,
+    threshold=0.30,  # HALT if more than 30% better than that forecast
+    warn_threshold=0.15,  # WARN if more than 15% better
+    actuals=y_test,
+    max_lag=7,
 )
 
 print("\n📊 Gate: Suspicious Improvement Check")
 print(f"   Best model MAE: {best_model_mae:.2f}")
 print(f"   Seasonal naive MAE: {seasonal_naive_mae:.2f}")
-print(f"   Improvement: {improvement * 100:.1f}%")
+print(f"   Improvement over seasonal naive: {improvement * 100:.1f}%")
+print(f"   Persistence MAE (the gate's baseline): {persistence_mae:.2f}")
 print(f"   Status: {gate_result.status}")
 print(f"   Message: {gate_result.message}")
 

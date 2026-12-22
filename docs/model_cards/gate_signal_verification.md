@@ -213,7 +213,7 @@ if signal.status == "PASS":
 
 # 2. Is the result plausible, and the gap long enough? Stop on these
 report = run_gates([
-    gate_suspicious_improvement(model_mae, persistence_mae),
+    gate_suspicious_improvement(model_mae, persistence_mae, actuals=y),
     gate_temporal_boundary(train[-1], test[0], horizon=1),
 ])
 if report.status == "HALT":

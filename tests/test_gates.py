@@ -25,6 +25,11 @@ from temporalcv.gates import (
     run_gates,
 )
 
+# The calls below are of the rule without ``actuals``, which gives a FutureWarning from 2.6.0
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:gate_suspicious_improvement was called without actuals:FutureWarning"
+)
+
 # =============================================================================
 # Fixtures
 # =============================================================================

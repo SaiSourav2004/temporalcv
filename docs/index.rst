@@ -23,7 +23,7 @@ Quick Example
 
    # Stop when the result is too good to be true, or the gap is too short
    report = run_gates([
-       gate_suspicious_improvement(model_mae, persistence_mae),
+       gate_suspicious_improvement(model_mae, persistence_mae, actuals=y),
        gate_temporal_boundary(train_end_idx, test_start_idx, horizon=1),
    ])
    if report.status == "HALT":

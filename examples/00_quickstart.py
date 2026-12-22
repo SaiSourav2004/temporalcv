@@ -59,7 +59,10 @@ print(gate_signal_verification(model, X, y, random_state=42))
 
 # Step 4: Is the result too good to be true? This is the report to stop on
 print("\n--- Validation Gates ---")
-report = run_gates([gate_suspicious_improvement(model_mae, baseline_mae, threshold=0.20)])
+# actuals=y lets the gate estimate what a forecast from the series' own past achieves
+report = run_gates(
+    [gate_suspicious_improvement(model_mae, baseline_mae, threshold=0.20, actuals=y)]
+)
 print(report.summary())
 
 if report.status == "HALT":
