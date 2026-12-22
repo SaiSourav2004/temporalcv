@@ -36,6 +36,7 @@ e1_ds1 to e1_ds5    60 to 200  the audit's data sets
 from __future__ import annotations
 
 import csv
+import os
 import shutil
 import subprocess
 import sys
@@ -143,6 +144,35 @@ def read_hex_columns(path: Path) -> list[tuple[str, str, str, str]]:
         ]
 
 
+def install(source: Path, names: tuple[str, ...]) -> None:
+    """
+    Copy the named files from ``source`` next to this script, replacing what is there.
+
+    Each file is first copied to a new file of a unique name in this folder, and only
+    when all copies have succeeded is each renamed over its target. A copy that fails
+    leaves every committed file whole and removes the copies. A rename does not write,
+    but three renames are not one step: a failure between them would leave some files
+    old and some new, and the comparison with R would show it.
+
+    Examples
+    --------
+    >>> install(Path("."), ())  # nothing to copy
+    """
+    copies: list[tuple[Path, str]] = []
+    try:
+        for name in names:
+            handle, path = tempfile.mkstemp(prefix=f".{name}.", suffix=".new", dir=HERE)
+            os.close(handle)
+            copies.append((Path(path), name))
+            shutil.copyfile(source / name, path)
+    except BaseException:
+        for path, _ in copies:
+            path.unlink(missing_ok=True)
+        raise
+    for path, name in copies:
+        path.replace(HERE / name)
+
+
 def main() -> int:
     """
     Write the data, run R, and compare what R read with what was written.
@@ -159,13 +189,7 @@ def main() -> int:
         if read_hex_columns(work / "dm_echo.csv") != read_hex_columns(work / "dm_data.csv"):
             print("R did not read the data bit for bit; the committed files are unchanged.")
             return 1
-        # Copy all three next to their targets first, then rename: a copy that fails
-        # leaves every committed file whole, and a rename does not write.
-        names = ("dm_data.csv", "dm_reference.csv", "r_session.txt")
-        for name in names:
-            shutil.copyfile(work / name, HERE / f"{name}.new")
-        for name in names:
-            (HERE / f"{name}.new").replace(HERE / name)
+        install(work, ("dm_data.csv", "dm_reference.csv", "r_session.txt"))
     print("R read every value bit for bit.", (HERE / "r_session.txt").read_text().strip())
     return 0
 

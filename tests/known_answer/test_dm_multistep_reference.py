@@ -26,6 +26,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from temporalcv import statistical_tests
 from temporalcv.statistical_tests import dm_test
 
 
@@ -71,9 +72,9 @@ ALTERNATING = [3, -2] * 8 + [2, -2] * 8
 # 30 integers with a mean of 1. Centred they are 9, 8, -17 and 27 zeros: the sums of
 # products at lags 0, 1 and 2 are 434, -64 and -153, and 434 - 2 * (64 + 153) is zero.
 ZERO_AT_THREE_STEPS = [10, 9, -16] + [1] * 27
-# 30 integers, two of them near 2**23 with opposite signs. The variance is 4.4e12 and the
-# long-run variance at h = 2 is 1/16: the autocovariances cancel to fourteen digits, and
-# what is left is positive.
+# 32 integers, two of them near 2**23 with opposite signs. The variance is 4.4e12 and the
+# long-run variance at h = 2 is 1/16 (a sum of products of 2): the autocovariances cancel
+# to fourteen digits, and what is left is positive.
 WIDE_RANGE = [2**23 + 1, 1 - 2**23, 1, 2, 1, 0] + [1] * 26
 # 30 floats: 0.1 moved up and down by 2**-11, then 28 times 0.1. Their mean is the float
 # 0.1 exactly, and at h = 2 the sum with unit weights is exactly zero.
@@ -243,9 +244,9 @@ class TestTheSignOfTheVarianceIsThatOfTheData:
     """
     Where the autocovariances nearly cancel, the arithmetic of the function must not decide.
 
-    The sum counts as positive when it is above what one unit in the last place of every
-    value could move it by. Where the float sum is near that threshold it is computed
-    again in exact integer arithmetic.
+    The sum counts as positive when it is above what it could move by if every error
+    moved by one unit in its last place. Where the float sum is near that threshold it is
+    computed again in exact integer arithmetic.
     """
 
     def test_the_two_series_are_what_the_comments_say(self) -> None:
@@ -269,14 +270,15 @@ class TestTheSignOfTheVarianceIsThatOfTheData:
 
         assert exact_statistic(WIDE_RANGE, 2) == pytest.approx(21.563859, abs=5e-7)
         assert result.statistic == pytest.approx(exact_statistic(WIDE_RANGE, 2), rel=1e-12)
-        assert result.pvalue == pytest.approx(3.177158e-20, rel=1e-6)
+        assert result.pvalue == pytest.approx(3.177158e-20, rel=1e-6, abs=0)
 
     def test_a_positive_sum_below_the_precision_of_the_data_is_not_used(self) -> None:
         """
-        The same series with 2**30 in place of 2**23: the sum is still 30/16.
+        The same series with 2**30 in place of 2**23: the sum is still 2.
 
-        One unit in the last place of the two large values now moves it by more than
-        that (the threshold is 32), so the Bartlett weights are used, with the warning.
+        One unit in the last place of the two large values can now move it by more than
+        that (the threshold is 7,680, against 0.47 for WIDE_RANGE), so the Bartlett
+        weights are used, with the warning.
         """
         wide = [2**30 + 1, 1 - 2**30, 1, 2, 1, 0] + [1] * 26
         e1, e2 = errors_with_absolute_loss_differential(wide)
@@ -284,7 +286,7 @@ class TestTheSignOfTheVarianceIsThatOfTheData:
         with pytest.warns(UserWarning, match="too close to zero to be told from it"):
             result = dm_test(e1, e2, h=2, loss="absolute")
 
-        assert exact_long_run(wide, 2) == Fraction(1, 16)
+        assert 32 * exact_long_run(wide, 2) == 2
         expected = exact_statistic(wide, 2, weights="bartlett")
         assert result.statistic == pytest.approx(expected, rel=1e-12)
 
@@ -303,6 +305,164 @@ class TestTheSignOfTheVarianceIsThatOfTheData:
         expected = exact_statistic(NEAR_CONSTANT, 2, weights="bartlett")
         assert expected == pytest.approx(5835.9017, abs=5e-5)
         assert result.statistic == pytest.approx(expected, rel=1e-12)
+
+
+class TestTheDecisionIsTheDatas:
+    """
+    Whether the sum counts as positive does not depend on how the errors are written.
+
+    The threshold is what the sum could move by if every error moved by one unit in its
+    last place. A change of units moves the errors within that, and the sum is symmetric
+    in time, so neither moves the decision.
+    """
+
+    def test_a_change_of_units_does_not_move_it(self) -> None:
+        """
+        Errors of 1000 + d and 1000 - d, whose squared losses differ by exactly 4000 d.
+
+        For ZERO_AT_THREE_STEPS the sum is exactly zero at h = 3, and the Bartlett weights
+        are used. Multiplied by 1 + 2**-20 the errors are rounded, and the differential,
+        computed as (e1 - e2) * (e1 + e2), stays within its precision of 4000 d.
+        """
+        d = np.array(ZERO_AT_THREE_STEPS, dtype=float)
+        expected = exact_statistic(ZERO_AT_THREE_STEPS, 3, weights="bartlett")
+
+        for factor in (1.0, 1.0 + 2.0**-20):
+            with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+                result = dm_test((1000 + d) * factor, (1000 - d) * factor, h=3)
+            assert result.statistic == pytest.approx(expected, rel=1e-9)
+
+    def test_nor_does_the_direction_of_time(self) -> None:
+        """
+        Two values of 1 + 2**52 and 1 - 2**52 side by side, and two others moved by 105/64.
+
+        The exact sum at h = 2 is 5.38330078125, far within what one unit in the last
+        place of the two large values could move it by: the Bartlett weights are used,
+        forward and backward.
+        """
+        d = np.ones(32)
+        d[[1, 10, 11, 13]] = [1 + 105 / 64, 1 + 2.0**52, 1 - 2.0**52, 1 - 105 / 64]
+        e1, e2 = errors_with_absolute_loss_differential(d.tolist())
+        expected = exact_statistic(d.tolist(), 2, weights="bartlett")
+
+        for first, second in ((e1, e2), (e1[::-1], e2[::-1])):
+            with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+                result = dm_test(first, second, h=2, loss="absolute")
+            assert result.statistic == pytest.approx(expected, rel=1e-9)
+            assert result.mean_loss_diff == 1.0
+
+        assert 32 * exact_long_run(d.tolist(), 2) == Fraction(5.38330078125)
+
+    @pytest.mark.parametrize("h", [1, 3, 8])
+    def test_reversed_series_give_the_same_test(self, h: int) -> None:
+        rng = np.random.default_rng(20261222)
+        e1, e2 = rng.standard_normal(200), 1.1 * rng.standard_normal(200)
+
+        forward = dm_test(e1, e2, h=h)
+        backward = dm_test(e1[::-1], e2[::-1], h=h)
+
+        assert backward.statistic == pytest.approx(forward.statistic, rel=1e-12)
+        assert backward.pvalue == pytest.approx(forward.pvalue, rel=1e-10)
+
+    @pytest.mark.parametrize("variance_method", ["hac", "self_normalized"])
+    def test_equal_losses_are_exactly_equal(self, variance_method: str) -> None:
+        """
+        Errors of 2**-100 against 0, after a period in which both errors are 2**500.
+
+        The losses of the first period are equal: the differential is 0 there and
+        2**-200 in the 31 others. Errors 2**600 times smaller than the largest must not
+        vanish from the test, which is that of 0 followed by 31 ones: a statistic of
+        exactly 31 at h = 1.
+        """
+        e1, e2 = np.full(32, 2.0**-100), np.zeros(32)
+        e1[0] = e2[0] = 2.0**500
+        zero_then_ones = np.r_[0.0, np.ones(31)]
+
+        result = dm_test(e1, e2, variance_method=variance_method)
+
+        reference = dm_test(zero_then_ones, np.zeros(32), variance_method=variance_method)
+        assert (result.statistic, result.pvalue) == (reference.statistic, reference.pvalue)
+        assert result.mean_loss_diff == 31 / 32 * 2.0**-200
+        assert exact_statistic([0] + [1] * 31, 1) == pytest.approx(31.0, rel=1e-12)
+        if variance_method == "hac":
+            assert result.statistic == pytest.approx(31.0, rel=1e-12)
+
+    def test_a_sum_that_one_unit_in_the_last_place_moves_past_zero(self) -> None:
+        """
+        Values of 2**58 and -2**58 five periods apart in a series of 10s, at h = 31.
+
+        The exact sum with unit weights is 2. Moving 2**58 by one unit in its last place
+        (64) makes it -6: the sum is within the precision of the data, and the Bartlett
+        weights are used.
+        """
+        d = np.full(32, 10.0)
+        d[[0, 1, 3, 6, 31]] = [11, 2.0**58, 30, -(2.0**58), 9]
+        e1, e2 = errors_with_absolute_loss_differential(d.tolist())
+        moved = d.tolist()
+        moved[1] += 64
+
+        with (
+            pytest.warns(UserWarning, match="needs 30 autocovariances"),
+            pytest.warns(UserWarning, match="too close to zero to be told from it"),
+        ):
+            result = dm_test(e1, e2, h=31, loss="absolute")
+
+        assert 32 * exact_long_run(d.tolist(), 31) == 2
+        assert 32 * exact_long_run(moved, 31) == -6
+        expected = exact_statistic(d.tolist(), 31, weights="bartlett")
+        assert result.statistic == pytest.approx(expected, rel=1e-9)
+        assert result.mean_loss_diff == 10.0
+
+    def test_a_mean_loss_among_the_subnormal_floats(self) -> None:
+        """
+        Squares of 1.75 * 2**-538 against 0: 0.77 times the smallest subnormal float.
+
+        The mean loss differential rounds to that float, 2**-1074. The losses do not
+        vary, so there is no statistic.
+        """
+        with pytest.warns(UserWarning, match="variance is non-positive"):
+            result = dm_test(np.full(31, 1.75 * 2.0**-538), np.zeros(31))
+
+        assert float(Fraction(1.75 * 2.0**-538) ** 2) == 2.0**-1074
+        assert result.mean_loss_diff == 2.0**-1074
+
+    def test_a_sum_far_from_the_threshold_needs_no_exact_arithmetic(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """1 plus noise of 1e-4, 10,000 values, at h = 365: the float sums decide."""
+
+        def refuse(d: np.ndarray, h: int) -> tuple[Fraction, Fraction]:
+            raise AssertionError("the sums were computed in exact arithmetic")
+
+        monkeypatch.setattr(statistical_tests, "_exact_long_run_sums", refuse)
+        d = 1 + 1e-4 * np.random.default_rng(123).standard_normal(10_000)
+
+        result = dm_test(d, np.zeros_like(d), h=365, loss="absolute")
+
+        assert math.isfinite(result.statistic)
+
+
+class TestLossesThatDifferInTheirLastDigits:
+    """
+    Two error series that differ by about one unit in their last place.
+
+    The differential is then of the order of the precision of the losses, and the data
+    do not determine any variation of it: no statistic, a p-value of 1 and a warning.
+    """
+
+    @pytest.mark.parametrize("variance_method", ["hac", "self_normalized"])
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_no_statistic_and_a_pvalue_of_one(self, h: int, variance_method: str) -> None:
+        rng = np.random.default_rng(20261222)
+        e2 = rng.standard_normal(60)
+        e1 = e2 * (1 + 2.0**-52 * rng.integers(-2, 3, 60))
+
+        with pytest.warns(UserWarning, match="variance is (non-positive|zero)"):
+            result = dm_test(e1, e2, h=h, variance_method=variance_method)
+
+        assert np.any(e1 != e2)
+        assert math.isnan(result.statistic)
+        assert result.pvalue == 1.0
 
 
 class TestAConstantDifferentialThatIsNotZero:
@@ -382,7 +542,7 @@ class TestTheUnitOfTheErrors:
         errors = rng.standard_normal(40)
         errors[5] = np.inf
 
-        with pytest.raises(ValueError, match="loss differential is not finite"):
+        with pytest.raises(ValueError, match="errors_1 must be finite"):
             dm_test(errors, rng.standard_normal(40), loss="absolute")
 
     def test_squares_that_would_vanish_do_not_change_the_result(self) -> None:
@@ -467,6 +627,12 @@ class TestTheHorizonIsAWholeNumber:
 
         with pytest.raises(ValueError, match="Horizon h must be a whole number"):
             dm_test(e1, e2, h=h, loss="absolute")  # type: ignore[arg-type]
+
+    def test_an_infinite_horizon_raises_under_strict_floating_point_errors(self) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(PERSISTENT)
+
+        with np.errstate(invalid="raise"), pytest.raises(ValueError, match="whole number"):
+            dm_test(e1, e2, h=np.float64("inf"), loss="absolute")  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("h", [3.0, np.int8(3), np.float32(3.0), Fraction(6, 2)])
     def test_a_whole_number_of_another_type_is_that_horizon(self, h: object) -> None:

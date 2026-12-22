@@ -190,19 +190,20 @@ def compute_dm_influence(
         raise ValueError(f"Need at least 10 observations for influence analysis, got {n}")
 
     h = _whole_number(h, "h")
+    if h >= n:
+        raise ValueError(f"h must be below the number of observations. Got h={h} with n={n}.")
 
-    # The loss differential in a unit in which no loss overflows or vanishes (the errors
-    # divided by a power of two), and in the unit of the errors for the block scores.
-    scaled, loss_unit = _scaled_loss_differential(errors1, errors2, loss)
-    d = loss_unit * scaled
-    d_mean = np.mean(d)
+    # The loss differential divided by a power of two, which is exact. Every score is
+    # computed in that unit; the block scores are returned in the unit of the losses.
+    differential = _scaled_loss_differential(errors1, errors2, loss, ("errors1", "errors2"))
+    scaled = differential.values
 
     # ==========================================================================
     # Observation-level influence (HAC-adjusted)
     # ==========================================================================
     # The variance of the mean that dm_test uses at this horizon
     centred = scaled - np.mean(scaled)
-    var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1))
+    var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1), differential)
 
     # Influence function: ψ_i = (d_i - d̄) / √(n * V)
     # This measures how much each observation "pulls" the mean
@@ -239,7 +240,7 @@ def compute_dm_influence(
     block_influence_list: list[float] = []
 
     # Compute full DM statistic (mean of d)
-    full_dm = d_mean
+    full_dm = np.mean(scaled)
 
     for b in range(n_blocks):
         start = b * block_size
@@ -249,7 +250,7 @@ def compute_dm_influence(
         # Leave-block-out: compute DM without this block
         mask: np.ndarray = np.ones(n, dtype=bool)
         mask[start:end] = False
-        d_without = d[mask]
+        d_without = scaled[mask]
 
         if len(d_without) > 0:
             dm_without = np.mean(d_without)
@@ -261,14 +262,17 @@ def compute_dm_influence(
 
         block_influence_list.append(influence_b)
 
-    block_influence = np.array(block_influence_list)
+    scaled_block_influence = np.array(block_influence_list)
 
-    # Flag high-influence blocks
-    block_std = np.std(block_influence)
+    # Flag high-influence blocks, in the unit of the scaled differential: in the unit of
+    # the losses the standard deviation of the scores can overflow.
+    block_std = np.std(scaled_block_influence)
     if block_std > 0:
-        block_high_mask = np.abs(block_influence) > influence_threshold * block_std
+        block_high_mask = np.abs(scaled_block_influence) > influence_threshold * block_std
     else:
         block_high_mask = np.zeros(n_blocks, dtype=bool)
+    with np.errstate(over="ignore"):
+        block_influence = np.ldexp(scaled_block_influence, differential.exponent)
 
     return InfluenceDiagnostic(
         observation_influence=obs_influence,
