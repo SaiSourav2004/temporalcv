@@ -233,15 +233,19 @@ class TestOneStepIsUnchanged:
         e1, e2 = self.sample()
         d = e1**2 - e2**2
 
-        wald, used_bartlett, rank = _gw_wald(_gw_products(d, lags, 1), 1)
+        products = _gw_products(d, np.zeros(d.size, dtype=np.int32), lags, 1)
+        wald, used_bartlett, rank, r_squared = _gw_wald(products, 1)
 
+        result = gw_test(e1, e2, n_lags=lags)
         assert (used_bartlett, rank) == (False, 1 + lags)
-        assert wald == pytest.approx(gw_test(e1, e2, n_lags=lags).statistic, rel=1e-11)
+        assert wald == pytest.approx(result.statistic, rel=1e-11, abs=0)
+        assert r_squared == pytest.approx(result.r_squared, rel=1e-11, abs=0)
 
     def test_r_squared_is_not_the_statistic_over_n_at_a_longer_horizon(self) -> None:
         """It stays the R-squared of the regression of one on the products."""
         result, _ = run(CUBIC, 4)
-        products = _gw_products(np.array(CUBIC, dtype=float), 1, 4)
+        powers = np.zeros(len(CUBIC), dtype=np.int32)
+        products = _gw_products(np.array(CUBIC, dtype=float), powers, 1, 4)
         beta = np.linalg.lstsq(products, np.ones(60), rcond=None)[0]
 
         assert result.r_squared == pytest.approx(1 - np.sum((1 - products @ beta) ** 2) / 60)
@@ -311,6 +315,29 @@ class TestTheUnitOfTheErrors:
             result = gw_test(e1, e2, loss="absolute")
 
         assert result.q == 2
+        assert result.statistic == pytest.approx(expected, rel=1e-12, abs=0)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(expected, df=2), rel=1e-11, abs=0)
+
+    def test_squared_losses_far_below_those_of_one_period(self) -> None:
+        """
+        Errors of c = 2**-266 and c / 2 against 0 and 2c, beside one error of 2**270: squared
+        losses of about 2**-532 beside 2**540. In one unit for every period, c**2 / 4 fell
+        below the smallest float and vanished, the lagged products -c**4 with it, and the
+        statistic was 11 (p = 0.0041) instead of 1 (p = 0.607).
+        """
+        c = 2.0**-266
+        e1 = np.array([0.0, 2.0**270, 0.0] + [c, c, 0.0, c / 2, 0.0, 0.0] * 10)
+        e2 = np.array([0.0] * 3 + [0.0, 0.0, 0.0, 0.0, 2 * c, 0.0] * 10)
+        expected, _ = exact_statistic(
+            [Fraction(a) ** 2 - Fraction(b) ** 2 for a, b in zip(e1, e2)], 1
+        )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = gw_test(e1, e2, loss="squared")
+
+        assert result.q == 2
+        assert expected == pytest.approx(1.0, rel=1e-12)
         assert result.statistic == pytest.approx(expected, rel=1e-12, abs=0)
         assert result.pvalue == pytest.approx(stats.chi2.sf(expected, df=2), rel=1e-11, abs=0)
 
@@ -435,6 +462,51 @@ class TestAPeriodWithinItsPrecisionIsZero:
         )
         assert results["less"].pvalue < 1e-12
 
+    def test_a_period_within_its_precision_far_larger_than_the_others(self) -> None:
+        """
+        Differentials of -1 and then 58 of 1, and in the last period the absolute errors
+        nextafter(2**600) and 2**600, within their precision. In a unit set by that period
+        the others were about 2**-601, their centred squares vanished, and the mean was
+        taken as the first value, -1: "less" had the small p-value, 3.8e-13, though the mean
+        is 57/60.
+        """
+        big = 2.0**600
+        e1 = np.array([0.0, 0.0] + [1.0] * 58 + [np.nextafter(big, np.inf)])
+        e2 = np.array([0.0, 1.0] + [0.0] * 58 + [big])
+        expected, _ = exact_statistic([0, -1] + [1] * 58 + [0], 1)
+
+        results = {
+            alternative: gw_test(e1, e2, loss="absolute", alternative=alternative)
+            for alternative in ("less", "greater")
+        }
+
+        means = [result.mean_loss_diff for result in results.values()]
+        assert means == pytest.approx([57 / 60] * 2, rel=1e-15, abs=0)
+        assert results["greater"].statistic == pytest.approx(expected, rel=1e-12, abs=0)
+        assert results["less"].pvalue == 1.0
+        assert results["greater"].pvalue == pytest.approx(
+            stats.chi2.sf(expected, df=2) / 2, rel=1e-11, abs=0
+        )
+
+    def test_differences_within_their_precision_beside_an_error_of_2_to_the_1023(
+        self,
+    ) -> None:
+        """
+        Absolute errors of 0.75 + 5 * 2**-53 against 0.75 in 57 periods: a difference
+        within the precision of the losses, 6 * 2**-53. Beside an error of 2**1023, in its
+        unit, that precision vanished, the differences counted, and the statistic was 57
+        (p = 4.2e-13) instead of 1 (p = 0.317), that of the large period alone.
+        """
+        e1 = np.array([0.0, 2.0**1023, 0.0] + [0.75 + 5 * 2.0**-53] * 57)
+        e2 = np.array([0.0] * 3 + [0.75] * 57)
+
+        with pytest.warns(UserWarning, match="1 of the 2 products"):
+            result = gw_test(e1, e2, loss="absolute")
+
+        assert result.q == 1
+        assert result.statistic == pytest.approx(1.0, rel=1e-12, abs=0)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(1.0, df=1), rel=1e-11, abs=0)
+
     @pytest.mark.parametrize("exponent", [-332, -664])
     def test_responses_far_smaller_than_an_instrument(self, exponent: int) -> None:
         """
@@ -511,7 +583,7 @@ class TestProductsThatVaryInFewerDirections:
         A differential of 1 + 1e-7 * N(0, 1): the constant and the lagged products differ
         by a relative 1e-7, a direction of variance 1e-14 in Gamma_0, below its rounding
         bound, but well resolved in the products themselves. Taken from Gamma_0, it was
-        dropped with a warning of collinearity: 39.5568 against an exact 39.5656 at h = 2.
+        dropped with a warning of collinearity: 39.5568 against an exact 39.5580 at h = 2.
         """
         d = 1.0 + 1e-7 * np.random.default_rng(1).standard_normal(120)
         expected, fell_back = exact_statistic([Fraction(x) for x in d], horizon)
@@ -568,6 +640,29 @@ class TestProductsThatVaryInFewerDirections:
         assert result.q == 2
         assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
 
+    def test_a_sign_that_the_change_of_coordinates_cannot_resolve(self) -> None:
+        """
+        [1, 1, 1 + u, 1 - u] * 2 + [1] * 6 + [0] * 38 with u = 2**-19, at horizon 2: the
+        columns of products differ by u in eight periods, and the exact Omega with unit
+        weights is not positive definite, by about 1e-12 of Gamma_0. The change of
+        coordinates that makes Gamma_0 the identity rounds that direction by about 1e-11:
+        the eigenvalue came out positive, unit weights were kept, and the statistic was
+        4.33 (p = 0.115) instead of 6.26 (p = 0.0437).
+        """
+        u = 2.0**-19
+        d = [1.0, 1.0, 1 + u, 1 - u] * 2 + [1.0] * 6 + [0.0] * 38
+        expected, fell_back = exact_statistic([Fraction(x) for x in d], 2)
+        e1, e2 = errors_with_absolute_loss_differential(d)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = gw_test(e1, e2, loss="absolute", horizon=2)
+
+        assert fell_back
+        assert ["Bartlett" in str(w.message) for w in caught] == [True]
+        assert result.q == 2
+        assert result.statistic == pytest.approx(expected, rel=1e-8, abs=0)
+
 
 class TestTheDirectionIsThatOfThePeriodsTested:
     @pytest.mark.parametrize(("horizon", "lags"), [(4, 1), (1, 4)])
@@ -593,6 +688,21 @@ class TestTheDirectionIsThatOfThePeriodsTested:
             stats.chi2.sf(results["less"].statistic, df=1 + lags) / 2, rel=1e-12, abs=0
         )
         assert results["less"].pvalue < 1e-3
+
+    def test_a_mean_below_the_smallest_float_keeps_its_direction(self) -> None:
+        """
+        Squared errors of 2**-538 against 0: each differential is 2**-1076, below the
+        smallest float, and so is the mean. Taken in the unit of the losses, the mean was 0,
+        and "greater" had a p-value of 1 though model 2 is better in every period.
+        """
+        e1, e2 = np.full(61, 2.0**-538), np.zeros(61)
+
+        with pytest.warns(UserWarning, match="1 of the 2 products"):
+            result = gw_test(e1, e2, loss="squared", alternative="greater")
+
+        assert result.mean_loss_diff == 0.0  # 2**-1076, rounded to a float
+        assert result.statistic == pytest.approx(60.0, rel=1e-12, abs=0)
+        assert result.pvalue == pytest.approx(stats.chi2.sf(60.0, df=1) / 2, rel=1e-11, abs=0)
 
 
 class TestTheHorizonArgument:

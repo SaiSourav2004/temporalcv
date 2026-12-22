@@ -470,9 +470,13 @@ The test needs ten periods for each coefficient among the `n − (horizon − 1)
 horizon leaves, and a horizon below the number of periods tested.
 
 At `horizon=1` this is `n · R²`, and the statistic and the two-sided p-value of 2.5.0 do not
-change, except where products are collinear in the sample, or the losses differ only in their
-last digits. `mean_loss_diff` no longer includes the first `n_lags` periods, and the one-sided
-p-values follow its sign.
+change, except where products are collinear in the sample, where the losses differ only in
+their last digits, and where 2.5.0 lost products in the unit of the errors: below the cutoff
+of its least-squares routine, below the smallest float, or beyond the largest. For one data
+set the statistic was 12.757033 in the unit of the errors and 12.121949 with the errors
+multiplied by 1e-8; it is now 12.757033 in both. `mean_loss_diff` no longer includes the
+first `n_lags` periods, and the one-sided p-values follow its sign, also where it is below
+the smallest float and reported as 0.0.
 
 Rejection rates at the 5% level when the hypothesis holds (`n_lags=1`, squared loss, errors
 that are moving averages of order `h − 1`; 10,000 samples per cell;

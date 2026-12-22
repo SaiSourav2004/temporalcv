@@ -349,10 +349,15 @@ For the three tests delegated to arch, the scripts and their outputs are in
   products of the second instrument, of the order of 1e-32, fell below the cutoff of its
   least-squares routine, and the statistic was that of the constant alone. With the errors
   multiplied by 1e-170 it returned 0.0 with a p-value of 1.0 (their squares vanish), and at
-  1e80 `nan`. The errors and then the loss differential are now divided by powers of two, and
-  each column of products is formed relative to its largest product, from the mantissas and
-  exponents of its factors; the statistic is 12.757033 in each of these units, and a power of
-  two as the factor changes no bit of it.
+  1e80 `nan`. The loss differential of each period is now formed from that period's errors
+  divided by the power of two above the larger of them, and kept with that power, so that a
+  period of large errors sets no unit in which the others vanish or lose their precision.
+  Each column of products is formed relative to its largest product, from the values of its
+  factors and their powers of two, and the mean relative to the largest differential. The statistic
+  is 12.757033 in each of these units, and a power of two as the factor changes no bit of it.
+  Where the mean is below the smallest float, `mean_loss_diff` is 0.0 and the one-sided
+  alternatives take its sign: for 61 squared errors of 2⁻⁵³⁸ against zeros, 2.5.0 returned a
+  statistic of 0.0 with p-values of 1.0, and `"greater"` now has 4.7e-15.
 - **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
   series, and `run_gates_stratified` does so in each regime**
   ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better

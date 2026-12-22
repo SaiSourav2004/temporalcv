@@ -122,6 +122,17 @@ ten of them are also written out as numbers.
   products is not by itself a reason for Bartlett weights: the directions in which the
   products do not vary are left out first (from the singular values of the products, the
   rank that `np.linalg.lstsq` finds at `h = 1`), and the weights are chosen on the others.
+- **Each period in its own unit.** The loss differential of a period is formed from its two
+  errors divided by the power of two above the larger of them, and kept with that power; the
+  products and the mean are formed from those pairs. A period of large errors sets no unit in
+  which the others vanish or lose their precision.
+- **The rounding of the change of coordinates counts.** The products are expressed in the
+  directions of their singular vectors, each scaled to a mean square of one. A direction of
+  small variance is a combination of products that nearly cancel, and the rounding of that
+  change of coordinates errs in it by up to `q^1.5 · ε · √n` over its singular value. Whether
+  the matrix with unit weights is positive definite is decided with a bound on the rounding of
+  each eigenvalue that counts this error along its eigenvector; where the sign is within it,
+  the data do not decide it, and Bartlett weights are used.
 - **Not taken:** a guard on the cost of the lag covariances. Their computation is
   `O(n · h · q²)`, the cost of the estimator; `dm_test` has the same order at a horizon.
 - **No warning for long horizons.** Where there are few observations for each step the test is
