@@ -18,7 +18,6 @@ from temporalcv.diagnostics import (
     InfluenceDiagnostic,
     compute_dm_influence,
 )
-from temporalcv.diagnostics.influence import _mean_in_two_parts
 from temporalcv.statistical_tests import dm_test
 
 
@@ -406,6 +405,8 @@ class TestCentredSumsBesideLargeValues:
         2**60. Adding the two parts by FastTwoSum, which needs the first to be the larger,
         lost the 1; the correction to the mean 2**57 is 1/8.
         """
+        from temporalcv.diagnostics.influence import _mean_in_two_parts
+
         values = np.array([2.0**120, 2.0**60, -(2.0**120), 0.0, 1.0, 0.0, 0.0, 0.0])
 
         assert _mean_in_two_parts(values) == (2.0**57, 0.125)
