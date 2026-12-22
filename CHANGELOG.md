@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-21
+
 Numbers change in this release. Each entry gives the old and the new value on a stated case, and
 the reference the new value is tested against. Rejection rates are at the 5% level; the scripts are
 in `docs/audits/2026-12-08/evidence/`.
+
+The [Known issues](https://brandon-behring.github.io/temporalcv/known_issues.html) page listed 29
+entries for this release and they are fixed here, three of them in part; the page now lists what is
+open. Three deprecations warn with `FutureWarning` ahead of 3.0.0 (see "Deprecated").
 
 ### Added
 
@@ -623,6 +629,55 @@ for 2.6.0. "The audit" is the [cross-audit synthesis of 2026-12-08](https://gith
   repository no longer has.
 - **`examples/05_conformal_prediction.py` uses the default 10,000 bootstrap draws.** It passed
   `n_bootstrap=100`, too few for a 90% interval's quantiles.
+- **The Known issues page and the README's section list what is open after this release.** The 29
+  entries fixed here are gone from the page. Four entries are new:
+  - `gate_suspicious_improvement` HALTs the best possible forecast of a series with little
+    persistence, and `run_gates_stratified` applies it within each regime
+    ([#113](https://github.com/brandon-behring/temporalcv/issues/113));
+  - `compare_horizons` tests one pair of error series at every horizon
+    ([#118](https://github.com/brandon-behring/temporalcv/issues/118));
+  - `BootstrapUncertainty` covers 94.14% for a 95% target with 100 calibration residuals;
+  - `compute_pr_auc` is a trapezoidal area, not average precision.
+
+  The rows of `AdaptiveConformalPredictor` and `BellmanConformalPredictor` say that both still start
+  from the cutoff that `SplitConformalPredictor` used before this release.
+
+  Nine more rows come from a check of every audit finding against the releases
+  ([#119](https://github.com/brandon-behring/temporalcv/issues/119)). Each was open and missing from
+  the page, is in 2.4.1 and earlier as well, and was measured again on this release:
+  - HAC tests with the automatic bandwidth over-reject on persistent series (15.0% at a nominal 5%
+    for an AR(1) with coefficient 0.6 and 100 rows;
+    [#56](https://github.com/brandon-behring/temporalcv/issues/56));
+  - `moving_block_bootstrap` with its default block length covers 57.0% for a 95% target at
+    coefficient 0.9;
+  - `gate_residual_diagnostics` HALTs zero-mean autocorrelated residuals (68.5% of runs at
+    coefficient 0.9);
+  - `gate_temporal_boundary` returns PASS for a negative `horizon` or `extra_gap`;
+  - `CrossFitCV` with a large `test_size` yields test rows beyond the data;
+  - `WalkForwardCV()` gives NaN for R² under `cross_val_score`, having one test row in each fold;
+  - `create_regime_indicators` on changepoints detected on the whole series uses later rows;
+  - `check_temporal_splitter` passes a shuffled `KFold` under `python -O`;
+  - `run_benchmark_suite` finds a checkpoint by the dataset's name alone.
+
+  The rows of `gw_test` at h > 1 and of the 3-class `pt_test` no longer link #80 and #79, which this
+  release closed for another defect of each function. The rows of `spa_test` and of the M4 table name
+  two more defects each.
+- **The lag-selection tutorial had the lag rule the wrong way round.** It gave
+  `feature_lags <= horizon` and called lags older than the horizon risky. A forecast of `y[t]` made
+  `h` steps ahead can use `y[t - h]` and older values; a lag shorter than `h` is not known at the
+  forecast origin, and using it leaks. The rule is `feature_lag >= horizon`.
+- **`docs/api/statistical_tests.md` and `examples/09_multi_horizon.py` say what `compare_horizons`
+  does** (#118). The page recommended it for "consistent comparison" across horizons and said that it
+  "accounts for sample size differences"; it runs the DM test on the one pair of series it is given.
+- **`docs/troubleshooting.md` names what exists.** The heading "compute_mase returns inf" described a
+  value the function never returns: it raises `ValueError: naive_mae must be positive`. The heading
+  "compute_mc_ss gives negative values" named a function the package does not have; the skill score
+  is `compute_move_conditional_metrics(...).skill_score`.
+- **`docs/api/cv_financial.md` states that `PurgedKFold(shuffle=True)` is deprecated.**
+- **Notebook 04 no longer prints "The naive test is anti-conservative (p-value too small)" under two
+  p-values of one sample**, where the naive p-value can be the larger one (0.0488 against 0.0185 in
+  the notebook's own run). The claim is about rejection rates over repeated samples, which the
+  notebook's simulation shows.
 
 ---
 

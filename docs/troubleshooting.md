@@ -194,13 +194,15 @@ else:
 
 ## Metrics
 
-### "compute_mase returns inf"
+### "ValueError: naive_mae must be positive"
 
-**Problem**: `naive_mae` is zero (series is constant).
+**Problem**: `compute_mase` was given `naive_mae=0`. The scale is the mean absolute error of the
+naive forecast on the training data, and it is zero when that series is constant, so MASE is
+undefined there.
 
-**Solution**: Check if series has variation:
+**Solution**: Compute the scale on the training series, and check that the series varies:
 ```python
-naive_errors = np.diff(actuals)  # lag-1 differences
+naive_errors = np.diff(train_actuals)  # lag-1 differences of the training series
 if np.allclose(naive_errors, 0):
     print("Series is constant, MASE undefined")
 else:
@@ -220,13 +222,15 @@ from temporalcv.persistence import compute_move_threshold
 threshold = compute_move_threshold(actuals, percentile=50)  # vs default 70
 ```
 
-### "compute_mc_ss gives negative values"
+### "The move-conditional skill score (MC-SS) is negative"
 
-**Problem**: MC-SS can be negative when model is worse than persistence.
+**Problem**: `compute_move_conditional_metrics(...).skill_score` is below zero.
 
-**Explanation**: MC-SS = 1 - (model_mae / persistence_mae). If model_mae > persistence_mae, MC-SS < 0.
+**Explanation**: MC-SS = 1 - (model_mae / persistence_mae), both computed on the rows with a move
+(UP or DOWN). If the model's error there exceeds that of persistence, MC-SS < 0.
 
-**Interpretation**: Values <0 mean the model is worse than simple persistence on significant moves.
+**Interpretation**: A value below 0 means the model is worse than persistence on the moves. MC-SS is
+not a proper score: report it beside MAE or MASE, not in their place.
 
 ---
 

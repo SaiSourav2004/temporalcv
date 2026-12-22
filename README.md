@@ -91,28 +91,26 @@ a leak. The comparison with the naive forecast can.
 
 ## Known Issues
 
-Some functions return a wrong number or decision for some inputs, most of them silently. Each is
-scheduled for a named release; the [Known issues](https://brandon-behring.github.io/temporalcv/known_issues.html)
-page says what is wrong, how to avoid it until then, and links the evidence.
+Some functions return a wrong number or decision for some inputs, most of them silently. The
+[Known issues](https://brandon-behring.github.io/temporalcv/known_issues.html) page says what is
+wrong, how to avoid it until it is fixed, and links the evidence.
 
-- **Fixed in 2.5.0:**
-  - forecast comparison: `dm_test` and `cw_test` with `variance_method="self_normalized"`, `pt_test`
-    (2 classes), `gw_test` (h = 1), `forecast_encompassing_test` (h > 1), `compare_multiple_models`,
-    `cw_test(loss="absolute")`, and misspelled option strings in these tests;
-  - conformal and bootstrap: `SplitConformalPredictor`, `wild_cluster_bootstrap`, `BootstrapUncertainty`,
-    `TimeSeriesBagger` seeds, shared `FeatureBagging` objects;
-  - metrics: `compute_crps`, column-vector input to the point metrics, `compute_pr_auc` with ties,
-    `compute_hit_rate`, `compute_max_drawdown`, `compare_to_baseline` on direction accuracy;
-  - splitters: `TimeSeriesCrossValidator(expanding=False)`, `WalkForwardCV` fold counts and sizes, the
-    embargo of `PurgedKFold` and `CombinatorialPurgedCV`;
-  - gates and diagnostics: `run_gates_stratified(regimes="auto")`, `check_against_ar1_bounds`,
-    `gap_sensitivity_analysis`, `compute_dm_influence`, `create_regime_indicators`,
-    `classify_regimes_from_changepoints`, `detect_changepoints_pelt`, lag 0 in `select_lag_aic` and
-    `select_lag_bic`.
-- **Fixed in 2.6.0:** `spa_test` and `reality_check_test`, `pp_test`, `dm_test` and `gw_test` at h > 1,
-  `pt_test` with 3 classes, `AdaptiveConformalPredictor`, `BellmanConformalPredictor`,
-  `ResidualBootstrap`, `gate_theoretical_bounds`, the quadratic-spectral HAC kernel, and the M4
-  benchmark table.
+- **Fixed in 2.5.0:** the 29 entries listed for it (three of them in part), in the
+  forecast-comparison tests, conformal prediction and the bootstrap, the metrics, the splitters, the
+  gates, the diagnostics and lag selection. The
+  [changelog](https://github.com/brandon-behring/temporalcv/blob/main/CHANGELOG.md) gives the old
+  and the new value of each. Results computed with 2.4.1 or earlier can differ.
+- **Open, scheduled for 2.6.0 and 2.7.0:** `spa_test` and `reality_check_test`, `pp_test`, `dm_test`
+  and `gw_test` at h > 1, `pt_test` with 3 classes, `compare_horizons`, `AdaptiveConformalPredictor`,
+  `BellmanConformalPredictor`, `ResidualBootstrap`, `BootstrapUncertainty`, `gate_theoretical_bounds`,
+  `gate_suspicious_improvement` on series with little persistence, `compute_pr_auc`, the
+  quadratic-spectral HAC kernel, and the M4 benchmark table.
+- **Open, found on 2026-12-21 and not yet scheduled:** HAC tests with the automatic bandwidth on
+  persistent series, `moving_block_bootstrap` with its default block length,
+  `gate_residual_diagnostics` on autocorrelated residuals, `gate_temporal_boundary` with negative
+  arguments, `CrossFitCV` with `test_size`, `WalkForwardCV()` with R², `create_regime_indicators` on
+  whole-series changepoints, `check_temporal_splitter` under `python -O`, and the checkpoints of
+  `run_benchmark_suite`.
 
 ---
 
