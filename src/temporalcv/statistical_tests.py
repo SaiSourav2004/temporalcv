@@ -3325,6 +3325,24 @@ class _SnoopingInputs:
         return cast(np.ndarray, self.benchmark_loss[:, None] - self.model_losses)
 
     @property
+    def scale(self) -> float:
+        """
+        A power of two near the smallest spread of the loss differentials.
+
+        arch bounds every standard error from below by machine epsilon, an absolute
+        number. For losses of the order of 1e-16 that bound replaces the standard
+        error, and the p-values are wrong. Dividing every loss by this scale puts
+        the smallest mean absolute deviation of a loss differential between 1 and 2,
+        where the bound cannot act. A division by a power of two is exact, so the
+        p-values of losses on an ordinary scale are the same with and without it.
+        """
+        d = self.loss_differentials
+        smallest = float(np.abs(d - d.mean(axis=0)).mean(axis=0).min())
+        if not math.isfinite(smallest) or smallest <= 0.0:
+            return 1.0
+        return math.ldexp(1.0, math.frexp(smallest)[1] - 1)
+
+    @property
     def mean_losses(self) -> dict[str, float]:
         """Mean loss of the benchmark and of each model."""
         out = {"benchmark": float(np.mean(self.benchmark_loss))}
@@ -3409,7 +3427,7 @@ def _snooping_inputs(
             raise ValueError(f"Model {name} has {len(column)} errors, expected {n}")
         columns.append(column)
     model_errors = np.column_stack(columns)
-    _require_finite_errors(benchmark, model_errors)
+    _require_usable_errors(benchmark, model_errors, loss)
 
     transform = np.square if loss == "squared" else np.abs
     inputs = _SnoopingInputs(
@@ -3423,11 +3441,42 @@ def _snooping_inputs(
     return inputs
 
 
-def _require_finite_errors(benchmark: np.ndarray, model_errors: np.ndarray) -> None:
-    """Raise ``ValueError`` if an error of the benchmark or of a model is infinite."""
+# The largest absolute error the two tests compute with, and the smallest one (when it
+# is not zero) whose square still has full precision.
+_LARGEST_ERROR = 1e150
+_SMALLEST_SQUARED_ERROR = 1e-140
+
+
+def _require_usable_errors(benchmark: np.ndarray, model_errors: np.ndarray, loss: str) -> None:
+    """
+    Raise ``ValueError`` for errors that are infinite, or outside the range of the arithmetic.
+
+    The tests do not depend on a common scale of the errors, so the message says to
+    divide or multiply all of them by one constant.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _require_usable_errors(np.array([1.0, -2.0]), np.array([[0.5], [1.5]]), "squared")
+    >>> _require_usable_errors(np.array([1e200, 1.0]), np.array([[0.5], [1.5]]), "squared")
+    Traceback (most recent call last):
+        ...
+    ValueError: The largest absolute error is 1e+200, above 1e+150. Divide all errors by one constant.
+    """
     if not (np.isfinite(benchmark).all() and np.isfinite(model_errors).all()):
         raise ValueError(
             "benchmark_errors and model_errors_dict must hold finite values; found an infinity."
+        )
+    largest = max(float(np.abs(benchmark).max()), float(np.abs(model_errors).max()))
+    if largest > _LARGEST_ERROR:
+        raise ValueError(
+            f"The largest absolute error is {largest:g}, above {_LARGEST_ERROR:g}. "
+            "Divide all errors by one constant."
+        )
+    if loss == "squared" and 0.0 < largest < _SMALLEST_SQUARED_ERROR:
+        raise ValueError(
+            f"The largest absolute error is {largest:g}, below {_SMALLEST_SQUARED_ERROR:g}: "
+            "its square has too few digits left. Multiply all errors by one constant."
         )
 
 
@@ -3488,11 +3537,17 @@ def _arch_spa_pvalues(
     random_state: int | None,
     needed_by: str,
 ) -> dict[str, float]:
-    """Run ``arch.bootstrap.SPA`` on the losses and return its three p-values."""
+    """
+    Run ``arch.bootstrap.SPA`` on the losses and return its three p-values.
+
+    The losses are divided by ``inputs.scale`` first (see there), which makes the
+    p-values independent of the units of the errors.
+    """
     bootstrap = import_arch("bootstrap", needed_by=needed_by)
+    scale = inputs.scale
     test = bootstrap.SPA(
-        inputs.benchmark_loss,
-        inputs.model_losses,
+        inputs.benchmark_loss / scale,
+        inputs.model_losses / scale,
         block_size=inputs.block_size,
         reps=inputs.n_bootstrap,
         bootstrap="stationary",
@@ -3718,6 +3773,12 @@ def spa_test(
     draws: it stayed near 0.5 for a model that was clearly better, and rejected
     in none of 500 simulated data sets. The statistic was also sqrt(n) too large.
 
+    The result does not depend on the units of the errors: multiplying every
+    error by one constant changes no p-value and not the statistic. arch alone
+    does depend on them for losses of the order of 1e-16 or less, where its lower
+    bound on the standard error (machine epsilon) acts, so the losses are divided
+    by a power of two before they reach arch.
+
     Examples
     --------
     >>> import numpy as np
@@ -3747,9 +3808,15 @@ def spa_test(
     pvalues = _arch_spa_pvalues(
         inputs, studentize=True, random_state=random_state, needed_by="spa_test"
     )
-    d = inputs.loss_differentials
-    variance = _stationary_bootstrap_variance(d, inputs.block_size)
-    std_err = np.maximum(np.sqrt(variance / inputs.n), np.finfo(float).eps)
+    # On the scale that arch computes with: the statistic does not depend on it.
+    d = inputs.loss_differentials / inputs.scale
+    std_err = np.sqrt(_stationary_bootstrap_variance(d, inputs.block_size) / inputs.n)
+    if not (std_err > 0.0).all():
+        names = [name for name, se in zip(inputs.names, std_err) if not se > 0.0]
+        raise ValueError(
+            f"The long-run variance of the loss differential of {names} is 0 at block length "
+            f"{inputs.block_size}, so its studentized statistic does not exist."
+        )
     studentized = d.mean(axis=0) / std_err
     individual_stats = {name: float(v) for name, v in zip(inputs.names, studentized)}
 

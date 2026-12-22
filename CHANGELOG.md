@@ -52,7 +52,12 @@ For the three tests delegated to arch, the scripts and their outputs are in
     observations returned a statistic of −1.66e10).
 
   A `model_errors_dict` that is not a mapping raises `TypeError` naming the argument; it raised
-  `AttributeError`.
+  `AttributeError`. Errors whose largest absolute value is above 1e150, or below 1e-140 with
+  squared loss, raise `ValueError` asking for another unit.
+- **`spa_test` and `reality_check_test` do not depend on the units of the errors.** The losses
+  are divided by a power of two before they reach arch, which is exact. arch alone bounds each
+  standard error from below by machine epsilon: with errors of the order of 1e-9 its statistic
+  on one data set is 0.0013 where it is 3.159 on the unit scale, and its p-value moves.
 - **`best_model` is the model with the lowest mean loss**, as the result types document. `spa_test`
   returned the model with the largest studentized statistic, which can be another one.
 - **`pp_test` on a series it cannot test.** NaN or an infinity raises `ValueError` naming `series`

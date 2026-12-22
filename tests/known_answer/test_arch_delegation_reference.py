@@ -289,6 +289,121 @@ class TestTheStatistics:
 # ---------------------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------------------
+# The tests do not depend on the units of the errors
+# ---------------------------------------------------------------------------------------
+
+
+@requires_arch
+class TestTheUnitsOfTheErrors:
+    """
+    Multiplying every error by one constant changes no p-value and no studentized statistic.
+
+    arch bounds each standard error from below by machine epsilon, an absolute number. With
+    errors of the order of 1e-9 (squared losses of 1e-18) that bound replaces the standard
+    errors, and arch's statistic and p-values change. The wrappers therefore divide the
+    losses by a power of two first, which is exact.
+    """
+
+    @pytest.mark.parametrize("factor", [2.0**-40, 2.0**-30, 2.0**20, 1e-12, 1e-9, 1e-3, 1e6])
+    @pytest.mark.parametrize("loss", ["squared", "absolute"])
+    def test_spa_is_the_same_in_other_units(self, factor: float, loss: str) -> None:
+        benchmark, models = e5_errors("D2")
+        options = {"loss": loss, "block_size": 10, "n_bootstrap": 400, "random_state": 3}
+
+        unit = spa_test(benchmark, models, **options)
+        other = spa_test(factor * benchmark, {k: factor * v for k, v in models.items()}, **options)
+
+        assert other.pvalue == unit.pvalue
+        assert other.pvalue_lower == unit.pvalue_lower
+        assert other.pvalue_upper == unit.pvalue_upper
+        assert other.statistic == pytest.approx(unit.statistic, rel=1e-9)
+        assert other.best_model == unit.best_model
+
+    @pytest.mark.parametrize("factor", [2.0**-30, 1e-9, 1e6])
+    def test_reality_check_statistic_is_in_the_units_of_the_loss(self, factor: float) -> None:
+        benchmark, models = e5_errors("D2")
+        options = {"block_size": 10, "n_bootstrap": 400, "random_state": 3}
+
+        unit = reality_check_test(benchmark, models, **options)
+        other = reality_check_test(
+            factor * benchmark, {k: factor * v for k, v in models.items()}, **options
+        )
+
+        assert other.pvalue == unit.pvalue
+        assert other.statistic == pytest.approx(factor**2 * unit.statistic, rel=1e-9)
+        assert other.mean_losses["m0"] == pytest.approx(
+            factor**2 * unit.mean_losses["m0"], rel=1e-9
+        )
+
+    def test_the_wrapper_differs_from_arch_where_arch_depends_on_the_units(self) -> None:
+        """The case that motivates the rescaling: arch alone, on losses of the order of 1e-18."""
+        from arch.bootstrap import SPA
+
+        rng = np.random.default_rng(5)
+        benchmark = rng.standard_normal(200)
+        models = {"a": 0.8 * rng.standard_normal(200), "c": rng.standard_normal(200)}
+        factor = 2.0**-30
+        small = {k: factor * v for k, v in models.items()}
+        options = {"block_size": 10, "reps": 300, "seed": 1}
+
+        on_unit_scale = SPA(*losses(benchmark, models), **options)
+        on_unit_scale.compute()
+        on_small_scale = SPA(*losses(factor * benchmark, small), **options)
+        on_small_scale.compute()
+        ours = spa_test(factor * benchmark, small, block_size=10, n_bootstrap=300, random_state=1)
+
+        # arch alone: the statistic it compares the draws with falls from 3.159 to 0.0013.
+        assert on_unit_scale._studentized_mean().max() == pytest.approx(3.159, abs=1e-3)
+        assert on_small_scale._studentized_mean().max() < 0.01
+        assert on_small_scale.pvalues["consistent"] != on_unit_scale.pvalues["consistent"]
+        # The wrapper returns what arch returns on the unit scale.
+        assert ours.statistic == pytest.approx(3.159, abs=1e-3)
+        assert ours.pvalue == on_unit_scale.pvalues["consistent"]
+        assert ours.pvalue_lower == on_unit_scale.pvalues["lower"]
+        assert ours.pvalue_upper == on_unit_scale.pvalues["upper"]
+
+    def test_a_model_with_enormous_errors_leaves_the_other_statistics_alone(self) -> None:
+        """Each studentized statistic depends on its own loss differential only."""
+        benchmark, models = e5_errors("D2")
+        rng = np.random.default_rng(9)
+        with_outlier = dict(models, enormous=1e9 * rng.standard_normal(benchmark.size))
+        options = {"block_size": 10, "n_bootstrap": 200, "random_state": 3}
+
+        alone = spa_test(benchmark, models, **options).individual_statistics
+        together = spa_test(benchmark, with_outlier, **options).individual_statistics
+
+        for name, statistic in alone.items():
+            assert together[name] == pytest.approx(statistic, rel=1e-9)
+
+    @pytest.mark.parametrize("test", [spa_test, reality_check_test])
+    @pytest.mark.parametrize(
+        ("factor", "loss", "message"),
+        [
+            (1e200, "squared", "above 1e\\+150"),
+            (1e200, "absolute", "above 1e\\+150"),
+            (1e-160, "squared", "below 1e-140"),
+        ],
+    )
+    def test_errors_outside_the_range_of_the_arithmetic_raise(
+        self, test: Any, factor: float, loss: str, message: str
+    ) -> None:
+        benchmark, models = e5_errors("D2", n=60)
+
+        with pytest.raises(ValueError, match=message):
+            test(factor * benchmark, {k: factor * v for k, v in models.items()}, loss=loss)
+
+    def test_tiny_errors_are_fine_under_absolute_loss(self) -> None:
+        benchmark, models = e5_errors("D2")
+        options = {"loss": "absolute", "block_size": 10, "n_bootstrap": 200, "random_state": 3}
+
+        unit = spa_test(benchmark, models, **options)
+        tiny = spa_test(1e-160 * benchmark, {k: 1e-160 * v for k, v in models.items()}, **options)
+
+        assert tiny.pvalue == unit.pvalue
+        assert tiny.statistic == pytest.approx(unit.statistic, rel=1e-9)
+
+
 @pytest.mark.parametrize("test", [spa_test, reality_check_test])
 class TestInputsThatAreRefused:
     """These checks run before arch is imported, so they need no arch."""

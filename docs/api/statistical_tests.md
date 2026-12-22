@@ -629,6 +629,10 @@ missing or infinite.
 **Two conventions are arch's and differ from Hansen's paper.** arch estimates the standard error
 again in each bootstrap draw, and it does not floor the statistic at zero.
 
+**Units.** Multiplying every error by one constant changes no p-value and not the studentized
+statistic. The largest absolute error must be at most 1e150, and at least 1e-140 with squared
+loss; outside that range the functions raise `ValueError` and ask for another unit.
+
 ### `reality_check_test` and `RealityCheckResult`
 
 The same arguments and checks as `spa_test`. The result has one `pvalue`; `statistic` and
