@@ -22,13 +22,16 @@ Energy load forecasting is a classic time series problem with:
 
 This example demonstrates:
 - Handling multiple seasonalities in features
-- Multi-step ahead forecasting with proper gap enforcement
+- Day-ahead forecasting: every load feature is lagged by 24 hours or more
+- A 24-hour gap between training and test rows
 - Calendar feature engineering (hour, day of week, holiday proxies)
 
 Key Concepts
 ------------
 - Hourly data with daily + weekly patterns
-- WalkForwardCV with horizon > 1 (gap enforcement critical)
+- Features of a forecast made h hours ahead are lagged by at least h
+- WalkForwardCV(horizon=24): the gap between training and test rows. It does
+  not change the features of a test row.
 - Calendar features: hour_of_day, day_of_week, is_business_hour
 - Multi-step MAE evaluation
 """
@@ -43,6 +46,9 @@ from sklearn.linear_model import Ridge
 # temporalcv imports
 from temporalcv import WalkForwardCV
 from temporalcv.gates import gate_suspicious_improvement
+
+# Day-ahead: the load of hour t is forecast at the origin t - 24.
+HORIZON = 24
 
 # =============================================================================
 # PART 1: Generate Synthetic Energy Load Data
@@ -124,14 +130,16 @@ def generate_energy_load_data(
         index=timestamps,
     )
 
-    # Add lagged features (strictly causal)
-    df["load_lag1"] = df["load"].shift(1)  # Previous hour
+    # Lagged features. The forecast of hour t is made at t - HORIZON, so every
+    # feature must be known then: lags of 24 hours or more. The previous hour,
+    # load[t - 1], is 23 hours after the origin and is not a feature.
     df["load_lag24"] = df["load"].shift(24)  # Same hour yesterday
     df["load_lag168"] = df["load"].shift(168)  # Same hour last week
 
-    # Rolling features (with shift to prevent leakage)
-    df["load_ma24"] = df["load"].shift(1).rolling(24).mean()  # Daily rolling avg
-    df["load_std24"] = df["load"].shift(1).rolling(24).std()
+    # Rolling features: the window ends at the origin, load[t-47] to load[t-24].
+    # shift(1) would end it at t - 1, after the origin of a day-ahead forecast.
+    df["load_ma24"] = df["load"].shift(HORIZON).rolling(24).mean()  # Daily rolling avg
+    df["load_std24"] = df["load"].shift(HORIZON).rolling(24).std()
 
     df = df.dropna()
 
@@ -158,27 +166,37 @@ print(f"   Peak hour: {daily_avg.idxmax()}:00 ({daily_avg.max():.0f} MW)")
 print(f"   Trough hour: {daily_avg.idxmin()}:00 ({daily_avg.min():.0f} MW)")
 
 # =============================================================================
-# PART 2: Why Multi-Step Forecasting Needs Gap Enforcement
+# PART 2: A Day-Ahead Forecast: Lagged Features and the Gap
 # =============================================================================
 
 print("\n" + "=" * 70)
-print("PART 2: WHY MULTI-STEP FORECASTING NEEDS GAP ENFORCEMENT")
+print("PART 2: A DAY-AHEAD FORECAST: LAGGED FEATURES AND THE GAP")
 print("=" * 70)
 
 print(
     """
 For day-ahead forecasting (24-hour horizon):
 
-   At time t, you need to forecast load[t+1], load[t+2], ..., load[t+24]
+   The load of hour t is forecast at the origin t - 24, a day earlier.
+   Every feature of that row must be known at t - 24:
 
-If your training data goes up to time t, then:
-   - load_lag1 at time t+1 = load[t] ← AVAILABLE at time t
-   - load_lag24 at time t+1 = load[t-23] ← AVAILABLE at time t
+   - load_lag24  = load[t-24]                ← known at the origin
+   - load_lag168 = load[t-168]               ← known at the origin
+   - load_ma24   = mean of load[t-47..t-24]  ← known at the origin
+   - hour, day_of_week, is_weekend           ← known in advance (calendar)
+   - load_lag1   = load[t-1]                 ← NOT known: 23 hours after the origin
 
-But if you train on data up to t+23 for a 24-step forecast:
-   - Your features at t+24 use load[t+23] ← NOT AVAILABLE at time t!
+   So the load features are lagged by 24 hours or more; load_lag1 is not one.
 
-WalkForwardCV enforces the gap: train data ends at t - horizon + 1.
+The gap of a splitter does not change a feature. It separates training rows
+from test rows. One model forecasts a whole test fold, and its first test hour
+is forecast a day ahead: without a gap, the hours just before it would be
+training rows whose loads were not yet observed at that origin.
+WalkForwardCV(horizon=24) leaves 24 hours out between the last training row
+and the first test row.
+
+Lag the features by the horizon, and set the gap to the horizon: each fixes
+its own leak.
 """
 )
 
@@ -190,12 +208,14 @@ print("\n" + "=" * 70)
 print("PART 3: BASELINE — 24-HOUR LAG (SAME HOUR YESTERDAY)")
 print("=" * 70)
 
-# Split data (last 14 days for test)
+# Split data (last 14 days for test). Training ends HORIZON hours before the test
+# starts, as with WalkForwardCV(horizon=24): the first test hour is forecast a
+# day ahead, and the loads of the hours just before it are not known then.
 test_days = 14
 test_size = test_days * 24
 train_size = len(df) - test_size
 
-df_train = df.iloc[:train_size]
+df_train = df.iloc[: train_size - HORIZON]
 df_test = df.iloc[train_size:]
 
 y_test = df_test["load"].values
@@ -216,13 +236,13 @@ print("\n" + "=" * 70)
 print("PART 4: TRAIN MODELS WITH CALENDAR FEATURES")
 print("=" * 70)
 
-# Features
+# Features: calendar features, known in advance, and load features lagged by
+# 24 hours or more, known at the origin of a day-ahead forecast.
 feature_cols = [
     "hour",
     "day_of_week",
     "is_weekend",
     "is_business_hour",
-    "load_lag1",
     "load_lag24",
     "load_lag168",
     "load_ma24",
@@ -250,7 +270,7 @@ ridge_pred = ridge_model.predict(X_test)
 gb_mae = np.mean(np.abs(y_test - gb_pred))
 ridge_mae = np.mean(np.abs(y_test - ridge_pred))
 
-print("✅ Model Performance (1-hour ahead features):")
+print("✅ Model Performance (day-ahead features, last 14 days held out):")
 print("-" * 50)
 print(f"{'Model':<20} {'MAE (MW)':<15} {'vs Baseline':<15}")
 print("-" * 50)
@@ -272,9 +292,10 @@ print("=" * 70)
 print(
     """
 For day-ahead forecasting, we set horizon=24:
-- This enforces a 24-hour gap between train end and test start
-- Ensures features at test time use only available information
-- Simulates real-world operational forecasting
+- WalkForwardCV leaves 24 hours out between the last training row and the
+  first test row, so no training target comes after a test row's origin
+- The features are lagged by 24 hours or more, so each test row uses only
+  what was known a day before it. The gap does not do this.
 """
 )
 
@@ -282,7 +303,7 @@ For day-ahead forecasting, we set horizon=24:
 wfcv = WalkForwardCV(
     window_type="expanding",
     window_size=30 * 24,  # Start with 30 days of training
-    horizon=24,  # 24-hour ahead forecast
+    horizon=HORIZON,  # 24-hour ahead forecast: a 24-hour gap
     test_size=7 * 24,  # Test on 1 week at a time
     n_splits=3,
 )
@@ -295,6 +316,7 @@ print("-" * 70)
 gb_maes = []
 ridge_maes = []
 baseline_maes = []
+fold_errors = []  # Absolute errors of every test hour, for Part 7
 
 for fold_idx, (train_idx, test_idx) in enumerate(wfcv.split(df[feature_cols].values)):
     # Get data
@@ -326,6 +348,16 @@ for fold_idx, (train_idx, test_idx) in enumerate(wfcv.split(df[feature_cols].val
 
     gb_maes.append(gb_mae_fold)
     ridge_maes.append(ridge_mae_fold)
+    fold_errors.append(
+        pd.DataFrame(
+            {
+                "GradientBoosting": np.abs(y_te - gb_pred_fold),
+                "Ridge": np.abs(y_te - ridge_pred_fold),
+                "persistence": np.abs(y_te - bl_te),
+                "day_of_week": df.iloc[test_idx]["day_of_week"].values,
+            }
+        )
+    )
 
     # Print
     test_start = df.index[test_idx[0]]
@@ -366,6 +398,7 @@ print("PART 7: VALIDATION GATES")
 print("=" * 70)
 
 best_model_mae = min(np.mean(gb_maes), np.mean(ridge_maes))
+best_model = "GradientBoosting" if np.mean(gb_maes) <= np.mean(ridge_maes) else "Ridge"
 avg_baseline_mae = np.mean(baseline_maes)
 
 # The baseline is persistence a day back, y[t-24]: horizon=24. The test folds hold 504
@@ -376,7 +409,7 @@ gate_result = gate_suspicious_improvement(
     threshold=0.30,
     warn_threshold=0.15,
     actuals=df["load"].values,
-    horizon=24,
+    horizon=HORIZON,
 )
 
 print("\n📊 Gate: Suspicious Improvement Check")
@@ -389,8 +422,24 @@ print(f"   Message: {gate_result.message}")
 if str(gate_result.status) == "GateStatus.HALT":
     print("\n🛑 HALT: more than a day-ahead forecast can gain. Look for leakage.")
 elif str(gate_result.status) == "GateStatus.WARN":
-    print("\n⚠️  WARN: a large gain over persistence a day back. Verify the features:")
-    print("   load_lag1 is the previous hour, which a forecast made a day ahead does not have.")
+    ar_order = gate_result.details["ar_order"]
+    adequate = gate_result.details["autoregression_adequate"]
+    print("\n⚠️  WARN: a large gain over persistence a day back, from features that are")
+    print("   all known a day ahead. The gate measures the gain against an autoregression")
+    print(f"   of the load ({ar_order} lags, the latest a day back), which cannot see the weekly")
+    print("   cycle that is_weekend, day_of_week and load_lag168 describe; its adequacy")
+    print(f"   test also fails (autoregression_adequate={adequate}). Persistence a day back")
+    print("   misses the weekend's drop on Saturdays and its end on Mondays, and the model")
+    print("   gains most on those days:")
+    # Saturday (5) and Monday (0) follow a day of the other kind.
+    errors = pd.concat(fold_errors)
+    crosses_weekend = errors["day_of_week"].isin([0, 5])
+    for label, rows in [
+        ("Saturdays and Mondays", errors[crosses_weekend]),
+        ("Other days", errors[~crosses_weekend]),
+    ]:
+        gain = 1 - rows[best_model].mean() / rows["persistence"].mean()
+        print(f"      {label + ':':<23}{gain:.1%} better than persistence a day back")
 else:
     print("\n✅ PASS: the gain is within what the load's own past explains.")
 
@@ -404,10 +453,12 @@ print("=" * 70)
 
 print(
     """
-1. MULTI-STEP FORECASTING REQUIRES PROPER GAPS
-   - horizon=24 for day-ahead forecasting
-   - horizon=168 for week-ahead
-   - Gap ensures features use only available information
+1. LAG THE FEATURES BY THE HORIZON, AND SET THE GAP TO IT
+   - Day-ahead: load features lagged by 24 hours or more; calendar features
+     are known in advance
+   - Week-ahead: lags of 168 hours or more
+   - WalkForwardCV(horizon=24) keeps every training target before the forecast
+     origin of every test row. It does not change the features.
 
 2. CALENDAR FEATURES ARE CRUCIAL
    - hour_of_day captures daily pattern
@@ -425,15 +476,15 @@ print(
    - Often hard to beat significantly
    - Use as sanity check for your model
 
-5. ROLLING FEATURES NEED .shift()
-   - load_ma24 = load.shift(1).rolling(24).mean()
-   - Without shift, you include current value → leakage
-   - Even small leakage compounds over 24-hour horizon
+5. ROLLING FEATURES NEED .shift(horizon)
+   - load_ma24 = load.shift(24).rolling(24).mean(): the window ends at the origin
+   - .shift(1) ends it an hour before the target, 23 hours after the origin
+   - Without any shift, the window includes the target itself
 
-6. OPERATIONAL CONSIDERATIONS
-   - Real-time corrections (hour-ahead) can use more recent data
-   - Day-ahead scheduling needs 24-hour gap
-   - Week-ahead planning needs 168-hour gap
+6. EACH HORIZON HAS ITS OWN FEATURES AND GAP
+   - Hour-ahead: load_lag1 is known; horizon=1
+   - Day-ahead: lags of 24 hours or more; horizon=24
+   - Week-ahead: lags of 168 hours or more; horizon=168
    - Different horizons may need different models
 """
 )
