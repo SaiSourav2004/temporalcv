@@ -95,7 +95,9 @@ For the three tests delegated to arch, the scripts and their outputs are in
   zero, block scores of `nan` and no flag. So do `nan` and infinite errors in either
   series: a `nan` in `errors2` gave scores of zero at `h = 1` and `h = 3`.
   - The block scores are computed on the differential divided by a power of two, as in
-    `dm_test`, and returned in the unit of the losses. Their spread was taken in the unit of
+    `dm_test`, relative to the largest centred block sum, and returned in the unit of the
+    losses: a score that the unit of the losses can hold does not vanish on the way. Their
+    spread was taken in the unit of
     the losses, where its square overflowed: for errors of 0 and then 29 of 1e105, against
     zeros, no block was flagged, and at 1e154 the block scores were `nan`. The first block is
     now flagged at both sizes, as it is for errors of 0 and then 29 of 1.
@@ -291,7 +293,9 @@ For the three tests delegated to arch, the scripts and their outputs are in
   other values, times √n: the difference of the two means that it was, without their
   cancellation. The sum is compensated (the rounding of each addition is added back), and
   where it is within the error of the mean of two passes, the values are centred again on a
-  mean computed to twice the precision of a float. Where one mean is within the precision of
+  mean computed to twice the precision of a float, the rounding of each subtraction kept, so
+  that a value far larger than the mean does not absorb it. Where one mean is within the
+  precision of
   every block's sum (the uncertainty of its losses, each error taken as known to one unit in
   its last place as in `dm_test`, and the rounding of the sum), the blocks' losses are equal
   up to their precision, and every score is zero.

@@ -285,8 +285,8 @@ class TestBlocksWhoseLossesAreEqualUpToTheirPrecision:
     def test_a_difference_in_a_long_series(self) -> None:
         """
         Squared errors of 1 and 0 in turn against 0 and 1, 8,192 periods at h = 2, the first
-        raised by 2**-39: the first block sums to 2**-38, some 2,700 times the precision of
-        its losses, and lies 64 standard deviations from the others. A bound on the rounding
+        raised by 2**-39: the first block sums to 2**-38, some 1,365 times the precision of
+        its two losses (12 eps), and lies 64 standard deviations from the others. A bound on the rounding
         of the mean, which grows with n, took it for rounding, and every score was zero.
         """
         errors1, errors2 = np.array([1.0, 0.0] * 4096), np.array([0.0, 1.0] * 4096)
@@ -353,6 +353,63 @@ class TestBlocksWhoseLossesAreEqualUpToTheirPrecision:
 
         assert strict.block_influence.tolist() == default.block_influence.tolist()
         assert default.n_high_influence_blocks == 0
+
+
+class TestCentredSumsBesideLargeValues:
+    """
+    Where a block's centred sum is within the error of the mean of two passes, the values
+    are centred again on a mean to twice the precision of a float. The scores are taken
+    relative to the largest centred sum before any division.
+    """
+
+    def test_a_mean_far_below_the_values_of_a_block(self) -> None:
+        """
+        Absolute-loss differentials A, -A, -A and A (A = 2**60), then 16 and 0 thirteen
+        times, then 17 and 0, at h = 2. The mean, 225/32, is below half a unit in the last
+        place of A: subtracted from each value it was lost in the first two blocks, whose
+        scores were zero, and the other 14 blocks were flagged instead of those two.
+        """
+        big = 2.0**60
+        d = np.array([big, -big, -big, big] + [16.0, 0.0] * 13 + [17.0, 0.0])
+
+        result = compute_dm_influence(np.maximum(d, 0), np.maximum(-d, 0), h=2, loss="absolute")
+
+        expected = float(-2 * Fraction(225, 32) / 30) * math.sqrt(32)
+        assert result.block_influence[:2].tolist() == pytest.approx(
+            [expected] * 2, rel=1e-12, abs=0
+        )
+        assert result.block_high_mask.tolist() == [True, True] + [False] * 14
+
+    def test_scores_far_below_the_unit_of_the_differential(self) -> None:
+        """
+        Absolute-loss differentials A, -A, -A, A, b, 0, -b and 0, then zeros, 256 periods at
+        h = 2, with A = 2**500 and b = 2**-568. In the unit of A the blocks of b sum to
+        2**-1069, and divided by 254 they vanished: every score was zero. In the unit of the
+        losses they are b / 254 * 16 and its negative, and those two blocks are flagged.
+        """
+        big, small = 2.0**500, 2.0**-568
+        d = np.zeros(256)
+        d[:8] = [big, -big, -big, big, small, 0.0, -small, 0.0]
+
+        result = compute_dm_influence(np.maximum(d, 0), np.maximum(-d, 0), h=2, loss="absolute")
+
+        expected = small / 254 * 16
+        assert result.block_influence[2:4].tolist() == pytest.approx(
+            [expected, -expected], rel=1e-12, abs=0
+        )
+        assert np.flatnonzero(result.block_high_mask).tolist() == [2, 3]
+
+    def test_the_mean_where_the_roundings_exceed_the_pairwise_sum(self) -> None:
+        """
+        2**120, 2**60, -2**120, 0, 1, 0, 0 and 0: the pairwise sum is 1 and its roundings
+        2**60. Adding the two parts by FastTwoSum, which needs the first to be the larger,
+        lost the 1; the correction to the mean 2**57 is 1/8.
+        """
+        from temporalcv.diagnostics.influence import _mean_in_two_parts
+
+        values = np.array([2.0**120, 2.0**60, -(2.0**120), 0.0, 1.0, 0.0, 0.0, 0.0])
+
+        assert _mean_in_two_parts(values) == (2.0**57, 0.125)
 
 
 class TestTheInfluenceFunctionChecksWhatDMTestChecks:
