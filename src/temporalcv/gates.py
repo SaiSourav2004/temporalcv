@@ -2829,7 +2829,8 @@ def gate_residual_diagnostics(
       default ``max_lag=10`` gave HALT in 0.0% of 20,000 series (release
       2.5.0: 46.3%) and an inconclusive test in 100.0%. With ``max_lag=12``
       the gate was HALT in 4.9%, and the test was still inconclusive in 90.9%
-      of series: twenty seasons are too few to reject a unit root.
+      of series: twenty seasons are too few to reject a unit root. With 480
+      rows it was HALT in 6.8%, above the level, and inconclusive in 76.4%.
 
     **Size of the test of the mean.** At the 5% level, zero-mean AR(1)
     residuals of 200 rows were HALTed in 5.5%, 5.5%, 5.9% and 7.1% of 20,000

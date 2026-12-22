@@ -697,6 +697,7 @@ first, and the gate gives WARN and says which failed:
 | Random walk, 200 rows | 94.5% | 4.8% | 94.3% |
 | Season of 12 (coefficient 0.8), 240 rows | 46.3% | 0.0% | 100.0% |
 | The same with `max_lag=12` | 47.0% | 4.9% | 90.9% |
+| The same with `max_lag=12`, 480 rows | 49.3% | 6.8% | 76.4% |
 | Weekly season (coefficient 0.9), 50 rows | 44.4% | 3.9% | 95.0% |
 | Errors of a three-step forecast, 200 rows | 25.7% | 3.2% | 32.9% |
 
@@ -705,7 +706,7 @@ first, and the gate gives WARN and says which failed:
   zero was found in 84%, 81% and 66% of series of 200 rows at coefficients 0, 0.6 and 0.9, and in
   81%, 65% and 16% of series of 50 rows.
 - With a season of 12 and `max_lag=12` the test is still inconclusive in most series of 240 rows:
-  twenty seasons are too few to reject a unit root.
+  twenty seasons are too few to reject a unit root. With 480 rows it rejects too often: 6.8%.
 
 **The three tests are not corrected for one another.** Each runs at `significance`. On Gaussian
 white noise the gate is WARN or HALT in 14.5% of series of 200 rows and in 17.2% of series of 50
