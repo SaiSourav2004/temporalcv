@@ -105,7 +105,7 @@ for h, dm in result.dm_results.items():
 
 The errors of an h-step forecast are a different series for each h, as in `results` above.
 A "degrading" pattern or a "predictability horizon" read from one pair of error arrays says
-how the test responds to its bandwidth, not how the model does at longer horizons (the
+how the test responds to its `h` argument, not how the model does at longer horizons (the
 [2026-12-08 audit](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/04_methodology_statistical_core.md),
 STAT-08). To compare across horizons, call `dm_test` with each horizon's own errors, as in
 [Statistical Significance Across Horizons](#statistical-significance-across-horizons) below.

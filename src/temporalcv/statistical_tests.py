@@ -452,7 +452,7 @@ def _dm_hac_variance(
     bandwidth: int | None = None,
 ) -> float:
     """
-    HAC variance of the mean of ``d``, as the forecast-comparison tests use it.
+    Variance of the mean of ``d`` with Bartlett weights and ``n - j`` divisors.
 
     Uses Newey-West estimator with Bartlett kernel.
 
@@ -473,21 +473,18 @@ def _dm_hac_variance(
 
     Notes
     -----
-    For h-step forecasts, errors are MA(h-1), so bandwidth = h-1 is appropriate.
-    The automatic bandwidth is a general-purpose choice when h is unknown.
+    ``cw_test``, ``compute_dm_influence`` and the deprecated
+    ``compute_hac_variance`` use this estimator. ``dm_test`` used it until 2.5.0;
+    it now uses unit weights (``_dm_variance_of_mean``).
 
     Complexity: O(n × bandwidth)
 
     See Also
     --------
-    dm_test : Primary consumer of HAC variance estimation.
     temporalcv.hac : The general HAC module (kernels, matrix-accepting
-        long-run covariance, sandwich SEs, prewhitening). This function
-        deliberately does NOT delegate to it: it uses sum/(n-j)
-        autocovariances and 4*(n/100)^(2/9) lags (Newey and West's 1994 pilot
-        lag, used directly), and
-        changing dm_test's variance estimator would silently shift test
-        statistics. Kept as the DM-test-scoped scalar variant.
+        long-run covariance, sandwich SEs, prewhitening). This function does
+        not delegate to it: it uses sum/(n-j) autocovariances and
+        4*(n/100)^(2/9) lags (Newey and West's 1994 pilot lag, used directly).
     """
     d = as_array(d)
     n = len(d)
@@ -512,6 +509,57 @@ def _dm_hac_variance(
         variance += 2 * weight * gamma[j]
 
     return float(variance / n)
+
+
+def _dm_variance_of_mean(d: np.ndarray, h: int) -> tuple[float, bool]:
+    """
+    Variance of the mean of ``d`` for a comparison of ``h``-step forecasts.
+
+    The long-run variance of ``d`` is ``gamma_0 + 2 * (gamma_1 + ... + gamma_{h-1})``:
+    the autocovariances up to lag ``h - 1`` enter with weight one, and each divides
+    its sum of products by ``n``. This is the default of R's ``forecast::dm.test``
+    (``varestimator = "acf"``). At ``h = 1`` it is the variance of ``d`` over ``n``.
+
+    Unit weights do not guarantee a positive estimate. When the estimate is not
+    positive and ``d`` varies, the Bartlett weights ``1 - k / h`` are used instead,
+    which cannot give a negative one, and the second returned value is ``True``.
+    The caller warns: with those weights the test rejects more often than its level.
+
+    Parameters
+    ----------
+    d : np.ndarray
+        The loss differential, one-dimensional, with more than ``h`` values.
+    h : int
+        The forecast horizon, at least 1.
+
+    Returns
+    -------
+    variance : float
+        The estimated variance of ``mean(d)``. Not positive only when ``d`` is
+        constant up to rounding.
+    used_bartlett_weights : bool
+        Whether the unit weights gave a non-positive estimate.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> d = np.array([1.0, 3.0, 2.0, 6.0])  # centred: -2, 0, -1, 3
+    >>> _dm_variance_of_mean(d, 1)  # gamma_0 = 14/4
+    (0.875, False)
+    >>> _dm_variance_of_mean(d, 2)  # gamma_1 = (0 + 0 - 3)/4, so (14 - 6)/4 over 4
+    (0.5, False)
+    >>> alternating = np.array([1.0, -1.0, 1.0, -1.0])  # gamma_1 = -3/4: 1 - 6/4 < 0
+    >>> _dm_variance_of_mean(alternating, 2)  # Bartlett: (1 - 3/4) over 4
+    (0.0625, True)
+    """
+    n = d.size
+    centred = d - d.mean()
+    gamma = np.array([np.dot(centred[k:], centred[: n - k]) / n for k in range(h)])
+    long_run = float(gamma[0] + 2.0 * gamma[1:].sum())
+    if long_run > 0.0 or gamma[0] <= 0.0:
+        return long_run / n, False
+    weights = 1.0 - np.arange(1, h) / h
+    return float(gamma[0] + 2.0 * np.dot(weights, gamma[1:])) / n, True
 
 
 def compute_hac_variance(
@@ -559,7 +607,6 @@ def compute_hac_variance(
     See Also
     --------
     temporalcv.long_run_covariance : The replacement.
-    dm_test : Uses this estimator internally; calling it raises no warning.
     """
     warnings.warn(
         "compute_hac_variance is deprecated and will be removed in temporalcv 3.0.0. "
@@ -812,7 +859,10 @@ def dm_test(
     errors_2 : array-like
         Forecast errors from model 2 (baseline)
     h : int, default=1
-        Forecast horizon. Used for HAC bandwidth (h-1) and Harvey adjustment.
+        Forecast horizon, below the number of observations. The errors of an
+        ``h``-step forecast are correlated up to lag ``h - 1``, so the
+        autocovariances of the loss differential up to that lag enter the
+        variance. ``h`` also sets the Harvey adjustment.
     loss : {"squared", "absolute"}, default="squared"
         Loss function for comparing forecasts
     alternative : {"two-sided", "less", "greater"}, default="two-sided"
@@ -826,8 +876,10 @@ def dm_test(
     variance_method : {"hac", "self_normalized"}, default="hac"
         Method for variance estimation:
 
-        - "hac": Heteroskedasticity and autocorrelation consistent (Newey-West).
-          Requires bandwidth selection, can produce negative variance in edge cases.
+        - "hac": the long-run variance from the autocovariances up to lag
+          ``h - 1``, each with weight one and divisor ``n``. This is the default
+          of R's ``forecast::dm.test``. At ``h > 1`` the estimate can be
+          non-positive; Bartlett weights are then used, with a warning.
         - "self_normalized": Bandwidth-free, always positive variance [T1].
           Uses non-standard distribution for p-values. Slightly lower power but
           more robust size control. Recommended when bandwidth selection is uncertain.
@@ -841,14 +893,41 @@ def dm_test(
     ------
     ValueError
         If inputs are invalid (not one-dimensional, different lengths, NaN,
-        too few observations)
+        too few observations), or if ``h`` is not below the number of
+        observations.
+
+    Warns
+    -----
+    UserWarning
+        If ``h - 1`` exceeds a quarter of the observations; if the variance with
+        unit weights is not positive and Bartlett weights are used instead; if
+        the loss differential does not vary.
 
     Notes
     -----
-    For h>1 step forecasts, errors are MA(h-1) and HAC variance is required.
-    The Harvey adjustment corrects for small-sample bias in the variance estimate.
+    The variance of the mean loss differential is
+    ``(gamma_0 + 2 * (gamma_1 + ... + gamma_{h-1})) / n``, where ``gamma_k`` is the
+    lag-``k`` autocovariance with divisor ``n``. The weights are one, not Bartlett's:
+    with the Bartlett weights ``1 - k/h`` that 2.5.0 used, the test rejected a true
+    hypothesis in 7 to 14% of samples at the 5% level, and still in 7 to 11% of
+    samples of 1,000 observations.
 
     Harvey adjustment: DM_adj = DM * sqrt((n + 1 - 2h + h(h-1)/n) / n)
+
+    Rejection rates at the 5% level under the hypothesis, with the adjustment and a
+    loss differential that is a moving average of order ``h - 1`` (20,000 samples
+    per cell; three designs, two of them at n = 1,000):
+
+    ====  ==============  ==============  ==============  ==============
+    h     n = 50          n = 100         n = 200         n = 1,000
+    ====  ==============  ==============  ==============  ==============
+    2     0.053 to 0.057  0.048 to 0.054  0.050 to 0.051  0.050
+    4     0.070 to 0.075  0.057 to 0.065  0.053 to 0.055  0.049 to 0.050
+    8     0.105 to 0.121  0.079 to 0.081  0.060 to 0.063  0.053
+    ====  ==============  ==============  ==============  ==============
+
+    The test is therefore too liberal when there are few observations for each
+    step of the horizon.
 
     .. warning::
 
@@ -859,21 +938,23 @@ def dm_test(
           It was NOT designed for comparing *models* (e.g., in nested model comparison
           or model selection contexts). See Clark & West (2007) for nested models.
 
-       2. **Negative variance estimates**: HAC variance estimation can produce
-          negative estimates with multi-step forecasts (h > 1), especially with
-          strong autocorrelation. This function returns pvalue=1.0 in such cases.
-          See Coroneo & Iacone (2016) for detailed analysis.
+       2. **Non-positive variance estimates**: at h > 1 the variance with unit
+          weights can be zero or negative (in up to 1.3% of samples of 50
+          observations at h = 8 in the study above, and in none of 200). The
+          function then warns and uses Bartlett weights, which cannot give a
+          negative variance but make the test reject more often. R's
+          ``dm.test`` repeats the test at h = 1 in that case.
 
-       3. **Size distortions in small samples**: Even with Harvey adjustment, the
-          test may have incorrect size (reject too often or too rarely) when
-          n < 50. Use bootstrap alternatives for small samples.
+       3. **Size distortions in small samples**: see the table above. Use
+          ``variance_method="self_normalized"`` or a bootstrap when there are
+          fewer than about 25 observations for each step of the horizon.
 
        4. **Low power with strong autocorrelation**: When loss differentials are
           highly persistent, the test has low power to detect real differences.
 
-       5. **Bandwidth sensitivity**: HAC variance estimation is sensitive to
-          bandwidth choice. We use h-1 (theoretically motivated for MA(h-1)
-          structure), but this may be suboptimal in practice.
+       5. **The lag is fixed at h - 1**: an optimal h-step forecast has errors
+          correlated up to lag h - 1 and no further. If the loss differential
+          is correlated at longer lags, the variance leaves that out.
 
     References
     ----------
@@ -914,7 +995,6 @@ def dm_test(
     See Also
     --------
     pt_test : Complementary test for directional accuracy.
-    compute_hac_variance : HAC variance estimator used internally.
     compute_dm_influence : Identify high-influence observations in DM test.
     """
     _check_option("alternative", alternative, _ALTERNATIVES)
@@ -951,6 +1031,10 @@ def dm_test(
 
     if h < 1:
         raise ValueError(f"Horizon h must be >= 1, got {h}")
+    if h >= n:
+        raise ValueError(
+            f"Horizon h must be below the number of observations. Got h={h} with n={n}."
+        )
 
     # Compute loss differential
     loss_1: np.ndarray
@@ -1011,25 +1095,28 @@ def dm_test(
             variance_method=variance_method,
         )
 
-    # HAC variance method (default)
-    # HAC variance with h-1 bandwidth for h-step forecasts
-    # For h=1, bandwidth=0 (no autocorrelation in 1-step errors)
-    bandwidth = max(0, h - 1)
-
-    # Warn if bandwidth is large relative to sample size
-    # Per Coroneo & Iacone (2016), large bandwidth can cause negative variance estimates
-    if bandwidth > n / 4:
+    # Long-run variance: the errors of an h-step forecast are MA(h-1), so the
+    # autocovariances up to lag h-1 enter, with unit weights (as in R's dm.test).
+    if h - 1 > n / 4:
         warnings.warn(
-            f"DM test bandwidth ({bandwidth}) exceeds n/4 ({n / 4:.0f}). "
-            f"HAC variance estimation may be unreliable with long forecast horizons "
-            f"relative to sample size. Consider: (1) increasing sample size, "
-            f"(2) using variance_method='self_normalized', (3) reducing forecast horizon. "
-            f"See Coroneo & Iacone (2016) for details on DM test limitations.",
+            f"DM test: the horizon h={h} needs {h - 1} autocovariances, more than n/4 "
+            f"({n / 4:.0f}) for n={n}. The variance estimate is then unreliable and the "
+            "test rejects more often than its level. Consider a larger sample, a shorter "
+            "horizon, or variance_method='self_normalized'.",
             UserWarning,
             stacklevel=2,
         )
 
-    var_d = _dm_hac_variance(d, bandwidth=bandwidth)
+    var_d, used_bartlett_weights = _dm_variance_of_mean(d, h)
+    if used_bartlett_weights:
+        warnings.warn(
+            f"DM test: the long-run variance with unit weights to lag {h - 1} is not "
+            "positive. Bartlett weights are used instead, which makes the test reject "
+            "more often than its nominal level. variance_method='self_normalized' "
+            "cannot give a negative variance.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # Handle degenerate case - warn instead of failing silently
     if var_d <= 0:

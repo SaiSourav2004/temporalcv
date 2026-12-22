@@ -271,7 +271,7 @@ pip install temporalcv[all]          # Everything
 
 | Test | Reference | Result |
 |------|-----------|--------|
-| DM statistic, h = 1 | R `forecast::dm.test()` 9.0.2, same data ([record](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/tooling/e13_dm_vs_r.out)) | Agrees to 1e-14. For h > 1 the variance estimator differs, and so do the numbers |
+| DM statistic | R `forecast::dm.test()`, same data ([reference files](https://github.com/brandon-behring/temporalcv/tree/main/tests/cross_validation/r_reference)) | Release 2.5.0: agrees at h = 1 to 1e-14; for h > 1 the variance estimator differs, and so do the numbers. From 2.6.0: agrees to 1e-10 at h = 1, 2, 4 and 8 (the 270 rows of 288 where R's variance estimate is positive; `forecast` 9.1.0) |
 | Type I error rate | 500 Monte Carlo sims | 5% ± 2% |
 | Conformal coverage | Synthetic AR(1) | 95% nominal |
 | Benchmark | M4 Competition (4,773 series) | Historical: 94.7% of the series were scored before M4's official forecast origin ([record](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/evidence/resolve/r4_m4_origins.out)). To be rerun |

@@ -1,0 +1,11 @@
+temporalcv: this branch; reference: R version 4.5.2 (2025-10-31), forecast 9.1.0
+rows where R's variance estimate is positive: against R's default
+h | rows | max abs diff, statistic | max abs diff, p-value | rows with a warning
+1 | 72 | 7.105e-15 | 3.192e-16 | 0
+2 | 66 | 3.553e-15 | 5.551e-16 | 0
+4 | 66 | 1.066e-14 | 3.886e-16 | 0
+8 | 66 | 7.105e-15 | 6.661e-16 | 0
+rows where it is not: against R's varestimator = "bartlett"
+2 | 6 | 8.882e-16 | 9.992e-16 | 6
+4 | 6 | 3.442e-15 | 2.554e-15 | 6
+8 | 6 | 1.155e-13 | 2.554e-15 | 6

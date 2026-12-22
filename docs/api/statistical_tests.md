@@ -44,7 +44,7 @@ graph TD
 
 - **Ignoring h in multi-step forecasts**
   - `dm_test(errors1, errors2, h=5)` for 5-step forecasts
-  - HAC variance needs correct horizon for bandwidth
+  - The variance uses the autocovariances up to lag `h − 1`: without `h` it leaves them out
 
 - **Comparing horizons with the errors of one horizon**
   - The errors of an h-step forecast are a different series for each h: compute them for each
@@ -228,7 +228,7 @@ def dm_test(
 |-----------|------|---------|-------------|
 | `errors_1` | `np.ndarray` | required | Errors from model 1 (`actual - prediction`) |
 | `errors_2` | `np.ndarray` | required | Errors from model 2 (baseline) |
-| `h` | `int` | `1` | Forecast horizon |
+| `h` | `int` | `1` | Forecast horizon, below the number of observations |
 | `loss` | `str` | `"squared"` | Loss function: `"squared"` or `"absolute"` |
 | `alternative` | `str` | `"two-sided"` | `"two-sided"`, `"less"`, or `"greater"` |
 | `harvey_correction` | `bool` | `True` | Apply small-sample adjustment (HAC only) |
@@ -236,7 +236,7 @@ def dm_test(
 
 **Returns**: `DMTestResult`
 
-**Raises**: `ValueError` if fewer than 30 samples
+**Raises**: `ValueError` if fewer than 30 samples, or if `h` is not below their number
 
 **Alternative hypotheses**:
 - `"two-sided"`: Models have different accuracy
@@ -247,8 +247,37 @@ def dm_test(
 
 | Method | Pros | Cons | When to Use |
 |--------|------|------|-------------|
-| `"hac"` | Higher power | Requires bandwidth selection, can be negative | Default, well-tuned bandwidth |
+| `"hac"` | Higher power | Too liberal with few observations for each step of the horizon; at h > 1 the estimate can be non-positive | Default |
 | `"self_normalized"` | No bandwidth, always positive, less size distortion under strong autocorrelation | Lower power; p-value approximate, with a floor of 0.01 | Uncertain bandwidth, autocorrelated loss differentials |
+
+**The variance at h > 1**:
+
+- The errors of an `h`-step forecast are correlated up to lag `h − 1`. The variance of the mean
+  loss differential is `(γ₀ + 2(γ₁ + … + γₕ₋₁)) / n`, where `γₖ` is the lag-`k` autocovariance
+  with divisor `n`. Each autocovariance has weight one.
+- This is the default of R's `forecast::dm.test` (`varestimator = "acf"`). On twelve shared data
+  sets, at h = 1, 2, 4 and 8, with both losses and the three alternatives, `dm_test` equals R
+  to 1e-10 in the statistic and 1e-15 in the p-value wherever R's variance estimate is
+  positive: 270 of 288 rows (`tests/cross_validation/`).
+- Until 2.5.0 the weights were Bartlett's, `1 − k/h`. With them the test rejected a true
+  hypothesis in 7 to 14% of samples at the 5% level, and still in 7 to 11% of samples of 1,000
+  observations.
+- With unit weights the sum can be zero or negative. `dm_test` then warns and uses Bartlett
+  weights for that call. R repeats its test at h = 1 instead.
+
+Rejection rates at the 5% level when the hypothesis holds (Harvey adjustment on; the loss
+differential is a moving average of order `h − 1`; 20,000 samples per cell; three designs, two
+of them at n = 1,000):
+
+| h | n = 50 | n = 100 | n = 200 | n = 1,000 |
+|---|---|---|---|---|
+| 2 | 0.053 to 0.057 | 0.048 to 0.054 | 0.050 to 0.051 | 0.050 |
+| 4 | 0.070 to 0.075 | 0.057 to 0.065 | 0.053 to 0.055 | 0.049 to 0.050 |
+| 8 | 0.105 to 0.121 | 0.079 to 0.081 | 0.060 to 0.063 | 0.053 |
+
+The test is too liberal when there are few observations for each step of the horizon. Below
+about 25 observations for each step, prefer `variance_method="self_normalized"` or a
+bootstrap.
 
 **Example**:
 

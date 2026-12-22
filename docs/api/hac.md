@@ -97,9 +97,10 @@ deliberately differ from dml_ts).
 3.0.0; calling it raises a `FutureWarning`. Its replacement is
 `long_run_covariance(d, bandwidth=m)[0, 0] / len(d)`.
 
-The forecast-comparison tests (`dm_test` and the tests built on it) still use the old
-estimator internally: autocovariances divided by `n − j`, and, where no horizon fixes
-the lags, `4·(n/100)^(2/9)` of them (Newey and West's 1994 pilot lag, used directly).
-Changing it within 2.x would shift every test statistic. Release 3.0.0 moves them to
-the estimator of this module. [The comparison table](statistical_tests.md) gives the
+`dm_test` has its own variance since 2.6.0: the autocovariances up to lag `h − 1`, each
+with weight one and divisor `n`, as in R's `forecast::dm.test`. `cw_test` and
+`compute_dm_influence` still use the old estimator internally: Bartlett weights,
+autocovariances divided by `n − j`, and, where no horizon fixes the lags,
+`4·(n/100)^(2/9)` of them (Newey and West's 1994 pilot lag, used directly). Release
+3.0.0 moves those two to the estimator of this module. [The comparison table](statistical_tests.md) gives the
 difference on one series.

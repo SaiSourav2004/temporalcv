@@ -22,10 +22,18 @@ This document provides verifiable evidence of temporalcv's correctness for users
 
 **Location**: `tests/test_golden_reference.py`, `tests/fixtures/golden_reference.json`
 
-Fixed inputs with the expected sign of the statistic and an expected p-value range. The tests do not
-compare numbers with R's `forecast::dm.test()`. A comparison on the same data was recorded on
-2026-12-08 (`forecast` 9.0.2): at h = 1 the statistics agree to 1e-14, and for h > 1 they differ,
-because the variance estimators differ.
+Fixed inputs with the expected sign of the statistic and an expected p-value range. These tests do
+not compare numbers with R. The comparison with R's `forecast::dm.test()` is in
+`tests/cross_validation/test_dm_vs_r_forecast.py`:
+
+- `r_reference/dm_data.csv` holds twelve pairs of error series as hexadecimal floats, so that R
+  and Python read the same bits. `dm_reference.csv` is what R returned for them, as R wrote it,
+  and `r_session.txt` names the versions (R 4.5.2, `forecast` 9.1.0).
+- 288 rows: horizons 1, 2, 4 and 8, absolute and squared loss, three alternatives.
+- On the 270 rows where R's variance estimate is positive, `dm_test` equals R to 1e-10 in the
+  statistic and to an absolute 1e-15 in the p-value. Release 2.5.0 agreed at h = 1 only.
+- On the other 18 rows R repeats its test at h = 1. `dm_test` warns and uses Bartlett weights,
+  and equals R's `varestimator = "bartlett"` there.
 
 ### DM Test Cases
 
@@ -42,7 +50,8 @@ because the variance estimators differ.
 | `case_001` | Positive mean fold stats | CI excludes zero → reject |
 | `case_002` | Zero-mean fold stats | CI includes zero → fail to reject |
 
-**Regeneration**: `tests/cross_validation/r_reference/generate_reference.R`
+**Regeneration of the R reference**: `python tests/cross_validation/r_reference/make_reference.py`
+(needs R with the `forecast` package)
 
 ---
 
@@ -233,8 +242,9 @@ pytest tests/monte_carlo/ -v -m monte_carlo
 ### Regenerate R Reference Values
 
 ```bash
-cd tests/cross_validation/r_reference/
-Rscript generate_reference.R
+# Needs R with the forecast package. Writes the data, runs R on them, and checks that R
+# read every number bit for bit.
+python tests/cross_validation/r_reference/make_reference.py
 ```
 
 ### Run Benchmarks

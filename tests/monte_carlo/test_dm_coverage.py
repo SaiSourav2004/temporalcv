@@ -211,3 +211,56 @@ class TestDMTestHACVariance:
         assert 0.85 <= coverage <= 0.99, (
             f"HAC fail-to-reject rate = {coverage:.1%}, expected 90-98%"
         )
+
+
+# =============================================================================
+# Size at a horizon above 1, with the variance of unit weights
+# =============================================================================
+
+
+@pytest.mark.slow
+@pytest.mark.monte_carlo
+class TestDMTestSizeAtFourSteps:
+    """
+    Rejection rate at the 5% level when the hypothesis holds and h = 4.
+
+    The loss differential is a moving average of order 3 with equal weights, which is
+    what overlapping 4-step errors give. With 20,000 samples of 200 observations the
+    audit of 2026-12-08 measured 0.053 for the variance with unit weights and 0.103
+    for the Bartlett weights of release 2.5.0 (experiment E1, design "flat").
+    """
+
+    N_SIMS = 2000
+    HORIZON = 4
+
+    def rejection_rate(self, n: int) -> float:
+        rng = np.random.default_rng(20261222)
+        rejections = 0
+        for _ in range(self.N_SIMS):
+            shocks = rng.standard_normal(n + self.HORIZON - 1)
+            d = np.convolve(shocks, np.ones(self.HORIZON), mode="valid")
+            # With absolute loss these two error series have the loss differential d.
+            result = dm_test(
+                np.maximum(d, 0.0), np.maximum(-d, 0.0), h=self.HORIZON, loss="absolute"
+            )
+            rejections += result.pvalue < 0.05
+        return rejections / self.N_SIMS
+
+    def test_size_with_200_observations(self):
+        """Within four standard errors of 0.05; the weights of 2.5.0 gave about 0.10."""
+        standard_error = np.sqrt(0.05 * 0.95 / self.N_SIMS)
+
+        rate = self.rejection_rate(200)
+
+        assert abs(rate - 0.05) <= 4 * standard_error, f"rejection rate {rate:.4f}"
+
+    def test_size_with_50_observations_is_above_the_level(self):
+        """
+        With 12 observations for each step the test is liberal, as its docstring says.
+
+        The audit measured 0.075. The bounds are that value with four standard errors
+        of 2,000 samples on each side.
+        """
+        rate = self.rejection_rate(50)
+
+        assert 0.051 <= rate <= 0.099, f"rejection rate {rate:.4f}"

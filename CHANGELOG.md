@@ -30,6 +30,18 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Changed
 
+- **`dm_test`: what happens when the variance is not positive, and a limit on `h`.**
+  - With unit weights the sum of autocovariances can be zero or negative at `h > 1` (in up to
+    1.3% of samples of 50 observations at `h = 8`, in none of 200). The function then warns
+    and uses Bartlett weights for that call, and its result equals R's
+    `dm.test(varestimator = "bartlett")`. R's default repeats the test at `h = 1` instead.
+    Release 2.5.0 returned a statistic of `nan` and a p-value of 1.0 when its own estimate
+    was not positive; that remains only for a loss differential that does not vary.
+  - `h` at or above the number of observations raises `ValueError`. Release 2.5.0 returned
+    a statistic of −0.0 with a p-value of 1.0 at `h = n`, and `nan` above it.
+  - The warning about a long horizon is now worded for the horizon: it fires, as before,
+    when `h − 1` exceeds a quarter of the observations.
+
 - **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
   names the extra. They have no in-house fallback: a fallback would be a second implementation
   with other numbers. Through 2.5.0 they ran without arch and returned the numbers under "Fixed".
@@ -119,6 +131,32 @@ For the three tests delegated to arch, the scripts and their outputs are in
     the rows that remain (`test_size=10` on 100 rows gives folds of 10, 10, 10 and 60 rows).
 
 ### Fixed
+
+- **`dm_test` at a horizon above 1 rejected a true hypothesis too often**
+  ([#123](https://github.com/brandon-behring/temporalcv/issues/123); audit of 2026-12-08, C04
+  STAT-07, 16 E1). The variance weighted the autocovariances of the loss differential by
+  Bartlett's `1 − k/h`. It now gives each autocovariance up to lag `h − 1` the weight one and
+  the divisor `n`, which is the default of R's `forecast::dm.test`. Results at `h = 1` do not
+  change. Rejection rates at the 5% level under the hypothesis (20,000 samples per cell):
+
+  | | 2.5.0 | Now |
+  |---|---|---|
+  | n = 50, 100, 200 and h = 2, 4, 8 (27 cells) | 0.067 to 0.139 | 0.048 to 0.121 |
+  | n = 1,000 (6 cells) | 0.072 to 0.108 | 0.049 to 0.053 |
+
+  On the audit's four data sets with `h > 1` the statistic moves from 1.495914 to 1.361261,
+  from −1.600552 to −1.506784, from 0.397471 to 0.373711 and from −1.058412 to −0.938788.
+  With few observations for each step of the horizon the test is still too liberal (0.105 to
+  0.121 at n = 50 and h = 8); the docstring carries the table.
+- **The R reference of `dm_test` was not R's output**
+  ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
+  committed CSV held rounded numbers that R does not return for the script's data, and the
+  tests compared signs only. `tests/cross_validation/r_reference` now holds twelve pairs of
+  error series as hexadecimal floats, R's own output for them (R 4.5.2, forecast 9.1.0; 288
+  rows at h = 1, 2, 4 and 8) and the script that wrote both. The tests assert the statistic
+  to 1e-10 and the p-value to an absolute 1e-15 on the 270 rows where R's variance estimate
+  is positive. Release 2.5.0 met that at `h = 1` only: at `h = 8` it differed from R by up
+  to 3.46 in the statistic and 0.11 in the p-value.
 
 - **`spa_test`: the main p-value could not reject, and the statistic was √n too large**
   ([#81](https://github.com/brandon-behring/temporalcv/issues/81); audit of 2026-12-08, C04 STAT-04
