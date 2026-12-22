@@ -35,11 +35,13 @@ e1_ds1 to e1_ds5    60 to 200  the audit's data sets
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -184,6 +186,26 @@ def install(source: Path, names: tuple[str, ...], target: Path = HERE) -> None:
         shutil.rmtree(staging)
 
 
+@contextlib.contextmanager
+def scratch_folder() -> Iterator[Path]:
+    """
+    A temporary folder that its owner can search and write, whatever the umask.
+
+    ``TemporaryDirectory`` asks for mode 0o700, and the umask may take the owner's search
+    bit, without which no file can be made inside.
+
+    Examples
+    --------
+    >>> with scratch_folder() as work:
+    ...     (work / "a.txt").write_text("a")
+    1
+    """
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        work.chmod(0o700)
+        yield work
+
+
 def main() -> int:
     """
     Write the data, run R, and compare what R read with what was written.
@@ -193,8 +215,7 @@ def main() -> int:
     >>> main()  # doctest: +SKIP
     0
     """
-    with tempfile.TemporaryDirectory() as scratch:
-        work = Path(scratch)
+    with scratch_folder() as work:
         write_data(make_cases(), work / "dm_data.csv")
         subprocess.run(["Rscript", str(HERE / "generate_reference.R"), str(work)], check=True)
         if read_hex_columns(work / "dm_echo.csv") != read_hex_columns(work / "dm_data.csv"):

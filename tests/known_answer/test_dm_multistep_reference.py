@@ -873,6 +873,34 @@ class TestTheUnitOfTheErrors:
         assert (result.statistic, result.pvalue) == (expected.statistic, expected.pvalue)
         assert [str(w.message) for w in strict] == [str(w.message) for w in default]
 
+    @pytest.mark.parametrize(("h", "weights"), [(1, "unit"), (3, "bartlett")])
+    def test_products_below_the_smallest_float_in_one_unit_only(self, h: int, weights: str) -> None:
+        """
+        Squared errors of a and a / 2, a / 2 and a, and b and b / 2 in turn, with
+        a = 2**-449 and b = 2**-540: a differential of 0.75 a**2, -0.75 a**2 and
+        0.75 b**2, of mean b**2 / 4.
+
+        The products (e1 - e2) * (e1 + e2) of the third periods are 0.75 * 2**-1081, below
+        the smallest float, and normal floats in the unit 2**100. The errors are normal
+        floats in every unit tested. Release 2.5.0 returned nan in the first four units.
+        At h = 3 the long-run variance with unit weights is negative, and Bartlett weights
+        are used.
+        """
+        a, b = 2.0**-449, 2.0**-540
+        e1, e2 = np.array([a, a / 2, b] * 10), np.array([a / 2, a, b / 2] * 10)
+        differential = [3 * 2**182, -3 * 2**182, 3] * 10  # in the unit 2**-1082
+        results, messages = [], []
+        for k in (-400, 0, 3, 100, 600):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                results.append(dm_test(e1 * 2.0**k, e2 * 2.0**k, h=h))
+            messages.append([str(w.message) for w in caught])
+
+        assert len({(result.statistic, result.pvalue) for result in results}) == 1
+        assert all(message == messages[0] for message in messages)
+        expected = exact_statistic(differential, h, weights)
+        assert results[0].statistic == pytest.approx(expected, rel=1e-12, abs=0)
+
     @pytest.mark.parametrize(
         ("e1", "e2"),
         [
@@ -930,6 +958,32 @@ class TestTheMeanIsRemovedInTwoPasses:
             assert result.statistic == pytest.approx(expected, rel=1e-12)
         assert expected == pytest.approx(5.661e16, rel=1e-3)
 
+    def test_the_clark_west_statistic_in_both_orders(self) -> None:
+        """
+        ``cw_test(variance_method="self_normalized")`` calls the public self-normalizer.
+        Errors of 1 + k * eps against zeros, with equal predictions, have squared losses of
+        1 + 2k * eps: release 2.5.0 gave 1.042e16, and 6.145e15 in reverse order.
+        """
+        k = [4, 5, 7, 9, 0, 1, 8, 9, 2, 3, 8, 4, 2, 8, 2, 4, 6, 5, 0, 0]
+        k += [8, 7, 8, 5, 8, 3, 4, 7, 1, 3, 1, 4, 9, 1, 3, 4, 9, 2, 5, 2]
+        errors = 1.0 + np.array(k) * 2.0**-52
+        values = [Fraction(x) ** 2 for x in errors]
+        assert [float(v) for v in values] == (errors**2).tolist()  # the squares are exact
+        mean = sum(values, Fraction(0)) / 40
+        partial, total = Fraction(0), Fraction(0)
+        for x in values:
+            partial += x - mean
+            total += partial * partial
+        expected = math.sqrt(40) * float(mean) / math.sqrt(float(total / 40**2))
+        same = np.zeros(40)
+
+        for series in (errors, errors[::-1]):
+            result = statistical_tests.cw_test(
+                series, np.zeros(40), same, same, variance_method="self_normalized"
+            )
+            assert result.statistic == pytest.approx(expected, rel=1e-12)
+        assert expected == pytest.approx(1.871e16, rel=1e-3)
+
     def test_the_public_self_normalizer(self) -> None:
         """
         Less its mean, [1, 1 + 9 * eps] * 2 is 4.5 * eps * [-1, 1, -1, 1]: partial sums of
@@ -958,6 +1012,69 @@ class TestTheMeanIsRemovedInTwoPasses:
             assert statistical_tests.compute_self_normalized_variance(values) == pytest.approx(
                 expected, rel=1e-12, abs=0
             )
+
+
+class TestThePublicSelfNormalizer:
+    """``compute_self_normalized_variance``, which ``cw_test`` also calls."""
+
+    @pytest.mark.skipif(
+        np.finfo(np.longdouble).eps >= np.finfo(np.float64).eps,
+        reason="long double is double precision here",
+    )
+    def test_long_double_values_keep_their_digits(self) -> None:
+        """
+        [1, 1 + d] * 2 with d = 2**-60, below the precision of a double: the partial sums
+        are -d/2 and 0 in turn, and the result is 2 * (d/2)**2 / 16 = 2**-125.
+        """
+        one = np.longdouble(1)
+        series = np.array([one, one + np.longdouble(2.0**-60)] * 2)
+
+        assert statistical_tests.compute_self_normalized_variance(series) == 2.0**-125
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.longdouble])
+    def test_values_whose_squares_sum_past_the_largest_float(self, dtype: type) -> None:
+        """
+        [1e154, -1e154] * 2: partial sums of 1e154 and 0 in turn, whose squares sum to
+        2e308, more than the largest float. Release 2.5.0 gave inf for doubles.
+        """
+        series = np.array([1e154, -1e154] * 2, dtype=dtype)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = statistical_tests.compute_self_normalized_variance(series)
+
+        assert result == pytest.approx(1e154**2 / 8, rel=1e-12)
+
+    def test_squares_that_underflow_under_strict_settings(self) -> None:
+        """
+        [1e-200, -1e-200, 1, -1]: the square of the partial sum 1e-200 is below the smallest
+        float. Release 2.5.0 raised FloatingPointError under np.errstate(under="raise").
+        """
+        series = np.array([1e-200, -1e-200, 1.0, -1.0])
+
+        with np.errstate(under="raise"):
+            result = statistical_tests.compute_self_normalized_variance(series)
+
+        assert result == 1 / 16
+
+    def test_the_clark_west_test_under_strict_settings(self) -> None:
+        """
+        Equal predictions, and errors whose squared losses differ by 1e-200, -1e-200, 1 and
+        -1 in turn: the self-normalizer squares a partial sum of 1e-200.
+        """
+        unrestricted = np.array([1e-100, 0.0, 1.0, 0.0] * 10)
+        restricted = np.array([0.0, 1e-100, 0.0, 1.0] * 10)
+        same = np.zeros(40)
+        expected = statistical_tests.cw_test(
+            unrestricted, restricted, same, same, variance_method="self_normalized"
+        )
+
+        with np.errstate(under="raise"):
+            result = statistical_tests.cw_test(
+                unrestricted, restricted, same, same, variance_method="self_normalized"
+            )
+
+        assert (result.statistic, result.pvalue) == (expected.statistic, expected.pvalue)
 
 
 class TestTheHorizonIsAWholeNumber:

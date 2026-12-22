@@ -35,12 +35,12 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
     last digits, the same decision in another unit and in reversed time, differentials far
     below the errors whose variation the errors still fix, errors at both ends of the
     floats, subnormal errors that differ in their last place, the same decision on both
-    sides of 2⁻¹⁰²², and the same result under `np.errstate(under="raise")`, also for
-    errors in long double.
+    sides of 2⁻¹⁰²², products below the smallest float in one unit only, and the same result
+    under `np.errstate(under="raise")`, also for errors in long double.
   - The mean is removed in two passes for both variance methods: the self-normalizer of
     values that agree in most digits was decided by the rounding of a mean of one pass.
   - `compute_dm_influence` uses the same differential, the same centring and the same
-    variance.
+    variance. A block sum within its rounding of zero is computed in exact arithmetic.
 
 ## 1. Rejection rates when the hypothesis holds
 

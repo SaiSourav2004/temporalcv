@@ -746,24 +746,32 @@ def _subnormal_excess(sizes: np.ndarray, unit: int) -> np.ndarray:
     return np.where(sizes < 2.0**-1022, excess, 0.0)
 
 
-def _quick_squared_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Differential | None:
+def _quick_squared_differential(
+    errors_1: np.ndarray, errors_2: np.ndarray, top: float
+) -> _Differential | None:
     """
     The squared-loss differential of errors between ``2**-480`` and ``2**480`` in size.
 
-    ``(e1 - e2) * (e1 + e2)`` neither overflows nor, for its largest value, vanishes.
-    Products that fall among the subnormal floats are rounded by less than ``2**-1074``,
-    which is below ``2**-122`` of the largest value when that is at least ``2**-900``, and
-    negligible against its uncertainty. Returns ``None`` where the largest value is
-    smaller: ``_rescaled_squared_differential`` handles it.
+    ``e1 - e2`` and ``e1 + e2`` neither overflow nor lose digits to underflow: a sum or a
+    difference that falls among the subnormal floats is exact. Both are divided by
+    ``2**u``, the power of two just above the largest error ``top``, before their product
+    is taken: every value is computed relative to ``2**u``, and rounds alike in any unit.
+    What the division and the product lose to underflow is below ``2**(2u - 1072)`` for
+    each value (both factors are below 2 after the division), far below the uncertainty of
+    the largest value. Returns ``None`` where the largest value is below ``2**(2u - 900)``:
+    ``_rescaled_squared_differential`` handles it.
 
     The bounds on the uncertainties come from ``(e1 - e2)**2 + (e1 + e2)**2``, which is
     ``2 * (e1**2 + e2**2)``: a sum of squares in one pass, and the largest factors.
     """
     n = errors_1.size
     eps = float(np.finfo(float).eps)
+    u = math.frexp(top)[1]  # from -479 to 481, so 2**-u is a normal float
     with np.errstate(under="ignore"):
         raw = errors_1 - errors_2
         total = errors_1 + errors_2
+        raw *= 2.0**-u
+        total *= 2.0**-u
         # Squares that underflow are each below 2**-1022.
         squares = float(np.einsum("i,i->", raw, raw)) + float(np.einsum("i,i->", total, total))
         squares = squares * (1.0 + 2.0 * n * eps) + n * 2.0**-1022
@@ -778,13 +786,16 @@ def _quick_squared_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _
     scale = math.frexp(largest)[1]
     with np.errstate(under="ignore"):
         raw *= 2.0**-scale
-    unit = 3.0 * eps * 2.0**-scale  # 6 * eps * (e1**2 + e2**2) = 3 * eps * (raw**2 + total**2)
+    exponent = 2 * u + scale  # the values are the products over 2**exponent
+    # 6 * eps * (e1**2 + e2**2) is 3 * eps * 2**(2u) times the sum of squares of raw and
+    # total as divided here: in the unit 2**exponent, 3 * eps * 2**-scale times it
+    unit = 3.0 * eps * 2.0**-scale
     return _Differential(
         raw,
-        scale,
+        exponent,
         unit * squares,
         unit * largest_square,
-        lambda: _each_uncertainty(errors_1, errors_2, "squared", scale),
+        lambda: _each_uncertainty(errors_1, errors_2, "squared", exponent),
     )
 
 
@@ -868,8 +879,9 @@ def _absolute_differential(errors_1: np.ndarray, errors_2: np.ndarray) -> _Diffe
     # 2**-1074 - eps * |e|. In units of 2**-1074 the sizes are whole numbers below 2**52.
     small_1, small_2 = raw < 2.0**-1022, second < 2.0**-1022
     count = int(np.count_nonzero(small_1) + np.count_nonzero(small_2))
-    excess = 0.0  # the sum of the excesses, in units of 2**-1074
-    if count:
+    excess = float(count)  # the sum of the excesses, in units of 2**-1074: 1 for a zero
+    if count and count > n * 2 - np.count_nonzero(raw) - np.count_nonzero(second):
+        # Errors that are subnormal and not zero: gathered only where there are some
         multiples = float(
             np.ldexp(raw[small_1], 1074).sum() + np.ldexp(second[small_2], 1074).sum()
         )
@@ -967,7 +979,7 @@ def _scaled_loss_differential(
     else:
         quick = None
         if 2.0**-480 <= top <= 2.0**480:
-            quick = _quick_squared_differential(errors_1, errors_2)
+            quick = _quick_squared_differential(errors_1, errors_2, top)
         differential = quick or _rescaled_squared_differential(errors_1, errors_2)
     try:
         math.ldexp(float(np.abs(differential.values).max(initial=0.0)), differential.exponent)
@@ -1576,6 +1588,7 @@ def _self_normalizer(centred: np.ndarray) -> float:
     return float(np.sum(partial_sums**2)) / centred.size**2
 
 
+@_underflow_ignored
 def compute_self_normalized_variance(d: ArrayLike) -> float:
     """
     Compute the self-normalizer of a series from its partial sums.
@@ -1621,10 +1634,11 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
     Complexity: O(n)
 
     .. versionchanged:: 2.6.0
-       The mean is removed in two passes, and the arithmetic is in double precision
-       whatever the type of ``d``. Through 2.5.0 the rounding of a mean computed in one
-       pass decided the result for values that agree in most digits, and float32 values
-       of ``±1e-23`` gave 0.
+       The mean is removed in two passes, in double precision at least (a wider type,
+       such as ``np.longdouble``, is kept), after ``d`` is divided by a power of two near
+       its largest value. Through 2.5.0 the rounding of a mean computed in one pass
+       decided the result for values that agree in most digits, float32 values of
+       ``±1e-23`` gave 0, and values of ``±1e154`` gave ``inf``.
 
     References
     ----------
@@ -1638,23 +1652,32 @@ def compute_self_normalized_variance(d: ArrayLike) -> float:
     compute_hac_variance : HAC variance estimator (bandwidth-dependent).
     dm_test : Primary consumer of variance estimation.
     """
-    # In double precision whatever the input: in single precision the squares of the
-    # partial sums of values near 1e-23 vanish.
-    d = np.asarray(as_array(d), dtype=np.float64)
+    d = as_array(d)
+    # In double precision at least: in single precision the squares of the partial sums
+    # of values near 1e-23 vanish. A wider floating type keeps its digits.
+    wider = np.issubdtype(d.dtype, np.floating) and np.finfo(d.dtype).eps < np.finfo(float).eps
+    d = np.asarray(d, dtype=d.dtype if wider else np.float64)
     n = len(d)
     if n == 0:
         return 0.0
 
+    # Divided by the power of two just above the largest value: exact, but for values below
+    # 2**-1022 of it. The values are then below 1 and the partial sums below 2n, so that no
+    # square overflows, and a square that vanishes is below 2**-1074 of the largest's.
+    top = np.max(np.abs(d))
+    exponent = int(np.frexp(top)[1]) if np.isfinite(top) and top > 0 else 0
+    scaled = np.ldexp(d, -exponent)
+
     # The mean is removed in two passes: the second removes what the rounding of the first
     # left, which decides the partial sums when the values hardly vary.
-    d_demeaned = d - np.mean(d)
+    d_demeaned = scaled - np.mean(scaled)
     d_demeaned -= np.mean(d_demeaned)
     partial_sums = np.cumsum(d_demeaned)
 
-    # V_n^SN = (1/n²) Σ S_k²
+    # V_n^SN = (1/n²) Σ S_k², in the unit of d
     variance = np.sum(partial_sums**2) / (n**2)
 
-    return float(variance)
+    return float(np.ldexp(variance, 2 * exponent))
 
 
 def _sn_tail(abs_stat: float, sided: str) -> float:

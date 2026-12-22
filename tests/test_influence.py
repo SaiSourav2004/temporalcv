@@ -179,6 +179,41 @@ class TestLossDifferencesThatAgreeInMostDigits:
         assert diagnostic.n_high_influence_blocks == 0
 
 
+class TestBlocksWhoseSumsAreEqual:
+    """
+    Squared errors of 0, 0, 5 in nine blocks of three rows and 0, 3, 4 in the tenth,
+    against zeros: every block's differential sums to 25, and no block has any influence.
+
+    The centred values are 25 less a mean of 25/3, which is not a float: the sums of the
+    rounded values differ by rounding, by 3.6e-16 in the tenth block. That rounding was
+    taken for influence, and the tenth block was flagged.
+    """
+
+    def test_no_block_has_influence(self) -> None:
+        errors = np.array([0.0, 0.0, 5.0] * 9 + [0.0, 3.0, 4.0])
+
+        result = compute_dm_influence(errors, np.zeros(30), h=3, loss="squared")
+
+        assert result.block_influence.tolist() == [0.0] * 10
+        assert result.n_high_influence_blocks == 0
+
+    def test_blocks_near_the_mean_keep_their_sign(self) -> None:
+        """
+        The 5 of the first block raised by one unit in its last place, 2**-50: its square
+        rounds to 25 + 3 * 2**-48. The first block lies 2.7 * 2**-48 above the mean of the
+        block sums, the nine others 0.3 * 2**-48 below it, less than their rounding.
+        """
+        errors = np.array([0.0, 0.0, 5.0] * 9 + [0.0, 3.0, 4.0])
+        errors[2] += 2.0**-50
+
+        result = compute_dm_influence(errors, np.zeros(30), h=3, loss="squared")
+
+        scores = result.block_influence
+        assert scores[0] > 0 and np.all(scores[1:] < 0)
+        assert scores[1:].tolist() == [scores[1]] * 9
+        assert scores[0] / scores[1] == pytest.approx(-9.0, rel=1e-12)
+
+
 class TestTheInfluenceFunctionChecksWhatDMTestChecks:
     def test_a_horizon_of_another_integer_type_is_that_horizon(self) -> None:
         """

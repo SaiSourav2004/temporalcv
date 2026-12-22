@@ -239,8 +239,13 @@ For the three tests delegated to arch, the scripts and their outputs are in
   statistic was 1.295e16, and 1.771e16 for the same errors in reverse order; it is 5.661e16
   for both, the value of exact arithmetic. `compute_self_normalized_variance` of
   `[1, 1 + 9·2**-52] * 2` was 9.24e-32 and is 1.248e-31, its value for the same series less 1.
-  It also computes in double precision whatever the type of its input: four float32 values
-  of ±1e-23 gave 0.0, and give 1.25e-47.
+  It also computes in double precision at least, keeping the digits of a wider type such as
+  `np.longdouble`, on the values divided by a power of two near the largest: four float32
+  values of ±1e-23 gave 0.0, and give 1.25e-47, and `[1e154, -1e154] * 2` gave `inf`, and
+  gives 1.25e307. `cw_test(variance_method="self_normalized")` calls
+  it: for 40 errors of 1 + k·2**-52 (k from 0 to 9) against zeros, with equal predictions,
+  its statistic was 1.042e16, and 6.145e15 in reverse order; it is 1.871e16 for both, the
+  value of exact arithmetic.
 - **`compute_dm_influence` on loss differences that agree in most digits.** Its scores and
   flags are computed from the differences less their mean removed in two passes, as in
   `dm_test`. For 43 absolute errors of 1, the first nine raised by 9·2**-52, against zeros,
@@ -248,7 +253,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
   all 43 blocks. The nine lie √(34/9) = 1.944 standard deviations from the mean, and nothing
   is flagged. A block's score is now the sum of its centred values over the number of the
   other values, times √n: the difference of the two means that it was, without their
-  cancellation.
+  cancellation. Where that sum is within its rounding of zero it is computed in exact
+  arithmetic, so that blocks whose sums are equal score exactly zero.
 - **The R reference of `dm_test` was not R's output**
   ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
   committed CSV held rounded numbers that R does not return for the script's data, and the
