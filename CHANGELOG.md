@@ -7,6 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The `arch` extra: `pip install "temporalcv[arch]"`** (audit of 2026-12-08, C11 EXT-03, option A).
+  It brings arch 9.0 or later, below 10. `spa_test`, `reality_check_test` and `pp_test` are
+  computed by arch from this release and need it; `compute_local_volatility(method="garch")` uses
+  it as before. The `all` extra includes it.
+- **`SPATestResult.pvalue_upper`**, Hansen's upper p-value: no model is left out of the null
+  distribution. The three p-values are ordered, `pvalue_lower <= pvalue_consistent <= pvalue_upper`.
+  `SPATestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key.
+- **`pp_test(bandwidth=...)`**, the number of lags of the long-run variance. The default is arch's,
+  `12 · (n / 100)^(1/4)` rounded up. `StationarityTestResult.lags_used` reports it (it was 0).
+
+### Changed
+
+- **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
+  names the extra. They have no in-house fallback: a fallback would be a second implementation
+  with other numbers. Through 2.5.0 they ran without arch and returned the numbers under "Fixed".
+- **`spa_test` and `reality_check_test`: the default block length is `max(floor(√n), h)`**; it was
+  `floor(n^(1/3))`. `floor(√n)` is arch's default. With five models on the null and AR(1) errors of
+  coefficient 0, 0.5, 0.8 and 0.9, at 100 and at 500 observations, the SPA's consistent p-value
+  rejected at a nominal 5% in 6.0% to 7.0% of 2,000 data sets with `floor(√n)`, and in 5.6% to
+  13.3% with `floor(n^(1/3))` (the 13.3% at coefficient 0.9 with 100 observations;
+  `docs/audits/evidence_2.6.0/arch_delegation/block_length_rule.py`).
+- **`spa_test` and `reality_check_test`: `h` sets the smallest block length** and no longer a HAC
+  bandwidth. The loss differential of an `h`-step forecast is autocorrelated up to lag `h − 1`, so
+  `block_size` must be an integer from `h` to the number of observations; anything else raises
+  `ValueError`. The variance that studentizes the SPA statistic is the one the stationary
+  bootstrap implies at that block length.
+- **`spa_test` and `reality_check_test` refuse four inputs with `ValueError`** where 2.5.0 returned
+  a number:
+  - a model whose loss differential is constant, such as a copy of the benchmark (its standard
+    error was set to 1e-10 without a warning);
+  - a model named `"benchmark"` (it overwrote the benchmark's entry of `mean_losses`);
+  - errors that hold NaN or an infinity, or that are not one-dimensional;
+  - `n_bootstrap` that is not a positive integer.
+- **`best_model` is the model with the lowest mean loss**, as the result types document. `spa_test`
+  returned the model with the largest studentized statistic, which can be another one.
+- **`pp_test` refuses a series with NaN or an infinity**, with `ValueError` naming `series`.
+- **Results for a given `random_state` differ from 2.5.0** in `spa_test` and `reality_check_test`:
+  the draws are arch's.
+
+### Fixed
+
+Each entry gives the value of 2.5.0 and of this release on fixed data. The scripts and their
+outputs are in `docs/audits/evidence_2.6.0/arch_delegation/`.
+
+- **`spa_test`: the main p-value could not reject, and the statistic was √n too large**
+  ([#81](https://github.com/brandon-behring/temporalcv/issues/81); audit of 2026-12-08, C04 STAT-04
+  and STAT-09, 16 E5). The p-value added each model's observed statistic to its bootstrap draws.
+  The function now returns the p-values of `arch.bootstrap.SPA`; `pvalue` is the consistent one.
+  On the audit's three designs (500 observations, mean block length 10, 10,000 draws):
+
+  | Design | `pvalue` 2.5.0 | `pvalue` now | `statistic` 2.5.0 | `statistic` now |
+  |---|---|---|---|---|
+  | One better model, four equal | 0.5038 | 0.0023 | 87.803 | 3.871 |
+  | One slightly better model, 40 poor | 0.6923 | 0.0468 | 43.769 | 2.051 |
+  | Ten equal models | 0.8339 | 0.4592 | 32.665 | 1.431 |
+
+  At the 5% level it rejected in 0 of 600 data sets with five models on the null, and in 0 of 200
+  with one better model; now in 6.0% and in 70.0%.
+  - `pvalue_consistent` was Hansen's upper p-value with another standard error, and
+    `pvalue_lower` matched none of Hansen's (1.0000 on the second design; now 0.0193).
+  - Two conventions are arch's and differ from Hansen (2005): the standard error is estimated
+    again in each draw, and the statistic is not floored at zero.
+- **`reality_check_test` is White's test** (#81). It was studentized, and studentized again in each
+  draw, with a statistic √n too large. It is now `arch.bootstrap.SPA(studentize=False)`, upper
+  p-value, and the statistic is `max_k √n · mean(d_k)` in the units of the loss. On the second
+  design above: p-value 0.6695, now 0.8650; on the first: statistic 87.803, now 5.662.
+- **`pp_test` is the Phillips–Perron test**
+  ([#93](https://github.com/brandon-behring/temporalcv/issues/93); C04 STAT-20). It was a
+  Dickey–Fuller regression with zero lags and no correction. It is now
+  `arch.unitroot.PhillipsPerron` (Z-tau). On 1,000 unit-root series of 200 values whose differences
+  are AR(1) with coefficient 0.8, it rejected the true unit root in 10.4% of series at 5%; now in
+  2.9%. On one such series: statistic 3.2649 with `lags_used` 0, now 1.2148 with `lags_used` 15.
+- **`GARCHVolatility`: the `ImportError` names the extra** (`pip install 'temporalcv[arch]'`).
+
 ## [2.5.0] - 2026-12-21
 
 Numbers change in this release. Each entry gives the old and the new value on a stated case, and

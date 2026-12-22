@@ -245,6 +245,7 @@ See the [failure examples gallery](examples/) for detailed walkthroughs:
 ```bash
 pip install temporalcv[benchmarks]   # M4/M5 benchmarks
 pip install temporalcv[changepoint]  # PELT algorithm
+pip install temporalcv[arch]         # spa_test, reality_check_test, pp_test, GARCH volatility
 pip install temporalcv[dev]          # Testing, linting
 pip install temporalcv[all]          # Everything
 ```

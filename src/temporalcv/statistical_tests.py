@@ -3559,10 +3559,9 @@ def reality_check_test(
     hide a better one, because the statistic is not studentized; ``spa_test``
     does not have that weakness.
 
-    The default block length is arch's, floor(sqrt(n)). With 5 models on the
-    null, 2,000 simulated data sets and AR(1) errors of coefficient 0.9, the
-    studentized test rejected at a nominal 5% in 6.2% of data sets of 100
-    observations with this default, and in 12.5% with floor(n^(1/3)).
+    The default block length is arch's, floor(sqrt(n)); through 2.5.0 it was
+    floor(n^(1/3)). See the notes of ``spa_test`` for the rejection rates
+    that decided between the two.
 
     Until 2.5.0 the statistic was studentized and re-studentized in each draw,
     so the p-value was not White's: 0.2324 where White's is 0.544 on one data
@@ -3688,11 +3687,13 @@ def spa_test(
     than 0.01 on three data sets, and under a null with 20 models it rejected at
     5.4% where the fixed standard error rejected at 8.8% (500 data sets).
 
-    The default block length is arch's, floor(sqrt(n)). With 5 models on the
-    null, 2,000 simulated data sets and AR(1) errors of coefficient 0.9, the
-    consistent p-value rejected at a nominal 5% in 6.2% of data sets of 100
-    observations with this default, and in 12.5% with floor(n^(1/3)), the default
-    until 2.5.0.
+    The default block length is arch's, floor(sqrt(n)); through 2.5.0 it was
+    floor(n^(1/3)). With 5 models on the null and AR(1) errors of coefficient 0,
+    0.5, 0.8 and 0.9, at 100 and at 500 observations, the consistent p-value
+    rejected at a nominal 5% in 6.0% to 7.0% of 2,000 data sets with
+    floor(sqrt(n)), and in 5.6% to 13.3% with floor(n^(1/3)); the 13.3% is at
+    coefficient 0.9 with 100 observations
+    (``docs/audits/evidence_2.6.0/arch_delegation/block_length_rule.py``).
 
     Until 2.5.0 the main p-value added the observed statistic to the bootstrap
     draws: it stayed near 0.5 for a model that was clearly better, and rejected
