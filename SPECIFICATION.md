@@ -512,13 +512,13 @@ Key invariant: Inner validation NEVER sees outer test data
 
 | Parameter | Default | Justification |
 |-----------|---------|---------------|
-| `block_size` | "auto" | n^(1/3) heuristic for dependent data (Politis & Romano 1994) |
+| `block_length` | `None` | `floor(n^(1/3))`: the order of the optimal length for a bootstrap variance (Kunsch 1989; Hall, Horowitz & Jing 1995), with the constant 1, a convention |
 
 ### 6.2 Stationary Bootstrap
 
 | Parameter | Default | Justification |
 |-----------|---------|---------------|
-| `mean_block_size` | "auto" | Expected block length = n^(1/3) (Politis & Romano 1994) |
+| `expected_block_length` | `None` | `n^(1/3)`: the same order, with the constant 1, a convention |
 
 ### 6.3 Feature Bagging
 
@@ -575,14 +575,23 @@ Confidence intervals for gate metrics using Moving Block Bootstrap (MBB). Preser
 | `bootstrap_ci` | `False` | Off by default for backward compatibility |
 | `n_bootstrap` | `100` | Sufficient for 95% CI estimation |
 | `bootstrap_alpha` | `0.05` | Standard 95% confidence level |
-| `bootstrap_block_length` | `"auto"` | Uses n^(1/3) rule (Politis & Romano 1994) |
+| `bootstrap_block_length` | `"auto"` | `floor(n^(1/3))` (9.2); `"politis_white"` estimates the length from the data |
 
-### 9.2 Block Length Selection [T1]
+### 9.2 Block Length Selection
 
-**Formula** (asymptotically optimal for variance estimation):
+**Formula** of `"auto"`. The order n^(1/3) minimizes the mean squared error of a block bootstrap
+variance (Kunsch 1989; Hall, Horowitz & Jing 1995) [T1]; for a one-sided and a two-sided
+distribution function, which a percentile interval estimates, the orders are n^(1/4) and n^(1/5).
+The constant that minimizes it depends on the dependence of the data; the constant 1 is a
+convention [T3], and too short for persistent data:
 ```
 block_length = max(1, floor(n^(1/3)))
 ```
+
+**`"politis_white"`** estimates the length that minimizes that error for the mean of the absolute
+errors: Politis & White (2004), as Patton, Politis & White (2009) correct it, with c = 2 and
+K_N = 5, rounded to the nearest whole number, at least 1 and at most ceil(min(3 sqrt(n), n/3)).
+It needs at least 9 errors. The evidence is in `docs/audits/evidence_2.6.0/block_length/`.
 
 **Examples**:
 | n | Block Length |
@@ -593,6 +602,7 @@ block_length = max(1, floor(n^(1/3)))
 | 1000 | 10 |
 
 **When to override**:
+- Persistent errors: `"politis_white"`, or a longer block
 - Multi-step forecasting: Use `block_length = max(horizon, n^(1/3))`
 - Known autocorrelation lag: Match block length to decorrelation time
 - Very short series (n < 30): Consider `block_length = 2`
@@ -672,6 +682,7 @@ Each change adds a row to the Amendment History below.
 | 2026-12-21 | 5.1 | `window_type` default is "expanding"; fold count and size rule; purge and embargo rule | The table named a default the code never had. Folds were dropped or shortened without an error, and the embargo lay inside the purge band (2026-12-08 audit, E15; #62) |
 | 2026-12-21 | 5.2 | Conformal row: a finite interval needs ceil((1-alpha)/alpha) calibration samples | Follows from 4.1: 10 samples at alpha = 0.05 give an unbounded interval |
 | 2026-12-21 | Header, Amendment Process | The amendment process is stated in this document | The header pointed at `AI_CONTEXT.md`, a file removed from the repository; its five requirements are restored here unchanged |
+| 2026-12-22 | 6.1, 6.2, 9.1, 9.2 | n^(1/3) is the optimal order, its constant 1 a convention [T3]; `"politis_white"` added; 6.1 and 6.2 name the parameters the code has | The rule was tagged [T1] optimal and credited to Politis & Romano (1994); its interval covered 57% at φ = 0.9 (2026-12-08 audit, STAT-21, LIT-06; #135) |
 
 ---
 
@@ -689,3 +700,6 @@ Each change adds a row to the Amendment History below.
 10. Politis, D.N. & Romano, J.P. (1994). The stationary bootstrap. *Journal of the American Statistical Association*, 89(428), 1303-1313.
 11. Lahiri, S.N. (2003). *Resampling Methods for Dependent Data*. Springer.
 12. Lei, J., G'Sell, M., Rinaldo, A., Tibshirani, R.J. & Wasserman, L. (2018). Distribution-free predictive inference for regression. *Journal of the American Statistical Association*, 113(523), 1094-1111.
+13. Hall, P., Horowitz, J.L. & Jing, B.-Y. (1995). On blocking rules for the bootstrap with dependent data. *Biometrika*, 82(3), 561-574.
+14. Politis, D.N. & White, H. (2004). Automatic block-length selection for the dependent bootstrap. *Econometric Reviews*, 23(1), 53-70.
+15. Patton, A., Politis, D.N. & White, H. (2009). Correction to "Automatic block-length selection for the dependent bootstrap". *Econometric Reviews*, 28(4), 372-375.

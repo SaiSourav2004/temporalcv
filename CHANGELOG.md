@@ -28,6 +28,17 @@ For the three tests delegated to arch, the scripts and their outputs are in
 - **`pp_test(bandwidth=...)`**, the number of lags of the long-run variance. The default is arch's,
   `12 · (n / 100)^(1/4)` rounded up. `StationarityTestResult.lags_used` reports it (it was 0).
 
+- **`block_length="politis_white"` in `moving_block_bootstrap`, `bootstrap_ci_mean` and
+  `bootstrap_ci_mae`, and `bootstrap_block_length="politis_white"` in `gate_signal_verification`,
+  `predictive_signal_test` and `gate_synthetic_ar1`** (#135; audit of 2026-12-08, 04 STAT-21 and
+  12 LIT-06). The block length is estimated from the data by the rule of Politis and White (2004),
+  as Patton, Politis and White (2009) correct it, for the variance of a mean; for the MAE, on the
+  absolute errors. It agrees with the authors' R code to a relative 1.2e-14 on 14 series. For the
+  mean of an AR(1) series of 200 rows the 95% interval covers 79.3% at coefficient 0.9, against
+  61.4% with the default block length of 5 rows; 85.1% against 71.0% with 800 rows; and as the
+  default does at 0 and 0.5 (1,000 series each, `docs/audits/evidence_2.6.0/block_length/`). The
+  default stays `"auto"`, `floor(n ** (1/3))`, until a major version.
+
 ### Changed
 
 - **`dm_test`: what happens when the variance is not positive, and a limit on `h`.**
@@ -190,8 +201,22 @@ For the three tests delegated to arch, the scripts and their outputs are in
   - Unchanged: fold 0 gets no prediction, so `n_splits=5` gives 4 folds; and the last fold takes
     the rows that remain (`test_size=10` on 100 rows gives folds of 10, 10, 10 and 60 rows).
 
+- **`moving_block_bootstrap`, `bootstrap_ci_mean` and `bootstrap_ci_mae` raise `ValueError` for
+  every `block_length` that is neither an integer nor a known keyword**, naming the keywords, as the
+  other options of the library do (#94). Release 2.5.0 raised `TypeError` for `5.5` or `"optimal"`,
+  took `True` for a block length of 1, and refused a NumPy integer such as `np.int64(10)`, which is
+  now a block length.
+
 ### Fixed
 
+- **The default block length of the block bootstrap was called optimal** (#135; 04 STAT-21, 12
+  LIT-06). `n ** (1/3)` is the order at which the block length that minimizes the mean squared
+  error of a bootstrap variance grows (Kunsch 1989; Hall, Horowitz and Jing 1995); the constant
+  that makes it optimal grows with the persistence of the data. `compute_block_length`, the
+  module of `moving_block_bootstrap`, the gates, `MovingBlockBootstrap` and `SPECIFICATION.md`
+  tagged `floor(n ** (1/3))` "[T1] optimal" and credited it to Politis and Romano (1994), who did
+  not give it. The order is now [T1] and its constant 1 [T3], and the documentation says that the
+  default is too short for persistent data. The numbers do not change.
 - **The quadratic spectral kernel weighs every lag**
   ([#89](https://github.com/brandon-behring/temporalcv/issues/89); audit of 2026-12-08).
   `long_run_covariance`, `newey_west_se` and `newey_west_covariance` with

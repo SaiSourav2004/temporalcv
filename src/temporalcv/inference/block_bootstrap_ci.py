@@ -7,7 +7,14 @@ from time series data while preserving temporal dependence structure.
 Knowledge Tiers
 ---------------
 [T1] Moving Block Bootstrap theory (Kunsch 1989, Liu & Singh 1992)
-[T1] Optimal block length n^(1/3) (Politis & Romano 1994)
+[T1] A block length of order n^(1/3) minimizes the mean squared error of a block
+     bootstrap's bias or variance (Kunsch 1989; Hall, Horowitz & Jing 1995); of order
+     n^(1/4) and n^(1/5), of a one-sided and a two-sided distribution function (Hall,
+     Horowitz & Jing 1995)
+[T3] The constant 1 of ``block_length="auto"``, ``floor(n ** (1/3))``: the optimal
+     constant depends on the dependence of the data
+[T1] ``block_length="politis_white"``: Politis & White (2004), corrected by Patton,
+     Politis & White (2009)
 [T1] Percentile CI method (Efron & Tibshirani 1993)
 [T3] Gate-specific adaptations are implementation choices
 
@@ -17,8 +24,15 @@ References
      stationary observations. Annals of Statistics, 17(3), 1217-1241.
 [T1] Liu, R.Y. & Singh, K. (1992). Moving blocks jackknife and bootstrap
      capture weak dependence. Exploring the limits of bootstrap.
-[T1] Politis, D.N. & Romano, J.P. (1994). The stationary bootstrap.
-     Journal of the American Statistical Association, 89(428), 1303-1313.
+[T1] Hall, P., Horowitz, J.L. & Jing, B.-Y. (1995). On blocking rules for the
+     bootstrap with dependent data. Biometrika, 82(3), 561-574.
+[T1] Politis, D.N. & Romano, J.P. (1995). Bias-corrected nonparametric spectral
+     estimation. Journal of Time Series Analysis, 16, 67-103.
+[T1] Politis, D.N. & White, H. (2004). Automatic block-length selection for the
+     dependent bootstrap. Econometric Reviews, 23(1), 53-70.
+[T1] Patton, A., Politis, D.N. & White, H. (2009). Correction to "Automatic
+     block-length selection for the dependent bootstrap". Econometric Reviews,
+     28(4), 372-375.
 [T1] Lahiri, S.N. (2003). Resampling Methods for Dependent Data. Springer.
 
 Example
@@ -43,15 +57,17 @@ True
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from temporalcv._integer import floor_cuberoot
 from temporalcv._serialization import result_to_dict
+from temporalcv._validation import check_option_or
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -103,12 +119,16 @@ class BlockBootstrapResult:
 
 def compute_block_length(n: int) -> int:
     """
-    Compute optimal block length using n^(1/3) rule.
+    The block length ``floor(n ** (1/3))``, exactly: the default of the moving block bootstrap.
 
-    This is the asymptotically optimal rate for the moving block bootstrap
-    when estimating the variance of sample means from stationary time series.
+    ``n ** (1/3)`` is the rate at which the block length that minimizes the mean squared
+    error of a block bootstrap variance grows with ``n`` (Kunsch 1989; Hall, Horowitz and
+    Jing 1995). The constant that makes it optimal depends on the dependence of the data,
+    and grows with persistence; the constant 1 used here is a convention, not that
+    optimum. ``moving_block_bootstrap(block_length="politis_white")`` estimates the
+    optimal length from the data.
 
-    Knowledge Tier: [T1] - Established asymptotic result.
+    Knowledge Tier: [T1] for the rate, [T3] for the constant 1.
 
     Parameters
     ----------
@@ -118,19 +138,157 @@ def compute_block_length(n: int) -> int:
     Returns
     -------
     int
-        Optimal block length, minimum 1
+        ``floor(n ** (1/3))``, at least 1
 
     References
     ----------
     Kunsch, H.R. (1989). The jackknife and the bootstrap for general
     stationary observations. Annals of Statistics, 17(3), 1217-1241.
 
-    Politis, D.N. & Romano, J.P. (1994). The stationary bootstrap.
-    Journal of the American Statistical Association, 89(428), 1303-1313.
+    Hall, P., Horowitz, J.L. & Jing, B.-Y. (1995). On blocking rules for the
+    bootstrap with dependent data. Biometrika, 82(3), 561-574.
+
+    Examples
+    --------
+    >>> compute_block_length(200), compute_block_length(1000)
+    (5, 10)
     """
     if n < 1:
         raise ValueError(f"n must be >= 1, got {n}")
     return floor_cuberoot(n)
+
+
+#: The critical value ``c`` of footnote c of Politis and White (2004): an autocorrelation
+#: within ``c * sqrt(log10(n) / n)`` of zero counts as zero.
+_POLITIS_WHITE_C = 2.0
+
+
+def _politis_white_block_length(data: NDArray[np.floating]) -> int:
+    """
+    The block length of Politis and White (2004), as Patton, Politis and White (2009) correct
+    it, for the moving block bootstrap: the largest over the columns of ``data`` that vary.
+
+    The rule estimates the block length that minimizes the mean squared error of the block
+    bootstrap variance of a column's mean (``_politis_white_estimate``), and rounds it to the
+    nearest whole number, as equation (14) of the 2004 paper does, at least 1 and at most
+    ``ceil(min(3 * sqrt(n), n / 3))``, the bound of the authors' code. A column that does
+    not vary has no dependence to keep; where no column varies, the length is 1.
+
+    Raises
+    ------
+    ValueError
+        If ``data`` has fewer than 9 rows, so that the lags the rule searches do not fit, or a
+        value that is not finite.
+
+    Examples
+    --------
+    Independent draws, and an AR(1) series with coefficient 0.9 made from them:
+
+    >>> import numpy as np
+    >>> from scipy.signal import lfilter
+    >>> noise = np.random.default_rng(0).standard_normal(500)
+    >>> persistent = lfilter([1.0], [1.0, -0.9], noise)
+    >>> _politis_white_block_length(noise), _politis_white_block_length(persistent)
+    (1, 30)
+    >>> _politis_white_block_length(np.column_stack([noise, persistent, np.ones(500)]))
+    30
+    """
+    values = np.asarray(data, dtype=np.float64)
+    columns = values.reshape(values.shape[0], -1)
+    n = columns.shape[0]
+    if n < 9:  # the lags searched, to ceil(sqrt(n)) + 5, must be below n
+        raise ValueError(
+            f'block_length="politis_white" needs at least 9 observations, got {n}: it '
+            "searches the autocorrelations up to lag ceil(sqrt(n)) + 5."
+        )
+    if not np.all(np.isfinite(columns)):
+        raise ValueError('block_length="politis_white" needs finite data.')
+    largest = math.ceil(min(3 * math.sqrt(n), n / 3))
+    lengths = [
+        max(1, math.floor(min(largest, _politis_white_estimate(column)) + 0.5))
+        for column in columns.T
+        if np.any(column != column[0])
+    ]
+    return max(lengths, default=1)
+
+
+def _politis_white_estimate(column: NDArray[np.floating]) -> float:
+    """
+    Politis and White's estimate of the optimal block length for the moving block bootstrap
+    of the mean of ``column``, a series of finite values that vary, before rounding and
+    without the upper bound.
+
+    ``M = min(2 m, m_max)``, where ``m_max = ceil(sqrt(n)) + K``,
+    ``K = max(5, ceil(sqrt(log10 n)))``, and ``m`` is the first lag from which ``K``
+    autocorrelations in a row lie within ``2 * sqrt(log10(n) / n)`` of zero: ``c = 2`` and
+    ``K`` of footnote c of the 2004 paper. Footnote c takes ``m`` to be the lag before that
+    run; the authors' R code takes the first lag of the run, as here. Only the second comes
+    near Table 3 of the 2009 correction: at coefficient -0.4 and 200 rows the mean ratio of
+    the estimate to the optimal length is 1.115, and 2.277 with the lag before the run, where
+    the table has 1.135 (``docs/audits/evidence_2.6.0/block_length/``). Where no run starts
+    by lag ``m_max - K + 1``, ``m`` is the largest lag whose autocorrelation is outside the
+    band, as in the R code. The autocovariances to lag ``M`` then give the length
+    (``_flat_top_block_length``).
+
+    The series is first divided by the power of two above its largest absolute value. That
+    changes no autocorrelation, and keeps the products from overflowing or underflowing.
+
+    Examples
+    --------
+    For independent draws ``G`` is small, and so is the length:
+
+    >>> import numpy as np
+    >>> round(_politis_white_estimate(np.random.default_rng(0).standard_normal(500)), 3)
+    1.126
+    """
+    n = column.size
+    run = max(5, math.ceil(math.sqrt(math.log10(n))))
+    m_max = math.ceil(math.sqrt(n)) + run
+    _, exponent = np.frexp(np.max(np.abs(column)))
+    centred = np.ldexp(column, -int(exponent))
+    centred -= centred.mean()
+    covariances = np.array([centred[: n - k] @ centred[k:] for k in range(m_max + 1)]) / n
+    band = _POLITIS_WHITE_C * math.sqrt(math.log10(n) / n)
+    inside = np.abs(covariances[1:] / covariances[0]) < band
+    runs = np.lib.stride_tricks.sliding_window_view(inside, run).all(axis=1)
+    if runs.any():
+        m = int(np.argmax(runs)) + 1  # the first lag of the first run
+    else:  # then some lag is outside the band, or the run from lag 1 would exist
+        m = int(np.flatnonzero(~inside).max()) + 1
+    return _flat_top_block_length(covariances[: min(2 * m, m_max) + 1], n)
+
+
+def _flat_top_block_length(covariances: NDArray[np.floating], n: int) -> float:
+    """
+    ``(2 G**2 / D)**(1/3) * n**(1/3)`` from the autocovariances ``R`` at lags ``0, ..., M``,
+    ``M = len(covariances) - 1``: equation (14) of Politis and White (2004), before rounding.
+
+    ``G = sum_{|k| <= M} lam(k / M) |k| R(k)`` and ``D = (4/3) g**2`` with
+    ``g = sum_{|k| <= M} lam(k / M) R(k)``: equations (8) and (13), where ``D`` is that of
+    the circular bootstrap, which is the moving block bootstrap's (page 61). ``lam`` is the
+    flat-top window of Politis and Romano (1995): 1 up to 1/2, falling linearly to 0 at 1. The
+    correction of Patton, Politis and White (2009) changes the ``D`` of the stationary
+    bootstrap, not this one. ``inf`` where ``g`` is zero and ``G`` is not; 0 where ``G`` is zero.
+
+    Examples
+    --------
+    Table 1 of Patton, Politis and White (2009) gives 13.12 for an AR(1) series with
+    coefficient 0.7 and 200 rows. Its autocovariances are ``0.7**k / (1 - 0.49)``:
+
+    >>> import numpy as np
+    >>> round(_flat_top_block_length(0.7 ** np.arange(2001) / 0.51, 200), 2)
+    13.12
+    """
+    bandwidth = covariances.size - 1
+    lags = np.arange(1, bandwidth + 1)
+    weights = np.clip(2.0 * (1.0 - lags / bandwidth), 0.0, 1.0)
+    g = covariances[0] + 2.0 * float(weights @ covariances[1:])
+    big_g = 2.0 * float((weights * lags) @ covariances[1:])
+    if big_g == 0.0:
+        return 0.0
+    if g == 0.0:
+        return math.inf
+    return float((1.5 * (big_g / g) ** 2) ** (1 / 3) * n ** (1 / 3))
 
 
 def _create_block_indices(
@@ -183,7 +341,7 @@ def moving_block_bootstrap(
     data: NDArray[np.floating],
     statistic_fn: Callable[[NDArray[np.floating]], float],
     n_bootstrap: int = 100,
-    block_length: int | str = "auto",
+    block_length: int | Literal["auto", "politis_white"] = "auto",
     alpha: float = 0.05,
     random_state: int | None = None,
 ) -> BlockBootstrapResult:
@@ -194,7 +352,8 @@ def moving_block_bootstrap(
     when computing confidence intervals. Blocks of consecutive observations
     are sampled with replacement and concatenated.
 
-    Knowledge Tier: [T1] - MBB is established for stationary time series.
+    Knowledge Tier: [T1] - MBB is established for stationary time series. [T3] - the
+    constant of the default block length.
 
     Parameters
     ----------
@@ -206,8 +365,13 @@ def moving_block_bootstrap(
         Signature: fn(data) -> float
     n_bootstrap : int, default=100
         Number of bootstrap replications.
-    block_length : int or "auto", default="auto"
-        Block length for MBB. If "auto", uses n^(1/3) rule.
+    block_length : int, "auto" or "politis_white", default="auto"
+        Rows per block. ``"auto"`` is ``floor(n ** (1/3))`` (``compute_block_length``), a
+        convention: the rate of the optimal length, with a constant of 1. It is too short for
+        persistent data (see Notes). ``"politis_white"`` estimates the length from the data:
+        Politis and White (2004), as Patton, Politis and White (2009) correct it, for the
+        variance of the mean of the data; for 2D data, the largest over the columns that
+        vary. It needs at least 9 rows of finite values.
     alpha : float, default=0.05
         Significance level for confidence interval (1 - alpha CI).
     random_state : int, optional
@@ -224,14 +388,18 @@ def moving_block_bootstrap(
         If data has fewer than 2 elements
         If n_bootstrap < 1
         If alpha not in (0, 1)
-        If block_length < 1 (when int)
+        If block_length < 1 (when an integer), or neither an integer nor one of "auto" and
+        "politis_white". Until 2.5.0 any value other than an integer and "auto" raised
+        ``TypeError``, and ``True`` was taken for 1.
+        If block_length is "politis_white" and data has fewer than 9 rows, or a value
+        that is not finite
 
     Notes
     -----
     **Algorithm** (Kunsch 1989):
 
     1. Compute original statistic: theta_hat = statistic_fn(data)
-    2. Determine block length l (default: n^(1/3))
+    2. Determine block length l (default: floor(n ** (1/3)))
     3. Form overlapping blocks: B_i = (data[i], ..., data[i+l-1])
     4. For b = 1 to n_bootstrap:
        - Sample k = ceil(n/l) blocks with replacement
@@ -250,6 +418,18 @@ def moving_block_bootstrap(
     - Assumes approximate stationarity
     - Block length selection affects performance
     - For non-stationary data, consider tapered block bootstrap
+
+    **Block length**: a block length of order ``n ** (1/3)`` minimizes the mean squared
+    error of a block bootstrap variance; for a one-sided and a two-sided distribution
+    function, which a percentile interval estimates, the orders are ``n ** (1/4)`` and
+    ``n ** (1/5)`` (Hall, Horowitz and Jing 1995). The constant depends on the dependence of
+    the data. For the mean of an AR(1) series of 200 rows (1,000 series, 500 replications
+    each), the 95% interval covers 93.5%, 90.4% and 61.4% at coefficients 0, 0.5 and 0.9
+    with the default, 5 rows, and 93.4%, 90.8% and 79.3% with ``"politis_white"``, which
+    took 18 rows on average at 0.9. At 0.9 none of the fixed lengths 5, 10, 15, 20, 30, 40,
+    50 and 60 covered more than 79.2%: there the percentile interval falls short of its level
+    at every block length tried. With 800 rows, 71.0% and 85.1% at 0.9
+    (``docs/audits/evidence_2.6.0/block_length/``).
 
     Example
     -------
@@ -271,6 +451,13 @@ def moving_block_bootstrap(
     ----------
     Kunsch, H.R. (1989). The jackknife and the bootstrap for general
     stationary observations. Annals of Statistics, 17(3), 1217-1241.
+
+    Hall, P., Horowitz, J.L. & Jing, B.-Y. (1995). On blocking rules for the
+    bootstrap with dependent data. Biometrika, 82(3), 561-574.
+
+    Politis, D.N. & White, H. (2004). Automatic block-length selection for the
+    dependent bootstrap. Econometric Reviews, 23(1), 53-70; corrected by Patton, A.,
+    Politis, D.N. & White, H. (2009), Econometric Reviews, 28(4), 372-375.
 
     Complexity: O(n_bootstrap * n * statistic_fn_complexity)
 
@@ -299,16 +486,18 @@ def moving_block_bootstrap(
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
 
     # Determine block length
-    if block_length == "auto":
-        bl = compute_block_length(n)
+    check_option_or(
+        "block_length", block_length, ("auto", "politis_white"), "an integer", (int, np.integer)
+    )
+    if isinstance(block_length, str):
+        if block_length == "auto":
+            bl = compute_block_length(n)
+        else:
+            bl = _politis_white_block_length(data)
     else:
-        if not isinstance(block_length, int):
-            raise TypeError(
-                f"block_length must be int or 'auto', got {type(block_length).__name__}"
-            )
-        if block_length < 1:
+        bl = int(block_length)
+        if bl < 1:
             raise ValueError(f"block_length must be >= 1, got {block_length}")
-        bl = block_length
 
     # Warn if block length is very large relative to n
     if bl > n // 2:
@@ -392,7 +581,7 @@ def moving_block_bootstrap(
 def bootstrap_ci_mean(
     data: NDArray[np.floating],
     n_bootstrap: int = 100,
-    block_length: int | str = "auto",
+    block_length: int | Literal["auto", "politis_white"] = "auto",
     alpha: float = 0.05,
     random_state: int | None = None,
 ) -> BlockBootstrapResult:
@@ -407,8 +596,8 @@ def bootstrap_ci_mean(
         Time series data. Shape: (n,) for 1D.
     n_bootstrap : int, default=100
         Number of bootstrap replications.
-    block_length : int or "auto", default="auto"
-        Block length for MBB.
+    block_length : int, "auto" or "politis_white", default="auto"
+        Block length for MBB, as in ``moving_block_bootstrap``.
     alpha : float, default=0.05
         Significance level (1 - alpha CI).
     random_state : int, optional
@@ -432,7 +621,7 @@ def bootstrap_ci_mean(
 def bootstrap_ci_mae(
     errors: NDArray[np.floating],
     n_bootstrap: int = 100,
-    block_length: int | str = "auto",
+    block_length: int | Literal["auto", "politis_white"] = "auto",
     alpha: float = 0.05,
     random_state: int | None = None,
 ) -> BlockBootstrapResult:
@@ -447,8 +636,9 @@ def bootstrap_ci_mae(
         Forecast errors (actual - predicted). Shape: (n,)
     n_bootstrap : int, default=100
         Number of bootstrap replications.
-    block_length : int or "auto", default="auto"
-        Block length for MBB.
+    block_length : int, "auto" or "politis_white", default="auto"
+        Block length for MBB, as in ``moving_block_bootstrap``. ``"politis_white"`` is
+        estimated on the absolute errors, whose mean is the statistic.
     alpha : float, default=0.05
         Significance level (1 - alpha CI).
     random_state : int, optional
@@ -459,6 +649,8 @@ def bootstrap_ci_mae(
     BlockBootstrapResult
         Bootstrap CI result for MAE.
     """
+    if isinstance(block_length, str) and block_length == "politis_white":
+        block_length = _politis_white_block_length(np.abs(np.asarray(errors, dtype=np.float64)))
     return moving_block_bootstrap(
         data=errors,
         statistic_fn=lambda x: float(np.mean(np.abs(x))),

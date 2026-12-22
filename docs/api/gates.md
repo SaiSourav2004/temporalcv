@@ -159,7 +159,7 @@ def gate_signal_verification(
 | `bootstrap_ci` | `bool` | `False` | Enable block bootstrap confidence intervals |
 | `n_bootstrap` | `int` | `100` | Number of bootstrap replications |
 | `bootstrap_alpha` | `float` | `0.05` | Significance level for CI (0.05 = 95% CI) |
-| `bootstrap_block_length` | `int\|"auto"` | `"auto"` | Block length for MBB; "auto" uses n^(1/3) |
+| `bootstrap_block_length` | `int\|"auto"\|"politis_white"` | `"auto"` | Block length for MBB; "auto" is floor(n^(1/3)), "politis_white" estimates it from the errors |
 
 **Methods**:
 
@@ -330,7 +330,7 @@ def gate_synthetic_ar1(
 | `bootstrap_ci` | `bool` | `False` | Enable block bootstrap confidence intervals |
 | `n_bootstrap` | `int` | `100` | Number of bootstrap replications |
 | `bootstrap_alpha` | `float` | `0.05` | Significance level for CI (0.05 = 95% CI) |
-| `bootstrap_block_length` | `int\|"auto"` | `"auto"` | Block length for MBB; "auto" uses n^(1/3) |
+| `bootstrap_block_length` | `int\|"auto"\|"politis_white"` | `"auto"` | Block length for MBB; "auto" is floor(n^(1/3)), "politis_white" estimates it from the errors |
 
 **Returns**: `GateResult` with status HALT if model beats theoretical by too much
 
@@ -897,7 +897,13 @@ print(f"SE: {result.details['bootstrap_std']:.3f}")
 
 ### Block Length Selection
 
-The `"auto"` setting uses the asymptotically optimal n^(1/3) rule. Override when:
+The `"auto"` setting is `floor(n^(1/3))`. The order n^(1/3) is that of the block length that
+minimizes the mean squared error of a bootstrap variance [T1]; the constant 1 is a convention
+[T3]. The optimal constant grows with the persistence of the errors, so the default is too short
+for persistent errors: at φ = 0.9 and 200 errors, the 95% interval covers about 57%.
+`"politis_white"` estimates the length from the absolute errors (Politis & White 2004, as Patton,
+Politis & White 2009 correct it). Override when:
+- Persistent errors: `"politis_white"`, or a longer block
 - Multi-step forecasting: `block_length = max(horizon, n^(1/3))`
 - Known autocorrelation structure: Match to decorrelation time
 
@@ -913,9 +919,11 @@ The `"auto"` setting uses the asymptotically optimal n^(1/3) rule. Override when
 
 - Künsch, H.R. (1989). "The Jackknife and the Bootstrap for General Stationary Observations." *The Annals of Statistics*, 17(3), 1217-1241. [DOI: 10.1214/aos/1176347265](https://doi.org/10.1214/aos/1176347265)
 
-**[T1] Optimal Block Length Selection**:
+**[T1] Block Length Selection**:
 
-- Politis, D.N. & Romano, J.P. (1994). "The Stationary Bootstrap." *Journal of the American Statistical Association*, 89(428), 1303-1313.
+- Hall, P., Horowitz, J.L. & Jing, B.-Y. (1995). "On Blocking Rules for the Bootstrap with Dependent Data." *Biometrika*, 82(3), 561-574. [DOI: 10.1093/biomet/82.3.561](https://doi.org/10.1093/biomet/82.3.561)
+- Politis, D.N. & White, H. (2004). "Automatic Block-Length Selection for the Dependent Bootstrap." *Econometric Reviews*, 23(1), 53-70. [DOI: 10.1081/ETC-120028836](https://doi.org/10.1081/ETC-120028836)
+- Patton, A., Politis, D.N. & White, H. (2009). "Correction to 'Automatic Block-Length Selection for the Dependent Bootstrap'." *Econometric Reviews*, 28(4), 372-375. [DOI: 10.1080/07474930802459016](https://doi.org/10.1080/07474930802459016)
 
 **[T1] Theoretical AR(1) Bounds**:
 

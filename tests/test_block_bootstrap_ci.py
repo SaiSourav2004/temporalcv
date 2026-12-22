@@ -8,9 +8,13 @@ Knowledge Tier: [T1] - MBB is established for stationary time series
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
+import temporalcv.inference.block_bootstrap_ci as bbci
 from temporalcv.inference import (
     BlockBootstrapResult,
     bootstrap_ci_mae,
@@ -138,17 +142,34 @@ class TestBlockLengthSelection:
         with pytest.warns(UserWarning, match="Block length"):
             moving_block_bootstrap(data, statistic_fn=np.mean, block_length=15, n_bootstrap=50)
 
-    def test_invalid_block_length_type(self) -> None:
-        """Should raise for invalid block_length type."""
+    @pytest.mark.parametrize("value", [5.5, None, True, "optimal", "AUTO"])
+    def test_invalid_block_length_type(self, value: object) -> None:
+        """A value that is neither an integer nor a known keyword raises ValueError.
+
+        Until 2.5.0 a value that was not a string raised TypeError, a string other than
+        "auto" TypeError too, and True was taken for 1.
+        """
         data = np.random.default_rng(42).standard_normal(100)
 
-        with pytest.raises(TypeError, match="block_length"):
+        with pytest.raises(ValueError, match="block_length") as excinfo:
             moving_block_bootstrap(
                 data,
                 statistic_fn=np.mean,
-                block_length=5.5,
-                n_bootstrap=50,  # type: ignore
+                block_length=value,  # type: ignore[arg-type]
+                n_bootstrap=50,
             )
+        assert "'politis_white'" in str(excinfo.value)
+
+    def test_numpy_integer_block_length(self) -> None:
+        """A NumPy integer is a block length (it raised TypeError until 2.5.0)."""
+        data = np.random.default_rng(42).standard_normal(100)
+
+        result = moving_block_bootstrap(
+            data, statistic_fn=np.mean, block_length=np.int64(7), n_bootstrap=20
+        )
+
+        assert result.block_length == 7
+        assert type(result.block_length) is int
 
     def test_invalid_block_length_value(self) -> None:
         """Should raise for block_length < 1."""
@@ -435,3 +456,190 @@ class TestAR1Coverage:
         # Block bootstrap can undercover for dependent data
         # Accept 70%-100% as reasonable for this finite-sample test
         assert 0.70 <= coverage <= 1.0, f"Coverage {coverage:.1%} not in [70%, 100%]"
+
+
+def _ar1(seed: int, phi: float, n: int) -> np.ndarray:
+    """An AR(1) series after 500 periods of burn-in, as in the evidence's pw_reference.py."""
+    shocks = np.random.default_rng(seed).standard_normal(n + 500)
+    x = np.empty_like(shocks)
+    x[0] = shocks[0]
+    for t in range(1, shocks.size):
+        x[t] = phi * x[t - 1] + shocks[t]
+    return x[500:]
+
+
+def _moving_average_3() -> np.ndarray:
+    shocks = np.random.default_rng(135).standard_normal(303)
+    return shocks[3:] + shocks[2:-1] + shocks[1:-2] + shocks[:-3]
+
+
+#: (series, BstarCB of the authors' R code, temporalcv's block length). BstarCB is
+#: ``b.star(x, c = 2)`` of ppw.R v1.47 (Parmeter and Racine, after Patton; the R version that
+#: Patton, Politis and White 2009 name): at most ``ceil(min(3 sqrt(n), n / 3))``, not rounded.
+#: docs/audits/evidence_2.6.0/block_length/pw_reference.py prints them beside temporalcv's.
+_R_REFERENCE: dict[str, tuple[Callable[[], np.ndarray], float, int]] = {
+    "ar1 0.7, 200": (lambda: _ar1(1, 0.7, 200), 11.597170411065331, 12),
+    "ar1 0.7, 800": (lambda: _ar1(2, 0.7, 800), 14.531317225343930, 15),
+    "ar1 0.1, 200": (lambda: _ar1(3, 0.1, 200), 2.449037658422464, 2),
+    "ar1 0.1, 800": (lambda: _ar1(4, 0.1, 800), 3.281957954447129, 3),
+    "ar1 -0.4, 200": (lambda: _ar1(5, -0.4, 200), 6.811021514049658, 7),
+    "ar1 -0.4, 800": (lambda: _ar1(6, -0.4, 800), 12.379354466522983, 12),
+    # 2 m > m_max: the bandwidth is m_max
+    "ar1 0.9, 200": (lambda: _ar1(7, 0.9, 200), 20.450903456600798, 20),
+    "ar1 0.95, 500": (lambda: _ar1(8, 0.95, 500), 35.974807344231706, 36),
+    # no run of 5 autocorrelations inside the band: m is the last lag outside it
+    "ar1 0.99, 100": (lambda: _ar1(9, 0.99, 100), 16.082544142574765, 16),
+    "ar1 -0.8, 150": (lambda: _ar1(10, -0.8, 150), 8.132268704993850, 8),
+    "ma3, 300": (_moving_average_3, 7.488413428081837, 7),
+    "noise, 200": (lambda: np.random.default_rng(11).standard_normal(200), 0.299027097979676, 1),
+    # above the bound ceil(min(3 sqrt(30), 10)) = 10
+    "ar1 0.5, 30": (lambda: _ar1(12, 0.5, 30), 10.0, 10),
+    # the fewest rows accepted
+    "ar1 0.5, 9": (lambda: _ar1(13, 0.5, 9), 1.217744503153981, 1),
+}
+
+
+def _largest(n: int) -> int:
+    return math.ceil(min(3 * math.sqrt(n), n / 3))
+
+
+class TestPolitisWhiteBlockLength:
+    """block_length="politis_white": Politis & White (2004), corrected in 2009 (#135)."""
+
+    @pytest.mark.parametrize("name", sorted(_R_REFERENCE))
+    def test_matches_the_authors_r_code(self, name: str) -> None:
+        """The estimate equals R's BstarCB to 1e-12, and is rounded to the nearest integer."""
+        make, r_value, expected = _R_REFERENCE[name]
+        x = make()
+
+        estimate = min(_largest(x.size), bbci._politis_white_estimate(x))
+
+        assert estimate == pytest.approx(r_value, rel=1e-12, abs=0)
+        assert bbci._politis_white_block_length(x) == expected
+
+    @pytest.mark.parametrize(
+        ("phi", "n", "optimal"),
+        [
+            (0.7, 200, 13.12438589121208),
+            (0.7, 800, 20.83366397014666),
+            (0.1, 200, 2.30481967318872),
+            (0.1, 800, 3.65867317381678),
+            (-0.4, 200, 6.48008772947940),
+            (-0.4, 800, 10.28649807862182),
+        ],
+    )
+    def test_optimal_length_of_an_ar1(self, phi: float, n: int, optimal: float) -> None:
+        """From an AR(1)'s own autocovariances the formula gives its optimal length.
+
+        ``(1.5 (2 phi / (1 - phi**2))**2)**(1/3) n**(1/3)``, computed to 50 digits. Table 1
+        of Patton, Politis & White (2009) prints 13.12, 20.83, 2.31, 3.66, 6.48 and 10.23:
+        2.31 and 10.23 do not round these values, and its stationary-bootstrap column, these
+        values divided by 1.5**(1/3), prints 2.01 and 8.99, which do.
+        """
+        covariances = phi ** np.arange(4001) / (1 - phi**2)
+
+        length = bbci._flat_top_block_length(covariances, n)
+
+        assert length == pytest.approx(optimal, rel=1e-12, abs=0)
+
+    def test_window_and_edges(self) -> None:
+        """The flat-top window weighs lags up to M/2 fully; G = 0 gives 0, g = 0 gives inf."""
+        # M = 4: weights 1, 1, 0.5 and 0 at lags 1 to 4
+        covariances = np.array([1.0, 0.5, 0.25, 0.125, 0.0625])
+        g = 1.0 + 2 * (0.5 + 0.25 + 0.5 * 0.125)
+        big_g = 2 * (0.5 + 2 * 0.25 + 3 * 0.5 * 0.125)
+        expected = (1.5 * (big_g / g) ** 2) ** (1 / 3) * 50 ** (1 / 3)
+
+        assert bbci._flat_top_block_length(covariances, 50) == pytest.approx(
+            expected, rel=1e-15, abs=0
+        )
+        assert bbci._flat_top_block_length(np.array([1.0, 0.0, 0.0]), 50) == 0.0
+        assert bbci._flat_top_block_length(np.array([1.0, -0.5, 0.0]), 50) == math.inf
+
+    def test_an_infinite_estimate_is_the_upper_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Where g is zero the length is the bound, not an error from rounding infinity."""
+        monkeypatch.setattr(bbci, "_politis_white_estimate", lambda _column: math.inf)
+
+        assert bbci._politis_white_block_length(np.arange(100.0)) == _largest(100)
+
+    @pytest.mark.parametrize("factor", [2.0**600, 2.0**-600])
+    def test_a_power_of_two_changes_nothing(self, factor: float) -> None:
+        """Scaling by a power of two leaves the estimate unchanged, bit for bit."""
+        x = _ar1(7, 0.9, 200)
+
+        assert bbci._politis_white_estimate(x * factor) == bbci._politis_white_estimate(x)
+
+    @pytest.mark.parametrize("factor", [1e200, 1e-200])
+    def test_large_and_small_values(self, factor: float) -> None:
+        """Values whose products overflow or underflow get the same length.
+
+        Without the scaling, 1e200 overflowed the autocovariances, and the length was the
+        upper bound.
+        """
+        x = _ar1(7, 0.9, 200)
+
+        assert bbci._politis_white_estimate(x * factor) == pytest.approx(
+            bbci._politis_white_estimate(x), rel=1e-12, abs=0
+        )
+        assert bbci._politis_white_block_length(x * factor) == 20
+
+    def test_moving_block_bootstrap_uses_it(self) -> None:
+        """The option sets the block length that the result reports."""
+        x = _ar1(7, 0.9, 200)
+
+        result = moving_block_bootstrap(
+            x, np.mean, n_bootstrap=20, block_length="politis_white", random_state=0
+        )
+
+        assert result.block_length == 20
+        assert bootstrap_ci_mean(x, n_bootstrap=20, block_length="politis_white").block_length == 20
+
+    def test_bootstrap_ci_mae_uses_the_absolute_errors(self) -> None:
+        """For the MAE the length is that of the absolute errors, whose mean is bootstrapped.
+
+        The errors here have independent signs and persistent sizes: they are uncorrelated,
+        and their absolute values are not.
+        """
+        rng = np.random.default_rng(135)
+        size = np.exp(_ar1(14, 0.95, 400) / 4)
+        errors = rng.choice([-1.0, 1.0], size=400) * size
+
+        result = bootstrap_ci_mae(errors, n_bootstrap=20, block_length="politis_white")
+
+        assert result.block_length == bbci._politis_white_block_length(np.abs(errors))
+        assert result.block_length > 3 * bbci._politis_white_block_length(errors)
+
+    def test_columns(self) -> None:
+        """For 2D data, the longest over the columns that vary; 1 if none varies."""
+        noise = np.random.default_rng(11).standard_normal(200)
+        persistent = _ar1(7, 0.9, 200)
+
+        both = np.column_stack([noise, persistent, np.full(200, 3.0)])
+
+        assert bbci._politis_white_block_length(both) == 20
+        assert bbci._politis_white_block_length(np.full((50, 2), 0.1)) == 1
+        assert (
+            moving_block_bootstrap(
+                both, lambda d: float(d[:, 1].mean()), n_bootstrap=20, block_length="politis_white"
+            ).block_length
+            == 20
+        )
+
+    def test_too_few_rows(self) -> None:
+        """Fewer than 9 rows raise; the lags searched would reach the end of the series."""
+        with pytest.raises(ValueError, match="at least 9 observations, got 8"):
+            moving_block_bootstrap(_ar1(13, 0.5, 8), np.mean, block_length="politis_white")
+
+    def test_values_that_are_not_finite(self) -> None:
+        """A value that is not finite raises."""
+        x = _ar1(7, 0.9, 200)
+        x[50] = np.nan
+
+        with pytest.raises(ValueError, match="finite"):
+            moving_block_bootstrap(x, np.mean, block_length="politis_white")
+
+    def test_auto_is_unchanged(self) -> None:
+        """The default is still floor(n ** (1/3)), whatever the data."""
+        x = _ar1(7, 0.9, 200)
+
+        assert moving_block_bootstrap(x, np.mean, n_bootstrap=20).block_length == 5

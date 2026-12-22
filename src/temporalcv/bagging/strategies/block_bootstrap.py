@@ -45,8 +45,8 @@ class MovingBlockBootstrap(BootstrapStrategy):
     Parameters
     ----------
     block_length : int or None, default=None
-        Length of each block. If None, auto-compute as floor(n^(1/3)), exactly
-        which is asymptotically optimal per Kunsch (1989).
+        Length of each block. If None, auto-compute as floor(n^(1/3)), exactly: the
+        order of the optimal length (Kunsch 1989), with the constant 1, a convention.
 
     Attributes
     ----------
@@ -55,7 +55,9 @@ class MovingBlockBootstrap(BootstrapStrategy):
 
     Notes
     -----
-    - Block length O(n^1/3) is optimal for bias-variance tradeoff
+    - A block length of order n^(1/3) minimizes the mean squared error of the bootstrap
+      variance of a mean (Kunsch 1989; Hall, Horowitz & Jing 1995). The constant that does
+      so grows with the persistence of the data; the default's constant 1 is a convention
     - Blocks are sampled WITH replacement from overlapping positions
     - Uses vectorized NumPy operations for performance
 
@@ -75,7 +77,9 @@ class MovingBlockBootstrap(BootstrapStrategy):
 
     References
     ----------
-    Kunsch (1989), Ann. Stat. 17(3): Block length O(n^{1/3}) optimal
+    Kunsch (1989), Ann. Stat. 17(3): the moving block bootstrap; the order n^{1/3}.
+    Hall, Horowitz & Jing (1995), Biometrika 82(3): the orders for variances and
+    distribution functions.
     """
 
     def __init__(self, block_length: int | None = None):

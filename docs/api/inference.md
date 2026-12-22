@@ -152,7 +152,7 @@ result = moving_block_bootstrap(
     data=errors,
     statistic_fn=np.mean,
     n_bootstrap=1000,
-    block_length='auto',  # Uses n^(1/3) rule
+    block_length='auto',  # floor(n ** (1/3)), 5 here
     alpha=0.05,           # A 95% interval
     random_state=0,
 )
@@ -161,6 +161,13 @@ print(f"Point estimate: {result.estimate:.4f}")
 print(f"95% CI: [{result.ci_lower:.4f}, {result.ci_upper:.4f}]")
 print(f"Block length used: {result.block_length}")
 ```
+
+`block_length='auto'` is `floor(n ** (1/3))`. That order is the one that minimizes the error of
+a bootstrap variance, but its constant 1 is a convention, and too short for persistent data: on
+an AR(1) series with coefficient 0.9 and 200 rows the 95% interval for the mean covers about 57%.
+`block_length='politis_white'` estimates the length from the data (Politis & White 2004, as
+Patton, Politis & White 2009 correct it); the coverage it reaches is in
+`docs/audits/evidence_2.6.0/block_length/`.
 
 The function is `moving_block_bootstrap`; `block_bootstrap_ci` is the module that holds it.
 `bootstrap_ci_mean(data, ...)` and `bootstrap_ci_mae(errors, ...)` are the same call with the
