@@ -681,6 +681,69 @@ class TestGateTemporalBoundary:
         assert result.details["extra_gap"] == 1
 
 
+class TestGateTemporalBoundaryRefusesContradictoryInput:
+    """
+    A horizon below 1 or a negative extra gap is refused (#134, audit 05 CVG-26).
+
+    On 2.5.0 the gate added the two numbers and compared: ``horizon=5, extra_gap=-5``
+    required no gap at all, and ``horizon=-100`` passed a test block that starts
+    inside the training rows.
+    """
+
+    @pytest.mark.parametrize("horizon", [0, -3, -100])
+    def test_a_horizon_below_one_raises(self, horizon: int) -> None:
+        with pytest.raises(ValueError, match=rf"horizon must be >= 1, got {horizon}"):
+            gate_temporal_boundary(train_end_idx=99, test_start_idx=100, horizon=horizon)
+
+    def test_a_negative_extra_gap_raises(self) -> None:
+        """Adjacent folds at h = 5 passed on 2.5.0 when ``extra_gap=-5`` cancelled the horizon."""
+        with pytest.raises(ValueError, match="extra_gap must be >= 0, got -5"):
+            gate_temporal_boundary(train_end_idx=99, test_start_idx=100, horizon=5, extra_gap=-5)
+
+    def test_a_test_block_inside_training_never_passes(self) -> None:
+        """The audit's fourth probe: ``train_end=99, test_start=50, horizon=-100`` gave PASS."""
+        with pytest.raises(ValueError, match="horizon must be >= 1"):
+            gate_temporal_boundary(train_end_idx=99, test_start_idx=50, horizon=-100)
+        result = gate_temporal_boundary(train_end_idx=99, test_start_idx=50, horizon=1)
+        assert result.status == GateStatus.HALT
+        assert result.details["actual_gap"] == -50
+
+    @pytest.mark.parametrize(
+        "argument", ["train_end_idx", "test_start_idx", "horizon", "extra_gap"]
+    )
+    @pytest.mark.parametrize("bad", [2.5, "3", True])
+    def test_a_value_that_is_not_an_integer_raises(self, argument: str, bad: object) -> None:
+        values = {"train_end_idx": 99, "test_start_idx": 110, "horizon": 5, "extra_gap": 0}
+        with pytest.raises(ValueError, match=f"{argument} must be an integer"):
+            gate_temporal_boundary(**{**values, argument: bad})  # type: ignore[arg-type]
+
+    def test_numpy_integers_are_accepted(self) -> None:
+        """Indices taken from a split are NumPy integers."""
+        result = gate_temporal_boundary(
+            train_end_idx=np.int64(99),
+            test_start_idx=np.int64(105),
+            horizon=np.int32(5),
+            extra_gap=np.int64(0),
+        )
+        assert result.status == GateStatus.PASS
+        assert all(type(result.details[k]) is int for k in ("horizon", "extra_gap", "actual_gap"))
+
+    @pytest.mark.parametrize("horizon", [1, 2, 5])
+    @pytest.mark.parametrize("extra_gap", [0, 3])
+    def test_the_smallest_passing_gap_is_horizon_plus_extra_gap(
+        self, horizon: int, extra_gap: int
+    ) -> None:
+        """Valid input is judged as before: PASS from ``horizon + extra_gap`` rows left out."""
+        need = horizon + extra_gap
+        halt = gate_temporal_boundary(
+            train_end_idx=99, test_start_idx=99 + need, horizon=horizon, extra_gap=extra_gap
+        )
+        ok = gate_temporal_boundary(
+            train_end_idx=99, test_start_idx=100 + need, horizon=horizon, extra_gap=extra_gap
+        )
+        assert (halt.status, ok.status) == (GateStatus.HALT, GateStatus.PASS)
+
+
 # =============================================================================
 # run_gates Tests
 # =============================================================================

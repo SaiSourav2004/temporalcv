@@ -12,8 +12,11 @@ Tests walk-forward cross-validation including:
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import numpy as np
 import pytest
+from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import cross_val_score
 
@@ -977,6 +980,31 @@ class TestSplitInfoWithDates:
 # =============================================================================
 
 
+class _RowRecorder(RegressorMixin, BaseEstimator):  # type: ignore[misc]
+    """
+    A model that records which rows it was fitted on and which it then predicted.
+
+    Column 0 of ``X`` must hold the row number. Nested CV clones the model for every
+    fit, so the record is kept on the class: one ``(train_rows, test_rows)`` pair per
+    prediction. A fit that is never followed by a prediction (the final refit on all
+    rows) leaves no pair.
+    """
+
+    pairs: ClassVar[list[tuple[np.ndarray, np.ndarray]]] = []
+
+    def __init__(self, alpha: float = 1.0) -> None:
+        self.alpha = alpha
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> _RowRecorder:
+        self.train_rows_ = np.asarray(X)[:, 0].astype(int)
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        test_rows = np.asarray(X)[:, 0].astype(int)
+        type(self).pairs.append((self.train_rows_, test_rows))
+        return np.zeros(len(test_rows))
+
+
 class TestNestedWalkForwardCV:
     """
     Tests for NestedWalkForwardCV.
@@ -1031,21 +1059,70 @@ class TestNestedWalkForwardCV:
         assert len(nested_cv.best_params_per_fold_) == 3
         assert nested_cv.cv_results_ is not None
 
-    def test_gap_enforcement_both_levels(self, nested_cv_data: tuple) -> None:
-        """Gap >= horizon should be enforced in both loops."""
-        X, y = nested_cv_data
+    @pytest.mark.parametrize(
+        ("horizon", "extra_gap", "window"),
+        [
+            (3, 3, {}),
+            (1, 0, {}),
+            (4, 0, {}),
+            (2, 5, {}),
+            (3, 3, {"window_size": 50}),
+        ],
+    )
+    def test_gap_enforcement_both_levels(
+        self, horizon: int, extra_gap: int, window: dict[str, object]
+    ) -> None:
+        """
+        Every fit of both loops ends ``horizon + extra_gap`` rows before its test rows.
 
-        # This should work: gap >= horizon
-        nested_cv = NestedWalkForwardCV(
-            estimator=Ridge(),
-            param_grid={"alpha": [0.1, 1.0]},
-            n_outer_splits=3,
-            n_inner_splits=3,
-            horizon=3,
-            extra_gap=3,  # Equal to horizon
-        )
-        nested_cv.fit(X, y)
-        assert nested_cv.best_params_ is not None
+        Until 2.5.0 this test asserted only that ``best_params_`` was set: a copy of the
+        class that built both splitters with ``horizon=1, extra_gap=0`` passed the whole
+        suite (#148; audit of 2026-12-08, 06 TEST-03). The rows of each fit and of the
+        prediction that follows it are recorded here by the model itself.
+        """
+        from temporalcv.gates import GateStatus, gate_temporal_boundary
+
+        n, n_outer, n_inner = 300, 3, 3
+        grid = {"alpha": [0.1, 1.0]}
+        X = np.column_stack([np.arange(n), np.zeros(n)])  # column 0 is the row number
+        y = np.zeros(n)
+
+        _RowRecorder.pairs.clear()
+        NestedWalkForwardCV(
+            estimator=_RowRecorder(),
+            param_grid=grid,
+            n_outer_splits=n_outer,
+            n_inner_splits=n_inner,
+            horizon=horizon,
+            extra_gap=extra_gap,
+            **window,
+        ).fit(X, y)
+        pairs = list(_RowRecorder.pairs)
+
+        # Per outer fold: the inner fits (grid x inner folds), then the outer fit.
+        per_fold = len(grid["alpha"]) * n_inner + 1
+        assert len(pairs) == n_outer * per_fold
+
+        need = horizon + extra_gap
+        for train_rows, test_rows in pairs:
+            gap = int(test_rows.min()) - int(train_rows.max()) - 1
+            assert gap >= need, f"gap {gap} < horizon + extra_gap = {need}"
+            gate = gate_temporal_boundary(
+                train_end_idx=int(train_rows.max()),
+                test_start_idx=int(test_rows.min()),
+                horizon=horizon,
+                extra_gap=extra_gap,
+            )
+            assert gate.status == GateStatus.PASS, gate.message
+
+        # The inner loop reads only the outer training rows of its fold, and the
+        # outer test row lies beyond them by the same gap.
+        for k in range(n_outer):
+            *inner, (outer_train, outer_test) = pairs[k * per_fold : (k + 1) * per_fold]
+            allowed = set(outer_train.tolist())
+            for train_rows, test_rows in inner:
+                assert set(train_rows.tolist()) | set(test_rows.tolist()) <= allowed
+            assert int(outer_test.min()) > int(outer_train.max()) + need
 
     def test_extra_gap_defaults_to_zero(self, nested_cv_data: tuple) -> None:
         """New semantics: extra_gap defaults to 0 (not horizon)."""

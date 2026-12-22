@@ -27,8 +27,10 @@ import datetime
 import json
 import os
 import platform
+import re
 import sys
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -278,10 +280,44 @@ def _json_default(obj: Any) -> Any:
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
+# A checkpoint key is a SHA-256 digest. Its first 16 characters go into the file name,
+# so that runs with other data or settings write other files; the whole key is stored
+# in the file and compared on load.
+_KEY_PATTERN = re.compile(r"[0-9a-f]{64}")
+_KEY_CHARS_IN_NAME = 16
+_KEYED_STEM = re.compile(rf"(?P<name>.*)-[0-9a-f]{{{_KEY_CHARS_IN_NAME}}}")
+
+
+def _checkpoint_path(checkpoint_dir: Path, dataset_name: str, key: str | None = None) -> Path:
+    """
+    Return the file a checkpoint of ``dataset_name`` is written to.
+
+    Without a key the name is the one 2.5.0 used. With a key the first 16 characters
+    of the key follow the dataset's name.
+
+    Examples
+    --------
+    >>> _checkpoint_path(Path("ckpt"), "M4 Weekly").as_posix()
+    'ckpt/m4_weekly.json'
+    >>> _checkpoint_path(Path("ckpt"), "M4 Weekly", "ab" * 32).as_posix()
+    'ckpt/m4_weekly-abababababababab.json'
+    """
+    safe_name = dataset_name.replace("/", "_").replace(" ", "_").lower()
+    if key is None:
+        return Path(checkpoint_dir) / f"{safe_name}.json"
+    if not isinstance(key, str) or _KEY_PATTERN.fullmatch(key) is None:
+        raise ValueError(
+            f"key must be a SHA-256 digest of 64 hexadecimal characters (lower case), got {key!r}"
+        )
+    return Path(checkpoint_dir) / f"{safe_name}-{key[:_KEY_CHARS_IN_NAME]}.json"
+
+
 def save_checkpoint(
     result: ComparisonResult,
     checkpoint_dir: Path,
     dataset_name: str,
+    *,
+    key: str | None = None,
 ) -> Path:
     """
     Save a single dataset result as a checkpoint.
@@ -294,27 +330,61 @@ def save_checkpoint(
         Directory for checkpoints
     dataset_name : str
         Name of the dataset (used for filename)
+    key : str, optional
+        A SHA-256 digest (64 hexadecimal characters) that identifies what the result
+        was computed from. ``run_benchmark_suite`` passes a digest of the data, the
+        adapters with their parameters, the settings and the package version. The key
+        is stored in the file, and its first 16 characters are added to the file name.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
     Path
         Path to saved checkpoint
+
+    Raises
+    ------
+    ValueError
+        If ``key`` is given and is not a SHA-256 digest.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> from temporalcv.benchmarks import create_synthetic_dataset
+    >>> from temporalcv.compare import NaiveAdapter, run_comparison
+    >>> result = run_comparison(create_synthetic_dataset(), [NaiveAdapter()])
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     path = save_checkpoint(result, Path(tmp), "synthetic_ar1", key="ab" * 32)
+    ...     same = load_checkpoint(path, key="ab" * 32)
+    >>> path.name
+    'synthetic_ar1-abababababababab.json'
+    >>> same.best_model
+    'Naive'
     """
     checkpoint_dir = Path(checkpoint_dir)
+    checkpoint_path = _checkpoint_path(checkpoint_dir, dataset_name, key)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
-    # Sanitize dataset name for filename
-    safe_name = dataset_name.replace("/", "_").replace(" ", "_").lower()
-    checkpoint_path = checkpoint_dir / f"{safe_name}.json"
+    # A report of this single result, in the format of save_benchmark_results.
+    output: dict[str, Any] = {
+        "metadata": create_run_metadata(),
+        "report": _serialize_report(ComparisonReport(results=[result])),
+    }
+    if key is not None:
+        output["checkpoint_key"] = key
 
-    # Create mini-report for this single result
-    mini_report = ComparisonReport(results=[result])
-    save_benchmark_results(mini_report, checkpoint_path)
+    with open(checkpoint_path, "w", encoding="utf-8") as f:
+        json.dump(output, f, indent=2, default=_json_default)
 
     return checkpoint_path
 
 
-def load_checkpoint(checkpoint_path: Path) -> ComparisonResult | None:
+def load_checkpoint(
+    checkpoint_path: Path,
+    *,
+    key: str | None = None,
+) -> ComparisonResult | None:
     """
     Load a single dataset result from checkpoint.
 
@@ -322,14 +392,54 @@ def load_checkpoint(checkpoint_path: Path) -> ComparisonResult | None:
     ----------
     checkpoint_path : Path
         Path to checkpoint file
+    key : str, optional
+        The key the checkpoint must carry (see :func:`save_checkpoint`). A file with
+        another key, or without one, is not used: the function warns, naming the
+        file, and returns ``None``. Without ``key`` the file is loaded as it is.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
     ComparisonResult or None
-        Loaded result, or None if checkpoint doesn't exist
+        Loaded result, or None if the checkpoint doesn't exist or does not carry
+        the expected key
+
+    Warns
+    -----
+    UserWarning
+        If ``key`` is given and the file holds another key or none.
+
+    Examples
+    --------
+    >>> load_checkpoint(Path("no_such_directory") / "no_such_checkpoint.json") is None
+    True
     """
+    checkpoint_path = Path(checkpoint_path)
     if not checkpoint_path.exists():
         return None
+
+    if key is not None:
+        with open(checkpoint_path, encoding="utf-8") as f:
+            stored = json.load(f).get("checkpoint_key")
+        if stored != key:
+            if stored is None:
+                why = (
+                    "has no key, so it does not say which data, models and settings "
+                    "it was computed from (temporalcv wrote such files until 2.5.0)"
+                )
+            else:
+                why = (
+                    "holds another key: it was computed from other data, models or "
+                    "settings, or by another version of temporalcv"
+                )
+            warnings.warn(
+                f"Checkpoint {checkpoint_path} {why}. It is not used; delete it to "
+                f"silence this warning.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return None
 
     report, _ = load_benchmark_results(checkpoint_path)
     if report.results:
@@ -349,19 +459,26 @@ def list_checkpoints(checkpoint_dir: Path) -> list[str]:
     Returns
     -------
     list[str]
-        List of dataset names with available checkpoints
+        Dataset names with available checkpoints, each once, in sorted order. A
+        dataset that has checkpoints for several keys is listed once.
+
+    Examples
+    --------
+    >>> list_checkpoints(Path("no_such_directory"))
+    []
     """
     checkpoint_dir = Path(checkpoint_dir)
     if not checkpoint_dir.exists():
         return []
 
-    checkpoints = []
+    names: set[str] = set()
     for path in checkpoint_dir.glob("*.json"):
+        keyed = _KEYED_STEM.fullmatch(path.stem)
+        stem = keyed.group("name") if keyed else path.stem
         # Extract dataset name from filename
-        name = path.stem.replace("_", " ").title()
-        checkpoints.append(name)
+        names.add(stem.replace("_", " ").title())
 
-    return checkpoints
+    return sorted(names)
 
 
 __all__ = [

@@ -401,6 +401,9 @@ def gate_temporal_boundary(
 
 **Requirement**: `test_start_idx - train_end_idx - 1 >= horizon + extra_gap`
 
+**Raises**: `ValueError` if one of the four values is not an integer, if `horizon < 1`, or if
+`extra_gap < 0`. A test block that starts at or before `train_end_idx` is a HALT.
+
 ---
 
 ## Runner

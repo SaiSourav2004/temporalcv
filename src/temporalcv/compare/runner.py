@@ -18,11 +18,13 @@ Naive
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 import warnings
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal, Protocol
 
 import numpy as np
@@ -310,6 +312,117 @@ def _run_dm_tests(
     return dm_results
 
 
+def _array_digest(values: object) -> dict[str, Any]:
+    """
+    Return the type, the shape and a SHA-256 digest of an array's contents.
+
+    Examples
+    --------
+    >>> digest = _array_digest(np.array([1.0, 2.0]))
+    >>> digest["dtype"], digest["shape"], len(digest["sha256"])
+    ('float64', [2], 64)
+    >>> digest == _array_digest([1.0, 2.0]), digest == _array_digest([1.0, 2.5])
+    (True, False)
+    """
+    arr = np.asarray(values)
+    if arr.dtype == object:
+        # The bytes of an object array are pointers; hash what the objects say instead.
+        data = repr(arr.tolist()).encode("utf-8")
+    else:
+        data = np.ascontiguousarray(arr).tobytes()
+    return {
+        "dtype": str(arr.dtype),
+        "shape": list(arr.shape),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def _canonical(value: object) -> Any:
+    """
+    Return a JSON-serializable form of ``value`` that is the same in every process.
+
+    Arrays become their digest, NumPy scalars become Python numbers, mappings get
+    string keys, and sets are sorted. Any other object becomes its type and ``repr``.
+    If that ``repr`` holds a memory address, the key differs from run to run and the
+    checkpoint is recomputed: a stale result is never returned.
+
+    Examples
+    --------
+    >>> _canonical({"b": (1, np.float64(2.5)), "a": {"y", "x"}})
+    {'b': [1, 2.5], 'a': ["'x'", "'y'"]}
+    """
+    if isinstance(value, np.generic):
+        # First: np.float64 is also a float, and would pass the next test unchanged.
+        return value.item()
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, np.ndarray):
+        return {"__ndarray__": _array_digest(value)}
+    if isinstance(value, dict):
+        return {str(k): _canonical(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted(repr(v) for v in value)
+    if isinstance(value, PurePath):
+        return value.as_posix()
+    return f"{type(value).__module__}.{type(value).__qualname__}:{value!r}"
+
+
+def _checkpoint_key(
+    dataset: Dataset,
+    adapters: list[SupportsForecast],
+    *,
+    primary_metric: str,
+    include_dm_test: bool,
+    aggregation_mode: str,
+) -> str:
+    """
+    Return the SHA-256 key of one comparison: what its result is computed from.
+
+    The key covers the dataset's name and horizon, the training and test arrays that
+    ``get_train_test_split`` returns, each adapter's class, names and parameters in
+    the order given, the three settings, and the version of temporalcv. A checkpoint
+    is used only by a run with the same key.
+
+    Examples
+    --------
+    >>> from temporalcv.benchmarks import create_synthetic_dataset
+    >>> from temporalcv.compare.base import NaiveAdapter
+    >>> settings = dict(primary_metric="mae", include_dm_test=True, aggregation_mode="flatten")
+    >>> one = _checkpoint_key(create_synthetic_dataset(seed=0), [NaiveAdapter()], **settings)
+    >>> two = _checkpoint_key(create_synthetic_dataset(seed=1), [NaiveAdapter()], **settings)
+    >>> len(one), one == two
+    (64, False)
+    """
+    import temporalcv
+
+    train, test = dataset.get_train_test_split()
+    payload = {
+        "temporalcv_version": getattr(temporalcv, "__version__", "unknown"),
+        "dataset": {
+            "name": dataset.metadata.name,
+            "horizon": _canonical(dataset.metadata.horizon),
+            "train": _array_digest(train),
+            "test": _array_digest(test),
+        },
+        "adapters": [
+            {
+                "class": f"{type(adapter).__module__}.{type(adapter).__qualname__}",
+                "model_name": adapter.model_name,
+                "package_name": adapter.package_name,
+                "params": _canonical(adapter.get_params()),
+            }
+            for adapter in adapters
+        ],
+        "primary_metric": primary_metric,
+        "include_dm_test": bool(include_dm_test),
+        "aggregation_mode": aggregation_mode,
+    }
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def run_benchmark_suite(
     datasets: list[Dataset],
     adapters: list[SupportsForecast],
@@ -343,10 +456,23 @@ def run_benchmark_suite(
 
         .. versionadded:: 1.0.0
     checkpoint_dir : Path, optional
-        Directory to save checkpoints after each dataset.
-        Enables resumption of interrupted runs via ``load_checkpoint()``.
+        Directory to save checkpoints after each dataset. A later call with the
+        same directory resumes an interrupted run: a dataset whose checkpoint is
+        found is not computed again.
+
+        A checkpoint is found by a key, not by the dataset's name alone. The key
+        is a hash of the dataset's name, horizon and train and test values, of
+        each adapter's class, names and parameters, of ``primary_metric``,
+        ``include_dm_test`` and ``aggregation_mode``, and of the version of
+        temporalcv. A run that differs in any of these computes its own result
+        and writes its own file. A checkpoint file without a key, as written
+        until 2.5.0, is not used, and a warning names it.
 
         .. versionadded:: 1.0.0
+
+        .. versionchanged:: 2.6.0
+           Until 2.5.0 a checkpoint was found by the dataset's name alone, so a
+           run with other models, settings or data returned the stored result.
 
     Returns
     -------
@@ -381,7 +507,7 @@ def run_benchmark_suite(
 
     # Import checkpoint functions if needed
     if checkpoint_dir is not None:
-        from temporalcv.compare.results import load_checkpoint, save_checkpoint
+        from temporalcv.compare.results import _checkpoint_path, load_checkpoint, save_checkpoint
 
         checkpoint_dir = Path(checkpoint_dir)
 
@@ -392,10 +518,31 @@ def run_benchmark_suite(
         dataset_name = dataset.metadata.name
 
         # Check for existing checkpoint
+        key: str | None = None
         if checkpoint_dir is not None:
-            safe_name = dataset_name.replace("/", "_").replace(" ", "_").lower()
-            checkpoint_path = checkpoint_dir / f"{safe_name}.json"
-            cached_result = load_checkpoint(checkpoint_path)
+            try:
+                key = _checkpoint_key(
+                    dataset,
+                    adapters,
+                    primary_metric=primary_metric,
+                    include_dm_test=include_dm_test,
+                    aggregation_mode=aggregation_mode,
+                )
+            except Exception as e:
+                # The dataset cannot be read, so it cannot be compared either.
+                logger.warning("Failed on dataset %s: %s", dataset_name, e)
+                continue
+
+            # The file of this key, then the file name used until 2.5.0. A file with
+            # another key or without one is not used; load_checkpoint warns and names it.
+            cached_result = None
+            for checkpoint_path in (
+                _checkpoint_path(checkpoint_dir, dataset_name, key),
+                _checkpoint_path(checkpoint_dir, dataset_name),
+            ):
+                cached_result = load_checkpoint(checkpoint_path, key=key)
+                if cached_result is not None:
+                    break
             if cached_result is not None:
                 logger.info("Loaded checkpoint for %s", dataset_name)
                 results.append(cached_result)
@@ -415,7 +562,7 @@ def run_benchmark_suite(
 
             # Save checkpoint
             if checkpoint_dir is not None:
-                save_checkpoint(result, checkpoint_dir, dataset_name)
+                save_checkpoint(result, checkpoint_dir, dataset_name, key=key)
                 logger.debug("Saved checkpoint for %s", dataset_name)
 
         except Exception as e:
