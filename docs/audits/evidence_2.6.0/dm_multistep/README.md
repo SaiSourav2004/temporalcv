@@ -12,6 +12,10 @@ decided by experiments E1 and E13 of the audit of 2026-12-08
   the default of R's `forecast::dm.test` (`varestimator = "acf"`), whose body was read in
   forecast 9.1.0. Where that sum is not positive, Bartlett weights are used for the call,
   with a warning. R repeats its test at `h = 1` there.
+  - "Not positive" includes a sum within the rounding error of its terms, at most
+    `(2h − 1) · n · ε · γ₀`. The sums of products are added before the division by `n`, so
+    for whole-number data the sum is exact.
+  - `compute_dm_influence` uses the same variance.
 
 ## 1. Rejection rates when the hypothesis holds
 
@@ -55,23 +59,49 @@ R read every number bit for bit.
 PYTHONPATH=<source tree> python docs/audits/evidence_2.6.0/dm_multistep/r_parity.py <label>
 ```
 
+The label is typed by whoever runs the script. The second line of each output is not: it is
+the start of the SHA-256 of the `statistical_tests.py` that was imported (`cb2b9069df64b002`
+for the file of release 2.5.0).
+
 Largest absolute difference from R's default, over the 270 rows where R's variance estimate
 is positive (`r_parity_2.5.0.out`, `r_parity_branch.out`):
 
 | h | Rows | Statistic, 2.5.0 | Statistic, this branch | p-value, 2.5.0 | p-value, this branch |
 |---|---|---|---|---|---|
-| 1 | 72 | 7.1e-15 | 7.1e-15 | 3.9e-16 | 3.2e-16 |
+| 1 | 72 | 7.1e-15 | 7.1e-15 | 3.9e-16 | 3.9e-16 |
 | 2 | 66 | 0.588 | 3.6e-15 | 0.074 | 5.6e-16 |
 | 4 | 66 | 0.220 | 1.1e-14 | 0.076 | 3.9e-16 |
-| 8 | 66 | 3.456 | 7.1e-15 | 0.111 | 6.7e-16 |
+| 8 | 66 | 3.456 | 7.1e-15 | 0.111 | 5.6e-16 |
 
 - On the 18 rows of the case built to make R's variance negative, this branch warns in every
-  row and equals R's `varestimator = "bartlett"` to 1.2e-13 in the statistic.
+  row and equals R's `varestimator = "bartlett"` to 1.7e-13 in the statistic.
+- R's p-values go down to 2.4e-48, where an absolute bound says nothing. Over the 270 rows
+  the largest relative difference is 7.1e-14; the tests hold each row to 1e-15 absolutely
+  and to 1e-9 relatively.
 - The audit's five data sets (`e1_ds1` to `e1_ds5` in the reference) are among the twelve.
   R's statistics for them are those the audit recorded with forecast 9.0.2.
+
+## 3. The self-normalized variance does not hold the level either
+
+`sn_size.py` runs `dm_test` with each variance method on the same three designs (10,000
+samples per cell, standard error 0.0022; `sn_size.out`). Ranges over the three designs:
+
+| h | n | Observations per step | `"hac"` | `"self_normalized"` |
+|---|---|---|---|---|
+| 2 | 50 to 1,000 | 25 to 500 | 0.046 to 0.060 | 0.048 to 0.061 |
+| 4 | 50 | 12.5 | 0.068 to 0.075 | 0.058 to 0.076 |
+| 8 | 100 | 12.5 | 0.075 to 0.081 | 0.058 to 0.070 |
+| 8 | 50 | 6.2 | 0.110 to 0.123 | 0.066 to 0.101 |
+| 12 | 60 (flat) | 5 | 0.1429 | 0.1152 |
+| 12 | 30 (decay) | 2.5 | 0.1925 | 0.1452 |
+| 29 | 30 (flat) | 1 | 0.1573 | 0.3855 |
+
+- The first draft of this change recommended the self-normalized variance below 25
+  observations for each step. A review asked for the measurement; the recommendation is
+  withdrawn from the docstring, the API page and the warnings.
 
 ## Not measured
 
 - Power. The audit left it open, and so does this record.
 - `cw_test` at a horizon above 1, which still uses Bartlett weights with the same
-  small-sample factor.
+  small-sample factor: one design is measured in issue #175.

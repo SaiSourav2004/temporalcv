@@ -18,8 +18,14 @@
 #                       dm.test(varestimator = "bartlett").
 #   r_session.txt     the versions of R and of forecast that produced the file.
 #   dm_echo.csv       the data as R read them, in hexadecimal. make_reference.py compares
-#                     it with what it wrote and then deletes it.
+#                     it with what it wrote; it is not committed.
+#
+# dm.test warns in one known case: its variance estimate is not positive and it repeats
+# the test at h = 1. That warning sets fell_back_to_h1. Any other warning stops the script
+# (options(warn = 2)), so that it cannot pass for the known one.
 suppressPackageStartupMessages(library(forecast))
+options(warn = 2)
+FALLBACK <- "Variance is negative, proceeding with horizon"
 
 args <- commandArgs(trailingOnly = TRUE)
 dir <- if (length(args) > 0) args[1] else "."
@@ -39,6 +45,8 @@ for (case in unique(data$case)) {
         dm.test(e1, e2, alternative = alternative, h = h, power = power,
                 varestimator = "acf"),
         warning = function(w) {
+          if (!grepl(FALLBACK, conditionMessage(w), fixed = TRUE))
+            stop("dm.test warned of something else: ", conditionMessage(w))
           fell_back <<- TRUE
           invokeRestart("muffleWarning")
         }

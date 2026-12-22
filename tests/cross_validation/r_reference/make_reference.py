@@ -5,10 +5,11 @@ Usage (R with the forecast package must be installed)::
 
     python tests/cross_validation/r_reference/make_reference.py
 
-It writes ``dm_data.csv``, calls ``generate_reference.R``, which writes
-``dm_reference.csv`` and ``r_session.txt``, and fails unless R read every number
-bit for bit as it was written. The three files are committed; the tests in
-``test_dm_vs_r_forecast.py`` read them and need no R.
+It writes ``dm_data.csv`` into a temporary folder and calls ``generate_reference.R``
+there, which writes ``dm_reference.csv`` and ``r_session.txt``. Only when R has read
+every number bit for bit as it was written are the three files copied next to this
+script; a run that fails leaves the committed files as they were. The three files are
+committed; the tests in ``test_dm_vs_r_forecast.py`` read them and need no R.
 
 Cases
 -----
@@ -35,8 +36,10 @@ e1_ds1 to e1_ds5    60 to 200  the audit's data sets
 from __future__ import annotations
 
 import csv
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -106,25 +109,36 @@ def write_data(cases: dict[str, tuple[np.ndarray, np.ndarray]], path: Path) -> N
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["case", "i", "e1", "e2"])
         for name, (e1, e2) in cases.items():
-            for i, (a, b) in enumerate(zip(e1, e2), start=1):
+            # strict: two series of different lengths are an error, not a shorter case
+            for i, (a, b) in enumerate(zip(e1, e2, strict=True), start=1):
                 writer.writerow([name, i, float(a).hex(), float(b).hex()])
 
 
-def read_hex_columns(path: Path) -> list[tuple[str, float, float]]:
+def read_hex_columns(path: Path) -> list[tuple[str, str, str, str]]:
     """
-    Read ``case, i, e1, e2`` rows whose errors are hexadecimal floats.
+    Read ``case, i, e1, e2`` rows, with each error in Python's own hexadecimal form.
+
+    R prints ``0x1p-1`` where Python prints ``0x1.0000000000000p-1``. Passing both
+    through ``float.fromhex(...).hex()`` gives one spelling for one bit pattern, so
+    two files compare equal only if every float has the same bits, the sign of a
+    zero included, in the same case and period.
 
     Examples
     --------
     >>> import tempfile
     >>> target = Path(tempfile.mkdtemp()) / "dm_data.csv"
-    >>> write_data({"a": (np.array([0.5]), np.array([-2.0]))}, target)
+    >>> write_data({"a": (np.array([0.5]), np.array([-0.0]))}, target)
     >>> read_hex_columns(target)
-    [('a', 0.5, -2.0)]
+    [('a', '1', '0x1.0000000000000p-1', '-0x0.0p+0')]
     """
     with path.open(newline="") as handle:
         return [
-            (row["case"], float.fromhex(row["e1"]), float.fromhex(row["e2"]))
+            (
+                row["case"],
+                row["i"],
+                float.fromhex(row["e1"]).hex(),
+                float.fromhex(row["e2"]).hex(),
+            )
             for row in csv.DictReader(handle)
         ]
 
@@ -138,13 +152,15 @@ def main() -> int:
     >>> main()  # doctest: +SKIP
     0
     """
-    write_data(make_cases(), HERE / "dm_data.csv")
-    subprocess.run(["Rscript", str(HERE / "generate_reference.R"), str(HERE)], check=True)
-    echo = HERE / "dm_echo.csv"
-    if read_hex_columns(echo) != read_hex_columns(HERE / "dm_data.csv"):
-        print("R did not read the data bit for bit; dm_reference.csv is not usable.")
-        return 1
-    echo.unlink()
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        write_data(make_cases(), work / "dm_data.csv")
+        subprocess.run(["Rscript", str(HERE / "generate_reference.R"), str(work)], check=True)
+        if read_hex_columns(work / "dm_echo.csv") != read_hex_columns(work / "dm_data.csv"):
+            print("R did not read the data bit for bit; the committed files are unchanged.")
+            return 1
+        for name in ("dm_data.csv", "dm_reference.csv", "r_session.txt"):
+            shutil.copyfile(work / name, HERE / name)
     print("R read every value bit for bit.", (HERE / "r_session.txt").read_text().strip())
     return 0
 

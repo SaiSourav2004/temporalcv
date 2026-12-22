@@ -15,6 +15,7 @@ from temporalcv.diagnostics import (
     InfluenceDiagnostic,
     compute_dm_influence,
 )
+from temporalcv.statistical_tests import dm_test
 
 
 class TestInfluenceDiagnosticsBasic:
@@ -88,6 +89,62 @@ class TestInfluenceDiagnosticsBasic:
         # With threshold=2σ, expect ~5% flagged at most
         flag_rate = result.n_high_influence_obs / n
         assert flag_rate < 0.15, f"Too many flags ({flag_rate:.1%}) for random normal errors"
+
+
+class TestTheObservationScoresUseTheVarianceOfDMTest:
+    """
+    psi_i = (d_i - mean) / sqrt(n * V), with V the variance of the mean in ``dm_test``.
+
+    Without the Harvey adjustment the DM statistic is mean / sqrt(V), so the scores are
+    (d_i - mean) * DM / (mean * sqrt(n)). Through 2.5.0 the scores used another variance:
+    Bartlett weights, and at h = 1 lags that ``dm_test`` never used.
+    """
+
+    @pytest.mark.parametrize("loss", ["squared", "absolute"])
+    @pytest.mark.parametrize("h", [1, 2, 4])
+    def test_scores_follow_from_the_statistic(self, h: int, loss: str) -> None:
+        rng = np.random.default_rng(5)
+        errors1, errors2 = rng.standard_normal(60), 1.3 * rng.standard_normal(60)
+        d = errors1**2 - errors2**2 if loss == "squared" else np.abs(errors1) - np.abs(errors2)
+
+        scores = compute_dm_influence(errors1, errors2, h=h, loss=loss).observation_influence
+
+        statistic = dm_test(errors1, errors2, h=h, loss=loss, harvey_correction=False).statistic
+        expected = (d - d.mean()) * statistic / (d.mean() * np.sqrt(60))
+        np.testing.assert_allclose(scores, expected, rtol=1e-10, atol=1e-13)
+
+    def test_at_one_step_the_scores_are_standard_scores(self) -> None:
+        rng = np.random.default_rng(5)
+        errors1, errors2 = rng.standard_normal(60), 1.3 * rng.standard_normal(60)
+        d = errors1**2 - errors2**2
+
+        scores = compute_dm_influence(errors1, errors2, h=1).observation_influence
+
+        np.testing.assert_allclose(scores, (d - d.mean()) / d.std(), rtol=1e-12, atol=1e-14)
+
+    def test_scores_where_the_variance_of_2_5_0_was_zero(self) -> None:
+        """
+        A differential of 1.5, -0.5, 1.5, ... at h = 2.
+
+        The Bartlett estimate of 2.5.0 (divisor n - j) is zero here, so every score was
+        zero, while ``dm_test`` now returns a statistic of 14.25. The deviations are
+        1 and -1, and V * n is 1/30: the scores are sqrt(30) and -sqrt(30).
+        """
+        d = np.tile([1.5, -0.5], 15)
+        errors1, errors2 = np.maximum(d, 0.0), np.maximum(-d, 0.0)
+
+        scores = compute_dm_influence(errors1, errors2, h=2, loss="absolute").observation_influence
+
+        np.testing.assert_allclose(scores, np.sqrt(30.0) * np.tile([1.0, -1.0], 15), rtol=1e-12)
+
+    def test_the_unit_of_the_errors_does_not_matter(self) -> None:
+        rng = np.random.default_rng(5)
+        errors1, errors2 = rng.standard_normal(60), 1.3 * rng.standard_normal(60)
+
+        scores = compute_dm_influence(1e-90 * errors1, 1e-90 * errors2, h=2).observation_influence
+
+        expected = compute_dm_influence(errors1, errors2, h=2).observation_influence
+        np.testing.assert_allclose(scores, expected, rtol=1e-10)
 
 
 class TestInfluenceHorizonParameter:

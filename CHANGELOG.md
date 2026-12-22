@@ -41,6 +41,20 @@ For the three tests delegated to arch, the scripts and their outputs are in
     a statistic of −0.0 with a p-value of 1.0 at `h = n`, and `nan` above it.
   - The warning about a long horizon is now worded for the horizon: it fires, as before,
     when `h − 1` exceeds a quarter of the observations.
+  - `h` must be a whole number. `2.0` and NumPy integers are accepted and become an `int`
+    (`np.int8(100)` with 300 observations raised `OverflowError`); `2.5`, `nan` and `inf`
+    raise `ValueError`, and a string raises `TypeError` naming `h`. Release 2.5.0 returned a
+    statistic of `nan` for `h=nan`, and with `variance_method="self_normalized"` accepted
+    any of them.
+  - Errors whose loss is not finite raise `ValueError` (squares overflow above about 1e154).
+    Release 2.5.0 returned `nan` for the statistic and for the p-value.
+- **`compute_dm_influence` divides its observation scores by the variance of `dm_test`.**
+  Through 2.5.0 it used Bartlett weights, and at `h = 1` lags up to `4·(n/100)^(2/9)`, which
+  `dm_test` never used. The scores of one call all change by the same factor, so the same
+  observations are flagged, except where the old variance was zero and nothing was flagged:
+  for a differential of 1.5, −0.5, 1.5, … (30 values) at `h = 2` every score was 0, and is now
+  ±5.477. Without the Harvey adjustment, score *i* is
+  `(d_i − mean) · DM / (mean · sqrt(n))`.
 
 - **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
   names the extra. They have no in-house fallback: a fallback would be a second implementation
@@ -148,6 +162,19 @@ For the three tests delegated to arch, the scripts and their outputs are in
   from −1.600552 to −1.506784, from 0.397471 to 0.373711 and from −1.058412 to −0.938788.
   With few observations for each step of the horizon the test is still too liberal (0.105 to
   0.121 at n = 50 and h = 8); the docstring carries the table.
+  `variance_method="self_normalized"` does not repair that (0.066 to 0.101 in the same cells,
+  10,000 samples each, and 0.39 against 0.16 at n = 30 and h = 29), and the texts that
+  recommended it for long horizons no longer do.
+- **`dm_test` on a loss differential that is constant and not zero** returned a statistic of
+  the order of 1e16 with a p-value of 0 when the constant was not a binary fraction (errors
+  of 0.1 against 0: 1.94e16 at `h = 1`). The mean, once rounded, differed from the values in
+  the last bit, and that passed for variation. It now warns and returns `nan` with a p-value
+  of 1.0, as it did for a differential of zero. Both variance methods.
+- **`dm_test` in very small or very large units.** The statistic does not depend on the
+  unit of the errors, and now neither does the result: the loss differential is divided by a
+  power of two before any product is taken. With squared loss, errors of 1 and 2 against 1
+  at `h = 2`, multiplied by 1e-81, gave `nan` with a p-value of 1.0, and multiplied by 1e77
+  gave `nan` for both. A power of two as the factor now changes no bit of the statistic.
 - **The R reference of `dm_test` was not R's output**
   ([#87](https://github.com/brandon-behring/temporalcv/issues/87); C06 TEST-01, 16 E13). The
   committed CSV held rounded numbers that R does not return for the script's data, and the

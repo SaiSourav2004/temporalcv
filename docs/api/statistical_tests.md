@@ -236,7 +236,8 @@ def dm_test(
 
 **Returns**: `DMTestResult`
 
-**Raises**: `ValueError` if fewer than 30 samples, or if `h` is not below their number
+**Raises**: `ValueError` if fewer than 30 samples, if `h` is not a whole number from 1 to
+below their number, or if a loss is not finite (the square of an error above about 1e154)
 
 **Alternative hypotheses**:
 - `"two-sided"`: Models have different accuracy
@@ -248,7 +249,7 @@ def dm_test(
 | Method | Pros | Cons | When to Use |
 |--------|------|------|-------------|
 | `"hac"` | Higher power | Too liberal with few observations for each step of the horizon; at h > 1 the estimate can be non-positive | Default |
-| `"self_normalized"` | No bandwidth, always positive, less size distortion under strong autocorrelation | Lower power; p-value approximate, with a floor of 0.01 | Uncertain bandwidth, autocorrelated loss differentials |
+| `"self_normalized"` | No bandwidth, always positive | Lower power; p-value approximate, with a floor of 0.01; at h > 1 its measured size is close to that of `"hac"`, not better (below) | When a variance that cannot be negative is wanted |
 
 **The variance at h > 1**:
 
@@ -275,9 +276,20 @@ of them at n = 1,000):
 | 4 | 0.070 to 0.075 | 0.057 to 0.065 | 0.053 to 0.055 | 0.049 to 0.050 |
 | 8 | 0.105 to 0.121 | 0.079 to 0.081 | 0.060 to 0.063 | 0.053 |
 
-The test is too liberal when there are few observations for each step of the horizon. Below
-about 25 observations for each step, prefer `variance_method="self_normalized"` or a
-bootstrap.
+The test is too liberal when there are few observations for each step of the horizon, and
+`variance_method="self_normalized"` does not repair that. In the same designs (10,000 samples
+per cell; `docs/audits/evidence_2.6.0/dm_multistep/sn_size.out`):
+
+| h | n | Observations per step | `"hac"` | `"self_normalized"` |
+|---|---|---|---|---|
+| 4 | 50 | 12.5 | 0.068 to 0.075 | 0.058 to 0.076 |
+| 8 | 100 | 12.5 | 0.075 to 0.081 | 0.058 to 0.070 |
+| 8 | 50 | 6.2 | 0.110 to 0.123 | 0.066 to 0.101 |
+| 12 | 60 | 5 | 0.1429 | 0.1152 |
+| 29 | 30 | 1 | 0.1573 | 0.3855 |
+
+Below about 25 observations for each step, a rejection is weak evidence under either method.
+The statistic does not depend on the unit of the errors.
 
 **Example**:
 
@@ -558,8 +570,9 @@ The two are not equal:
 | Value on the series above, `m = 3` | 0.012220 | 0.012187 |
 | Default number of lags | `floor(4 · (n/100)^(2/9))`, at least 1 | the `"newey_west"` rule of `optimal_bandwidth` |
 
-`dm_test`, `cw_test` and `compute_dm_influence` keep using the first estimator internally
-through 2.x, and raise no warning. Release 3.0.0 moves them to the second.
+`cw_test` keeps using the first estimator internally through 2.x, and raises no warning.
+`dm_test` and `compute_dm_influence` used it through 2.5.0; since 2.6.0 they use the variance
+described under [`dm_test`](#dm_test), which is neither.
 `reality_check_test` and `spa_test` used it through 2.5.0; they are delegated to arch now and
 use neither.
 

@@ -22,10 +22,11 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 
+from temporalcv._optional import arch_scale
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 from temporalcv._validation import check_option
-from temporalcv.statistical_tests import _dm_hac_variance
+from temporalcv.statistical_tests import _dm_variance_of_mean
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -95,7 +96,9 @@ def compute_dm_influence(
 
     1. **Observation-level** (HAC-adjusted influence function):
        - Granular per-observation scores
-       - Formula: ψ_i = (d_i - d̄) / √(HAC_var * n)
+       - Formula: ψ_i = (d_i - d̄) / √(n * V), where V is the variance of the mean
+         that ``dm_test`` uses at the same ``h``. Without the Harvey adjustment the
+         DM statistic is d̄ / √V, so ψ_i = (d_i - d̄) * DM / (d̄ * √n).
        - Best for: Exploratory analysis, identifying specific outliers
 
     2. **Block-level** (Block jackknife):
@@ -115,7 +118,8 @@ def compute_dm_influence(
     errors2 : np.ndarray
         Forecast errors from model 2 (baseline)
     h : int, default=1
-        Forecast horizon. Used for HAC bandwidth and block size.
+        Forecast horizon. The autocovariances up to lag ``h - 1`` enter the
+        variance, as in ``dm_test``, and ``h`` is the block size.
     loss : {"squared", "absolute"}, default="squared"
         Loss function: "squared" for MSE comparison, "absolute" for MAE.
     influence_threshold : float, default=2.0
@@ -139,6 +143,14 @@ def compute_dm_influence(
        block. Through 2.4.1 they were in no block: with ``n = 50`` and ``h = 4``
        an outlier in row 49 flagged all 12 blocks, none of which contained it.
 
+    .. versionchanged:: 2.6.0
+       The observation-level scores are divided by the variance that ``dm_test``
+       uses: unit weights up to lag ``h - 1``, with its Bartlett fallback. Through
+       2.5.0 the weights were Bartlett's, and at ``h = 1`` the lags went up to
+       ``4 * (n / 100) ** (2 / 9)``, which ``dm_test`` never used. Every score of
+       one call changes by the same factor, so the flagged observations are the same,
+       except where the old variance was zero and nothing was flagged.
+
     Example
     -------
     >>> import numpy as np
@@ -156,7 +168,6 @@ def compute_dm_influence(
     See Also
     --------
     dm_test : The test statistic being analyzed.
-    compute_hac_variance : HAC variance used for observation-level influence.
     gap_sensitivity_analysis : Complementary sensitivity diagnostic.
     """
     check_option("loss", loss, ("squared", "absolute"))
@@ -181,14 +192,15 @@ def compute_dm_influence(
     # ==========================================================================
     # Observation-level influence (HAC-adjusted)
     # ==========================================================================
-    # HAC variance with bandwidth = h - 1 (appropriate for h-step forecasts)
-    bandwidth = max(h - 1, 0) if h > 1 else None
-    hac_var = _dm_hac_variance(d, bandwidth=bandwidth)
+    # The variance of the mean that dm_test uses at this horizon, computed as there on
+    # the differential divided by a power of two (the scores do not depend on the unit).
+    scaled = d / arch_scale(float(np.abs(d).max()))
+    var_of_mean, _ = _dm_variance_of_mean(scaled, max(h, 1))
 
-    # Influence function: ψ_i = (d_i - d̄) / √(HAC_var * n)
+    # Influence function: ψ_i = (d_i - d̄) / √(n * V)
     # This measures how much each observation "pulls" the mean
-    if hac_var > 0:
-        obs_influence = (d - d_mean) / np.sqrt(hac_var * n)
+    if var_of_mean > 0:
+        obs_influence = (scaled - np.mean(scaled)) / np.sqrt(var_of_mean * n)
     else:
         # Degenerate case: all d_i are identical
         obs_influence = np.zeros(n)

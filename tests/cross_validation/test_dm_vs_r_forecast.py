@@ -22,6 +22,7 @@ What is asserted
 from __future__ import annotations
 
 import csv
+import itertools
 import warnings
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,18 @@ REFERENCE = Path(__file__).parent / "r_reference"
 AUDIT_DATA = Path(__file__).parents[2] / "docs/audits/2026-12-08/evidence/multistep/data"
 LOSS = {"1": "absolute", "2": "squared"}
 ALTERNATIVE = {"two.sided": "two-sided", "less": "less", "greater": "greater"}
+CASES = {
+    "iid_equal",
+    "model1_better",
+    "ma3_biased",
+    "ma1_n500",
+    "small_n30",
+    "extreme",
+    "alternating",
+    *(f"e1_ds{k}" for k in range(1, 6)),
+}
+# R's p-values go down to 2.4e-48. An absolute bound alone would accept 0 for those.
+P_ABS, P_REL = 1e-15, 1e-9
 
 
 def _read_errors() -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -78,12 +91,23 @@ def _run(row: dict[str, str]) -> Any:
 class TestTheReferenceIsWhatTheTestsAssume:
     """The committed files have the cases, the grid and the provenance stated above."""
 
-    def test_the_grid_is_complete(self) -> None:
-        cells = {(row["case"], row["h"], row["power"], row["alternative"]) for row in ROWS}
+    def test_the_cases_are_the_twelve_named(self) -> None:
+        assert set(ERRORS) == {row["case"] for row in ROWS} == CASES
 
-        assert len(ROWS) == len(cells) == 12 * 4 * 2 * 3
-        assert {row["h"] for row in ROWS} == {"1", "2", "4", "8"}
-        assert set(ERRORS) == {row["case"] for row in ROWS}
+    @pytest.mark.parametrize("case", sorted(CASES))
+    def test_every_case_has_the_whole_grid_once(self, case: str) -> None:
+        """Four horizons, two losses, three alternatives: 24 rows for each case."""
+        cells = [
+            (row["h"], row["power"], row["alternative"]) for row in ROWS if row["case"] == case
+        ]
+
+        assert sorted(cells) == sorted(itertools.product("1248", "12", ALTERNATIVE))
+
+    def test_every_row_says_whether_r_fell_back(self) -> None:
+        """A flag that is neither value would leave its row out of both comparisons."""
+        assert {row["fell_back_to_h1"] for row in ROWS} == {"FALSE", "TRUE"}
+        assert len(ROWS_R_COMPUTED_AT_H) + len(ROWS_R_FELL_BACK) == len(ROWS) == 288
+        assert all(row["fell_back_to_h1"] == "FALSE" for row in ROWS if row["h"] == "1")
 
     def test_every_row_has_the_length_of_its_series(self) -> None:
         assert all(int(row["n"]) == ERRORS[row["case"]][0].size for row in ROWS)
@@ -119,8 +143,9 @@ class TestEqualToRWhereItsVarianceIsPositive:
             warnings.simplefilter("error")  # no fallback, no warning about the horizon
             result = _run(row)
 
+        expected = float(row["pvalue"])
         assert abs(result.statistic - float(row["statistic"])) <= 1e-10
-        assert abs(result.pvalue - float(row["pvalue"])) <= 1e-15
+        assert abs(result.pvalue - expected) <= min(P_ABS, P_REL * expected)
 
     def test_the_rows_above_one_step_are_many(self) -> None:
         assert sum(row["h"] != "1" for row in ROWS_R_COMPUTED_AT_H) == 198
@@ -156,6 +181,10 @@ class TestWhereRsVarianceIsNotPositive:
         with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
             result = _run(row)
 
-        expected = float(row["statistic_bartlett"])
-        assert result.statistic == pytest.approx(expected, rel=1e-10, abs=0.0)
-        assert result.pvalue == pytest.approx(float(row["pvalue_bartlett"]), rel=1e-8, abs=1e-15)
+        # These variances are small differences of large terms: the statistics agree with
+        # R's to 1.2e-13, relatively, and the p-values are held to a relative bound only.
+        expected = float(row["pvalue_bartlett"])
+        assert result.statistic == pytest.approx(
+            float(row["statistic_bartlett"]), rel=1e-10, abs=0.0
+        )
+        assert abs(result.pvalue - expected) <= P_REL * expected

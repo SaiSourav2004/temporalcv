@@ -29,16 +29,22 @@ from scipy import stats
 from temporalcv.statistical_tests import dm_test
 
 
-def exact_statistic(d: list[int], h: int, weights: str = "unit") -> float:
-    """Return the statistic for the integer loss differential ``d``, from exact sums."""
+def exact_long_run(d: list[int], h: int, weights: str = "unit") -> Fraction:
+    """Return the long-run variance of the integer series ``d`` as an exact fraction."""
     n = len(d)
     mean = Fraction(sum(d), n)
     centred = [Fraction(x) - mean for x in d]
     gamma = [sum(centred[t] * centred[t - j] for t in range(j, n)) / n for j in range(h)]
     weight = [Fraction(1) if weights == "unit" else 1 - Fraction(j, h) for j in range(h)]
-    long_run = gamma[0] + 2 * sum(weight[j] * gamma[j] for j in range(1, h))
+    return gamma[0] + 2 * sum(weight[j] * gamma[j] for j in range(1, h))
+
+
+def exact_statistic(d: list[int], h: int, weights: str = "unit") -> float:
+    """Return the statistic for the integer loss differential ``d``, from exact sums."""
+    n = len(d)
     factor = (n + 1 - 2 * h + Fraction(h * (h - 1), n)) / n
-    return float(mean) / math.sqrt(long_run / n) * math.sqrt(factor)
+    long_run = exact_long_run(d, h, weights)
+    return float(Fraction(sum(d), n)) / math.sqrt(long_run / n) * math.sqrt(factor)
 
 
 def errors_with_absolute_loss_differential(d: list[int]) -> tuple[np.ndarray, np.ndarray]:
@@ -52,6 +58,9 @@ def errors_with_absolute_loss_differential(d: list[int]) -> tuple[np.ndarray, np
 PERSISTENT = [3, 4, 2, 1, -1, -2, 0, 2, 5, 4, 3, 1, 0, -2, -3, -1, 1, 2, 4, 3, 1, 0, -1, -2, 0, 1, 3, 5, 4, 2, 0, -1, -2, -1, 1, 2]  # fmt: skip
 # 32 integers that change sign every period, with a mean of 1/4
 ALTERNATING = [3, -2] * 8 + [2, -2] * 8
+# 30 integers with a mean of 1. Centred they are 9, 8, -17 and 27 zeros: the sums of
+# products at lags 0, 1 and 2 are 434, -64 and -153, and 434 - 2 * (64 + 153) is zero.
+ZERO_AT_THREE_STEPS = [10, 9, -16] + [1] * 27
 
 
 class TestTheStatisticWithUnitWeights:
@@ -176,6 +185,164 @@ class TestAVarianceThatIsNotPositive:
         assert math.isnan(result.statistic)
 
 
+class TestALongRunVarianceThatIsExactlyZero:
+    """
+    Rounding must not turn a zero into a divisor of the order of 1e-16.
+
+    Before the sums of products were added ahead of the division by n, this series gave
+    a statistic of 119,106,418 and a p-value of 1.5e-214 at h = 3.
+    """
+
+    def test_the_series_is_what_the_class_says(self) -> None:
+        assert exact_long_run(ZERO_AT_THREE_STEPS, 3) == 0
+        assert exact_long_run(ZERO_AT_THREE_STEPS, 2) == Fraction(51, 5)
+        assert exact_long_run(ZERO_AT_THREE_STEPS, 3, weights="bartlett") == Fraction(74, 9)
+
+    @pytest.mark.parametrize("scale", [1.0, 3.0, 0.1, 1e-9, 7e11])
+    def test_zero_counts_as_not_positive_in_any_unit(self, scale: float) -> None:
+        """1.750676 was computed once with the exact sums above."""
+        e1, e2 = errors_with_absolute_loss_differential(ZERO_AT_THREE_STEPS)
+
+        with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+            result = dm_test(scale * e1, scale * e2, h=3, loss="absolute")
+
+        expected = exact_statistic(ZERO_AT_THREE_STEPS, 3, weights="bartlett")
+        assert expected == pytest.approx(1.750676, abs=5e-7)
+        assert result.statistic == pytest.approx(expected, rel=1e-10)
+
+    def test_one_step_less_is_an_ordinary_case(self) -> None:
+        """At h = 2 the same series has a long-run variance of 51/5: 1.628986."""
+        e1, e2 = errors_with_absolute_loss_differential(ZERO_AT_THREE_STEPS)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = dm_test(e1, e2, h=2, loss="absolute")
+
+        assert exact_statistic(ZERO_AT_THREE_STEPS, 2) == pytest.approx(1.628986, abs=5e-7)
+        assert result.statistic == pytest.approx(exact_statistic(ZERO_AT_THREE_STEPS, 2), rel=1e-12)
+
+
+class TestAConstantDifferentialThatIsNotZero:
+    """
+    One model is worse by the same amount in every period: there is no variance.
+
+    0.1 is not a binary fraction, so the mean of thirty of them is not 0.1 exactly.
+    Through 2.5.0 the difference passed for variation: a statistic of 1.9e16 at h = 1.
+    """
+
+    @pytest.mark.parametrize("variance_method", ["hac", "self_normalized"])
+    @pytest.mark.parametrize("loss", ["absolute", "squared"])
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_no_statistic_and_a_pvalue_of_one(
+        self, h: int, loss: str, variance_method: str
+    ) -> None:
+        with pytest.warns(UserWarning, match="variance is (non-positive|zero)") as caught:
+            result = dm_test(
+                np.full(30, 0.1), np.zeros(30), h=h, loss=loss, variance_method=variance_method
+            )
+
+        assert len(caught) == 1
+        assert math.isnan(result.statistic)
+        assert result.pvalue == 1.0
+        assert result.mean_loss_diff == pytest.approx(0.1 if loss == "absolute" else 0.01)
+
+
+class TestTheUnitOfTheErrors:
+    """The statistic is a ratio: it cannot depend on the unit the errors are in."""
+
+    @pytest.mark.parametrize("exponent", [-500, -200, 200, 500])
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_a_power_of_two_changes_no_bit_with_absolute_loss(self, h: int, exponent: int) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(PERSISTENT)
+        scale = 2.0**exponent
+
+        result = dm_test(scale * e1, scale * e2, h=h, loss="absolute")
+
+        reference = dm_test(e1, e2, h=h, loss="absolute")
+        assert result.statistic == reference.statistic
+        assert result.pvalue == reference.pvalue
+        assert result.mean_loss_diff == scale * reference.mean_loss_diff
+
+    @pytest.mark.parametrize("exponent", [-250, -100, 100, 250])
+    @pytest.mark.parametrize("variance_method", ["hac", "self_normalized"])
+    def test_nor_with_squared_loss(self, variance_method: str, exponent: int) -> None:
+        rng = np.random.default_rng(20261222)
+        e1, e2 = rng.standard_normal(60), 1.2 * rng.standard_normal(60)
+        scale = 2.0**exponent
+
+        result = dm_test(scale * e1, scale * e2, h=2, variance_method=variance_method)
+
+        reference = dm_test(e1, e2, h=2, variance_method=variance_method)
+        assert result.statistic == reference.statistic
+        assert result.pvalue == reference.pvalue
+
+    @pytest.mark.parametrize("scale", [1e-81, 1e77])
+    def test_units_where_the_products_of_2_5_0_overflowed_or_vanished(self, scale: float) -> None:
+        """Release 2.5.0 returned nan for both, with a p-value of nan or of 1.0."""
+        e1, e2 = np.tile([1.0, 2.0], 15), np.ones(30)
+
+        with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+            result = dm_test(scale * e1, scale * e2, h=2)
+        with pytest.warns(UserWarning, match="Bartlett weights are used instead"):
+            reference = dm_test(e1, e2, h=2)
+
+        assert result.statistic == pytest.approx(reference.statistic, rel=1e-12)
+
+    def test_errors_whose_squares_overflow_raise(self) -> None:
+        rng = np.random.default_rng(20261222)
+
+        with pytest.raises(ValueError, match="loss differential is not finite"):
+            dm_test(1e200 * rng.standard_normal(40), rng.standard_normal(40))
+
+    def test_the_same_errors_with_absolute_loss_do_not(self) -> None:
+        rng = np.random.default_rng(20261222)
+        e1, e2 = rng.standard_normal(40), rng.standard_normal(40)
+
+        result = dm_test(1e200 * e1, 1e200 * e2, loss="absolute")
+
+        assert result.statistic == pytest.approx(
+            dm_test(e1, e2, loss="absolute").statistic, rel=1e-12
+        )
+
+
+class TestTheHorizonIsAWholeNumber:
+    @pytest.mark.parametrize("variance_method", ["hac", "self_normalized"])
+    @pytest.mark.parametrize("h", [float("nan"), 2.5, float("inf")])
+    def test_a_fraction_or_a_non_number_raises(self, h: float, variance_method: str) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(PERSISTENT)
+
+        with pytest.raises(ValueError, match="Horizon h must be a whole number"):
+            dm_test(e1, e2, h=h, loss="absolute", variance_method=variance_method)
+
+    @pytest.mark.parametrize("h", ["2", None, [2], np.bool_(True)])
+    def test_what_is_not_a_number_raises_a_type_error(self, h: object) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(PERSISTENT)
+
+        with pytest.raises(TypeError, match="Horizon h must be a whole number"):
+            dm_test(e1, e2, h=h, loss="absolute")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("h", [3.0, np.int8(3), np.float32(3.0)])
+    def test_a_whole_number_of_another_type_is_that_horizon(self, h: object) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(PERSISTENT)
+
+        result = dm_test(e1, e2, h=h, loss="absolute")  # type: ignore[arg-type]
+
+        assert result.statistic == dm_test(e1, e2, h=3, loss="absolute").statistic
+        assert result.h == 3
+        assert type(result.h) is int
+
+    def test_a_narrow_integer_type_does_not_overflow(self) -> None:
+        """Through 2.5.0 this raised OverflowError: n + 1 does not fit in an int8."""
+        rng = np.random.default_rng(20261222)
+        e1, e2 = rng.standard_normal(300), rng.standard_normal(300)
+
+        with pytest.warns(UserWarning) as caught:
+            result = dm_test(e1, e2, h=np.int8(100))
+
+        assert any("needs 99 autocovariances" in str(w.message) for w in caught)
+        assert math.isfinite(result.statistic)
+
+
 class TestTheHorizonAgainstTheSampleSize:
     @pytest.mark.parametrize("h", [36, 37, 100])
     def test_a_horizon_of_the_sample_size_or_more_raises(self, h: int) -> None:
@@ -190,6 +357,20 @@ class TestTheHorizonAgainstTheSampleSize:
 
         with pytest.warns(UserWarning, match="needs 10 autocovariances, more than n/4"):
             dm_test(e1, e2, h=11, loss="absolute")
+
+    def test_the_warning_prints_a_quarter_of_the_sample_as_it_is(self) -> None:
+        """30 / 4 is 7.5. It was printed as 8, next to "8 autocovariances, more than"."""
+        rng = np.random.default_rng(20261222)
+
+        with pytest.warns(UserWarning, match=r"needs 8 autocovariances, more than n/4 \(7\.5\)"):
+            dm_test(rng.standard_normal(30), rng.standard_normal(30), h=9)
+
+    def test_the_self_normalized_variance_has_no_lags_to_warn_about(self) -> None:
+        e1, e2 = errors_with_absolute_loss_differential(PERSISTENT)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            dm_test(e1, e2, h=11, loss="absolute", variance_method="self_normalized")
 
     def test_the_largest_horizon_without_that_warning(self) -> None:
         """h - 1 = 9 = 36 / 4 is not more than a quarter."""

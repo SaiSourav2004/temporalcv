@@ -73,6 +73,7 @@ References
 from __future__ import annotations
 
 import math
+import numbers
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -473,9 +474,9 @@ def _dm_hac_variance(
 
     Notes
     -----
-    ``cw_test``, ``compute_dm_influence`` and the deprecated
-    ``compute_hac_variance`` use this estimator. ``dm_test`` used it until 2.5.0;
-    it now uses unit weights (``_dm_variance_of_mean``).
+    ``cw_test`` and the deprecated ``compute_hac_variance`` use this estimator.
+    ``dm_test`` and ``compute_dm_influence`` used it until 2.5.0; they now use unit
+    weights (``_dm_variance_of_mean``).
 
     Complexity: O(n × bandwidth)
 
@@ -511,6 +512,52 @@ def _dm_hac_variance(
     return float(variance / n)
 
 
+def _whole_number(value: object, name: str) -> int:
+    """
+    Return ``value`` as an ``int`` when it is a whole number; raise naming ``name`` if not.
+
+    A count that arrives as ``2.0`` or as a NumPy integer is accepted and becomes a
+    Python ``int``, which cannot overflow in later arithmetic as ``np.int8`` can.
+
+    Parameters
+    ----------
+    value : object
+        What the caller passed.
+    name : str
+        The name of the argument, for the message.
+
+    Returns
+    -------
+    int
+        The same number.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a real number.
+    ValueError
+        If it is not finite or has a fractional part.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _whole_number(np.int8(100), "h"), _whole_number(2.0, "h")
+    (100, 2)
+    >>> _whole_number(2.5, "h")
+    Traceback (most recent call last):
+        ...
+    ValueError: h must be a whole number, got 2.5
+    """
+    if not isinstance(value, numbers.Real):
+        raise TypeError(f"{name} must be a whole number, got {type(value).__name__}")
+    if isinstance(value, numbers.Integral):
+        return int(value)
+    as_float = float(value)
+    if not math.isfinite(as_float) or as_float != math.floor(as_float):
+        raise ValueError(f"{name} must be a whole number, got {value!r}")
+    return int(as_float)
+
+
 def _dm_variance_of_mean(d: np.ndarray, h: int) -> tuple[float, bool]:
     """
     Variance of the mean of ``d`` for a comparison of ``h``-step forecasts.
@@ -523,22 +570,30 @@ def _dm_variance_of_mean(d: np.ndarray, h: int) -> tuple[float, bool]:
     Unit weights do not guarantee a positive estimate. When the estimate is not
     positive and ``d`` varies, the Bartlett weights ``1 - k / h`` are used instead,
     which cannot give a negative one, and the second returned value is ``True``.
-    The caller warns: with those weights the test rejects more often than its level.
+
+    Two details keep rounding from deciding the outcome:
+
+    - The sums of products are added before anything is divided by ``n``. For data
+      that are whole numbers the total is then exact.
+    - A total that is positive but within the rounding error of its terms, at most
+      ``(2h - 1) * n * eps * gamma_0``, counts as not positive. Otherwise a long-run
+      variance that is zero would become a divisor of the order of 1e-16.
 
     Parameters
     ----------
     d : np.ndarray
-        The loss differential, one-dimensional, with more than ``h`` values.
+        The loss differential, one-dimensional, with more than ``h`` values. The
+        caller divides it by a power of two near its largest value, so that no
+        product overflows or underflows.
     h : int
         The forecast horizon, at least 1.
 
     Returns
     -------
     variance : float
-        The estimated variance of ``mean(d)``. Not positive only when ``d`` is
-        constant up to rounding.
+        The estimated variance of ``mean(d)``. Zero when ``d`` is constant.
     used_bartlett_weights : bool
-        Whether the unit weights gave a non-positive estimate.
+        Whether the unit weights gave an estimate that is not positive.
 
     Examples
     --------
@@ -551,15 +606,33 @@ def _dm_variance_of_mean(d: np.ndarray, h: int) -> tuple[float, bool]:
     >>> alternating = np.array([1.0, -1.0, 1.0, -1.0])  # gamma_1 = -3/4: 1 - 6/4 < 0
     >>> _dm_variance_of_mean(alternating, 2)  # Bartlett: (1 - 3/4) over 4
     (0.0625, True)
+
+    The sums of products of ``[3, 2, -5, 0]`` are 38, -4 and -15, and 38 - 8 - 30 is
+    exactly zero: the Bartlett weights give 38 - 2 * (2/3) * 4 - 2 * (1/3) * 15, over 16.
+
+    >>> exact_zero = np.array([4.0, 3.0, -4.0, 1.0])  # mean 1
+    >>> variance, used_bartlett = _dm_variance_of_mean(exact_zero, 3)
+    >>> round(variance * 16 * 3), used_bartlett  # 3 * 38 - 16 - 30 = 68
+    (68, True)
+
+    A constant has no variance, also when its mean is not a binary fraction:
+
+    >>> _dm_variance_of_mean(np.full(30, 0.1), 3)
+    (0.0, False)
     """
     n = d.size
+    if np.ptp(d) == 0.0:
+        return 0.0, False
     centred = d - d.mean()
-    gamma = np.array([np.dot(centred[k:], centred[: n - k]) / n for k in range(h)])
-    long_run = float(gamma[0] + 2.0 * gamma[1:].sum())
-    if long_run > 0.0 or gamma[0] <= 0.0:
-        return long_run / n, False
+    # Element-wise products and NumPy's own sum: np.dot would start the threads of the
+    # linear algebra library at every lag, which costs milliseconds for each call.
+    sums = np.array([float((centred[k:] * centred[: n - k]).sum()) for k in range(h)])
+    total = float(sums[0] + 2.0 * sums[1:].sum())
+    rounding = (2 * h - 1) * n * float(np.finfo(float).eps) * float(sums[0])
+    if total > rounding:
+        return total / (n * n), False
     weights = 1.0 - np.arange(1, h) / h
-    return float(gamma[0] + 2.0 * np.dot(weights, gamma[1:])) / n, True
+    return float(sums[0] + 2.0 * float((weights * sums[1:]).sum())) / (n * n), True
 
 
 def compute_hac_variance(
@@ -859,10 +932,10 @@ def dm_test(
     errors_2 : array-like
         Forecast errors from model 2 (baseline)
     h : int, default=1
-        Forecast horizon, below the number of observations. The errors of an
-        ``h``-step forecast are correlated up to lag ``h - 1``, so the
-        autocovariances of the loss differential up to that lag enter the
-        variance. ``h`` also sets the Harvey adjustment.
+        Forecast horizon: a whole number, at least 1 and below the number of
+        observations. The errors of an ``h``-step forecast are correlated up to
+        lag ``h - 1``, so the autocovariances of the loss differential up to that
+        lag enter the variance. ``h`` also sets the Harvey adjustment.
     loss : {"squared", "absolute"}, default="squared"
         Loss function for comparing forecasts
     alternative : {"two-sided", "less", "greater"}, default="two-sided"
@@ -881,8 +954,8 @@ def dm_test(
           of R's ``forecast::dm.test``. At ``h > 1`` the estimate can be
           non-positive; Bartlett weights are then used, with a warning.
         - "self_normalized": Bandwidth-free, always positive variance [T1].
-          Uses non-standard distribution for p-values. Slightly lower power but
-          more robust size control. Recommended when bandwidth selection is uncertain.
+          Uses non-standard distribution for p-values. It ignores ``h``. At
+          ``h > 1`` its measured size is close to that of "hac" (see Notes).
 
     Returns
     -------
@@ -893,15 +966,19 @@ def dm_test(
     ------
     ValueError
         If inputs are invalid (not one-dimensional, different lengths, NaN,
-        too few observations), or if ``h`` is not below the number of
-        observations.
+        too few observations); if ``h`` is not a whole number, is below 1 or is
+        not below the number of observations; if a loss is not finite (the
+        square of an error above about 1e154 overflows).
+    TypeError
+        If ``h`` is not a number.
 
     Warns
     -----
     UserWarning
-        If ``h - 1`` exceeds a quarter of the observations; if the variance with
-        unit weights is not positive and Bartlett weights are used instead; if
-        the loss differential does not vary.
+        If ``h - 1`` exceeds a quarter of the observations (HAC variance only);
+        if the variance with unit weights is not positive and Bartlett weights
+        are used instead; if the loss differential is constant, in which case
+        the statistic is ``nan`` and the p-value 1.0.
 
     Notes
     -----
@@ -927,7 +1004,13 @@ def dm_test(
     ====  ==============  ==============  ==============  ==============
 
     The test is therefore too liberal when there are few observations for each
-    step of the horizon.
+    step of the horizon. ``variance_method="self_normalized"`` does not repair
+    this. In the same designs (10,000 samples per cell) it rejected in 0.066 to
+    0.101 of samples at h = 8 and n = 50, against 0.110 to 0.123 with the HAC
+    variance, and in 0.39 of samples at h = 29 and n = 30, against 0.16.
+
+    The statistic does not depend on the unit of the errors: the loss differential
+    is divided by a power of two before any product is taken.
 
     .. warning::
 
@@ -945,9 +1028,9 @@ def dm_test(
           negative variance but make the test reject more often. R's
           ``dm.test`` repeats the test at h = 1 in that case.
 
-       3. **Size distortions in small samples**: see the table above. Use
-          ``variance_method="self_normalized"`` or a bootstrap when there are
-          fewer than about 25 observations for each step of the horizon.
+       3. **Size distortions in small samples**: see the table above. With
+          fewer than about 25 observations for each step of the horizon, a
+          rejection is weak evidence under either variance method.
 
        4. **Low power with strong autocorrelation**: When loss differentials are
           highly persistent, the test has low power to detect real differences.
@@ -1029,6 +1112,7 @@ def dm_test(
             f"For n < 30, consider bootstrap-based tests or qualitative comparison."
         )
 
+    h = _whole_number(h, "Horizon h")
     if h < 1:
         raise ValueError(f"Horizon h must be >= 1, got {h}")
     if h >= n:
@@ -1039,20 +1123,35 @@ def dm_test(
     # Compute loss differential
     loss_1: np.ndarray
     loss_2: np.ndarray
-    if loss == "squared":
-        loss_1 = errors_1**2
-        loss_2 = errors_2**2
-    else:  # absolute
-        loss_1 = np.abs(errors_1)
-        loss_2 = np.abs(errors_2)
-
-    d = loss_1 - loss_2  # Positive = model 1 has higher loss (worse)
+    with np.errstate(over="ignore", invalid="ignore"):
+        if loss == "squared":
+            loss_1 = errors_1**2
+            loss_2 = errors_2**2
+        else:  # absolute
+            loss_1 = np.abs(errors_1)
+            loss_2 = np.abs(errors_2)
+        d = loss_1 - loss_2  # Positive = model 1 has higher loss (worse)
+    if not np.all(np.isfinite(d)):
+        raise ValueError(
+            "The loss differential is not finite. The errors are infinite, or so large "
+            "that their loss overflows (squares overflow above about 1e154). "
+            "Rescale the errors."
+        )
     d_bar = float(np.mean(d))
+
+    # The statistic does not depend on the unit of the losses. They are divided by a
+    # power of two near the largest of them, which is exact, so that the squares below
+    # neither overflow nor underflow. A constant differential has no variance: its
+    # mean, once rounded, must not pass for variation.
+    unit = arch_scale(float(np.abs(d).max()))
+    scaled = d / unit
+    scaled_mean = float(np.mean(scaled))
+    constant = bool(np.ptp(d) == 0.0)
 
     # Branch variance computation based on method
     if variance_method == "self_normalized":
         # Self-normalized variance: bandwidth-free, always positive [T1]
-        var_d = compute_self_normalized_variance(d)
+        var_d = 0.0 if constant else compute_self_normalized_variance(scaled)
 
         # Handle degenerate case (constant loss differential)
         if var_d <= 0:
@@ -1077,7 +1176,7 @@ def dm_test(
 
         # Self-normalized DM statistic: sqrt(n) * mean / sqrt(V). V is of the order of
         # the long-run variance, so without sqrt(n) the statistic shrinks like n^(-1/2).
-        dm_stat = np.sqrt(n) * d_bar / np.sqrt(var_d)
+        dm_stat = np.sqrt(n) * scaled_mean / np.sqrt(var_d)
 
         # Use non-standard distribution for p-value [T1]
         # Note: Harvey correction not applicable for self-normalized
@@ -1100,19 +1199,19 @@ def dm_test(
     if h - 1 > n / 4:
         warnings.warn(
             f"DM test: the horizon h={h} needs {h - 1} autocovariances, more than n/4 "
-            f"({n / 4:.0f}) for n={n}. The variance estimate is then unreliable and the "
-            "test rejects more often than its level. Consider a larger sample, a shorter "
-            "horizon, or variance_method='self_normalized'.",
+            f"({n / 4:g}) for n={n}. Each of them then rests on few observations, and "
+            "the test can reject a true hypothesis far more often than its level. "
+            "Consider a larger sample or a shorter horizon.",
             UserWarning,
             stacklevel=2,
         )
 
-    var_d, used_bartlett_weights = _dm_variance_of_mean(d, h)
+    var_d, used_bartlett_weights = _dm_variance_of_mean(scaled, h)
     if used_bartlett_weights:
         warnings.warn(
             f"DM test: the long-run variance with unit weights to lag {h - 1} is not "
-            "positive. Bartlett weights are used instead, which makes the test reject "
-            "more often than its nominal level. variance_method='self_normalized' "
+            "positive. Bartlett weights are used instead; with them the test tends to "
+            "reject more often than its nominal level. variance_method='self_normalized' "
             "cannot give a negative variance.",
             UserWarning,
             stacklevel=2,
@@ -1142,7 +1241,7 @@ def dm_test(
         )
 
     # DM statistic
-    dm_stat = d_bar / np.sqrt(var_d)
+    dm_stat = scaled_mean / np.sqrt(var_d)
 
     # Harvey et al. (1997) small-sample adjustment
     if harvey_correction:
