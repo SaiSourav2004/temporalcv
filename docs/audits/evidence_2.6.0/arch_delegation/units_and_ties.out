@@ -1,0 +1,16 @@
+1. SPA, two models, 200 observations, block 10, 300 draws, seed 1
+   errors x 1: arch statistic 3.15898, consistent p 0.0000 | spa_test statistic 3.15898, p 0.0000
+   errors x 9.31e-10: arch statistic 0.00129922, consistent p 0.0033 | spa_test statistic 3.15898, p 0.0000
+2. Phillips-Perron, a random walk of 30 values
+   series x 1: arch statistic -1.06436, p 0.7311 | pp_test statistic -1.06436, p 0.7311
+   series x 2.22e-16: arch statistic -2.80005e+32, p 0.0000 | pp_test statistic -1.06436, p 0.7311
+3. Ties: absolute loss, 500 observations, 2,000 draws, seed 0
+   observations that are not zero | p, errors x 1 | p, errors x 0.1 | difference
+      2 | 0.3490 | 0.6565 | 0.3075
+      4 | 0.4000 | 0.6100 | 0.2100
+      6 | 0.4140 | 0.5715 | 0.1575
+     10 | 0.4275 | 0.5635 | 0.1360
+     20 | 0.4795 | 0.5500 | 0.0705
+     50 | 0.4665 | 0.5160 | 0.0495
+    100 | 0.4705 | 0.5075 | 0.0370
+    250 | 0.4905 | 0.5200 | 0.0295

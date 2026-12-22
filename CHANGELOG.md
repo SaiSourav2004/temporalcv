@@ -7,10 +7,150 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Numbers change in this release. Each entry gives the old and the new value on a stated case.
+For the three tests delegated to arch, the scripts and their outputs are in
+`docs/audits/evidence_2.6.0/arch_delegation/`.
+
+### Added
+
+- **The `arch` extra: `pip install "temporalcv[arch]"`** (audit of 2026-12-08, C11 EXT-03, option A).
+  It brings arch 9.0 or later, below 10. `spa_test`, `reality_check_test` and `pp_test` are
+  computed by arch from this release and need it; `compute_local_volatility(method="garch")` uses
+  it as before. The `all` extra includes it. The three tests are checked against arch 9: with an
+  arch whose major version is below 9 they raise `ImportError` naming the installed version. arch 8.0.0 returns
+  the same SPA p-values with and without studentization (0.004, 0.004 and 0.448 on one data
+  set, where arch 9.0.0 returns 0.006, 0.006 and 0.008 with it).
+- **`SPATestResult.pvalue_upper`**, Hansen's upper p-value: every model is recentred at zero in
+  the bootstrap. The three p-values are ordered, `pvalue_lower <= pvalue_consistent <= pvalue_upper`.
+  `SPATestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key. It is the last field of the
+  dataclass, so that the ten fields of 2.5.0 keep their positions. A result pickled by 2.5.0
+  loads without the new field: reading it, or printing the result, raises `AttributeError`.
+- **`pp_test(bandwidth=...)`**, the number of lags of the long-run variance. The default is arch's,
+  `12 · (n / 100)^(1/4)` rounded up. `StationarityTestResult.lags_used` reports it (it was 0).
+
+### Changed
+
+- **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
+  names the extra. They have no in-house fallback: a fallback would be a second implementation
+  with other numbers. Through 2.5.0 they ran without arch and returned the numbers under "Fixed".
+- **`spa_test` and `reality_check_test`: the default block length is `max(floor(√n), h)`**; it was
+  `floor(n^(1/3))`. `floor(√n)` is arch's default. With five models on the null and AR(1) errors of
+  coefficient 0, 0.5, 0.8 and 0.9, at 100 and at 500 observations, the SPA's consistent p-value
+  rejected at a nominal 5% in 6.0% to 7.0% of 2,000 data sets with `floor(√n)`, and in 5.6% to
+  13.3% with `floor(n^(1/3))` (the 13.3% at coefficient 0.9 with 100 observations;
+  `docs/audits/evidence_2.6.0/arch_delegation/block_length_rule.py`).
+- **`spa_test` and `reality_check_test`: `h` sets the smallest block length** and no longer a HAC
+  bandwidth. The loss differential of an `h`-step forecast is autocorrelated up to lag `h − 1`, so
+  `block_size` must be an integer from `h` to the number of observations; anything else raises
+  `ValueError`. The variance that studentizes the SPA statistic is the one the stationary
+  bootstrap implies at that block length.
+- **`spa_test` and `reality_check_test` refuse six inputs with `ValueError`** where 2.5.0 returned
+  a number:
+  - a model whose loss differential is constant up to the rounding error of the losses, such
+    as a copy of the benchmark (its standard error was set to 1e-10 without a warning);
+  - a model named `"benchmark"` (it overwrote the benchmark's entry of `mean_losses`);
+  - errors that hold NaN (2.5.0 returned a p-value of 0.000 with a NaN statistic and no warning)
+    or an infinity;
+  - errors in two columns (they were flattened into one series);
+  - `n_bootstrap=0` (the p-value was NaN);
+  - `h` below 1 or above the number of observations (`h=0` was accepted; `h=61` on 60
+    observations returned a statistic of −1.66e10).
+
+  A `model_errors_dict` that is not a mapping raises `TypeError` naming the argument; it raised
+  `AttributeError`. Two more refusals concern sizes that the arithmetic cannot hold:
+  - errors whose largest absolute value is above 1e150, or below 1e-140 with squared loss
+    (1e-280 with absolute loss): the message asks for another unit, since a mean loss could not
+    be returned with all its digits;
+  - a model whose loss differential varies by less than 1e-100 of the largest loss in the data.
+    The spread is measured by the mean absolute deviation. Either another model's losses are
+    that many times larger, or one observation's are; the message names which, and says to test
+    such models apart.
+- **`spa_test`, `reality_check_test` and `pp_test` do not depend on the units of the data.**
+  The errors are divided by a power of two before the loss is taken, the loss differentials and
+  the series of `pp_test` by another before they reach arch; such a division is exact. arch
+  alone compares standard errors with machine epsilon: with errors of the
+  order of 1e-9 its SPA statistic on one data set is 0.0013 where it is 3.159 on the unit scale,
+  and with a random walk of the order of 1e-16 its Phillips–Perron statistic is −2.8e32 where
+  it is −1.064.
+- **`spa_test` and `reality_check_test` warn when bootstrap draws can tie with the statistic**:
+  when a loss differential takes fewer than 20 distinct values, as with 0/1 losses, or is one
+  value in at least 90% of the periods. arch counts a tie as not exceeding the statistic, so the
+  p-value leaves the ties out and can change with the rounding of the data. With a differential
+  of −1, 0 or 1 whose mean is 0, multiplying the errors by 0.1 (which breaks the ties by
+  rounding) moves the p-value by 0.14 when 10 of 500 observations are not zero, and by 0.03 when
+  250 are (`units_and_ties.py`). The two conditions are a heuristic and do not find every data
+  set with ties.
+- **`best_model` is the model with the lowest mean loss**, as the result types document. `spa_test`
+  returned the model with the largest studentized statistic, which can be another one. Two
+  models are compared by the sum of their loss differences period by period, so that neither a
+  large loss which they share nor a benchmark with enormous losses decides the ranking by
+  rounding. `mean_losses` is plain arithmetic on the errors as given.
+- **`pp_test` on a series it cannot test.** NaN or an infinity raises `ValueError` naming `series`
+  (it raised statsmodels' `MissingDataError`). A series that is exactly the trend `regression`
+  removes raises `ValueError`; with `regression="ct"` a straight line returned a statistic of
+  −2.3e14 and a p-value of 0.
+- **Results for a given `random_state` differ from 2.5.0** in `spa_test` and `reality_check_test`:
+  the draws are arch's.
+- **`gate_temporal_boundary` raises `ValueError` for a horizon below 1 or a negative `extra_gap`**
+  ([#134](https://github.com/brandon-behring/temporalcv/issues/134); audit of 2026-12-08, C05
+  CVG-26). The gate added the two numbers and compared. In 2.5.0, for adjacent folds
+  (`train_end_idx=99, test_start_idx=100`), `horizon=5, extra_gap=-5`, `horizon=0` and `horizon=-3`
+  all returned PASS, and `test_start_idx=50, horizon=-100` returned PASS for a test block that
+  starts inside the training rows. They raise now, with the messages the splitters use
+  (`horizon must be >= 1, got 0`; `extra_gap must be >= 0, got -5`).
+  - A value that is not an integer raises as well: `horizon=2.5`, a string, a boolean, `None`.
+    NumPy integers are accepted. For NaN and infinity the message changes from
+    `horizon must be a finite number, got nan.` to `horizon must be an integer, got nan`.
+  - Valid input is judged as before. A test block that starts at or before `train_end_idx` is
+    still a HALT, not an error.
+- **`CrossFitCV.split` raises `ValueError` when the folds do not fit**
+  ([#131](https://github.com/brandon-behring/temporalcv/issues/131); audit of 2026-12-08, C05
+  CVG-04). It yields exactly `n_splits - 1` folds otherwise, the number `get_n_splits()` returns.
+  - `CrossFitCV(n_splits=5, test_size=30)` on 100 rows yielded the test rows 30–59, 60–89 and
+    90–119, where rows 100 to 119 do not exist, and `fit_predict` failed with `IndexError`. It
+    raises now: `n_splits` folds of `test_size` rows must fit (`Need at least 150 samples`).
+    With `test_size=24` it yielded a last fold of 4 rows; that raises too (120 rows needed).
+  - `CrossFitCV(n_splits=5, extra_gap=25)` on 100 rows skipped fold 1, whose training rows the
+    gap had used up, and yielded 3 folds while `get_n_splits()` said 4. It raises now, naming
+    the fold and the 130 rows needed. A gap of 19 rows, one less than the fold, still fits.
+  - `get_n_splits(X)` and `get_fold_indices(X)` raise for the same configurations;
+    `get_n_splits(X, strict=False)` returns 0.
+  - Unchanged: fold 0 gets no prediction, so `n_splits=5` gives 4 folds; and the last fold takes
+    the rows that remain (`test_size=10` on 100 rows gives folds of 10, 10, 10 and 60 rows).
+
 ### Fixed
 
+- **`spa_test`: the main p-value could not reject, and the statistic was √n too large**
+  ([#81](https://github.com/brandon-behring/temporalcv/issues/81); audit of 2026-12-08, C04 STAT-04
+  and STAT-09, 16 E5). The p-value added each model's observed statistic to its bootstrap draws.
+  The function now returns the p-values of `arch.bootstrap.SPA`; `pvalue` is the consistent one.
+  On the audit's three designs (500 observations, mean block length 10, 10,000 draws):
+
+  | Design | `pvalue` 2.5.0 | `pvalue` now | `statistic` 2.5.0 | `statistic` now |
+  |---|---|---|---|---|
+  | One better model, four equal | 0.5038 | 0.0023 | 87.803 | 3.871 |
+  | One slightly better model, 40 poor | 0.6923 | 0.0468 | 43.769 | 2.051 |
+  | Ten equal models | 0.8339 | 0.4592 | 32.665 | 1.431 |
+
+  At the 5% level it rejected in 0 of 600 data sets with five models on the null, and in 0 of 200
+  with one better model; now in 6.0% and in 70.0%.
+  - `pvalue_consistent` was Hansen's upper p-value with another standard error, and
+    `pvalue_lower` matched none of Hansen's (1.0000 on the second design; now 0.0193).
+  - Two conventions are arch's and differ from Hansen (2005): the standard error is estimated
+    again in each draw, and the statistic is not floored at zero.
+- **`reality_check_test` is White's test** (#81). It was studentized, and studentized again in each
+  draw, with a statistic √n too large. It is now `arch.bootstrap.SPA(studentize=False)`, upper
+  p-value, and the statistic is `max_k √n · mean(d_k)` in the units of the loss. On the second
+  design above: p-value 0.6695, now 0.8650; on the first: statistic 87.803, now 5.662.
+- **`pp_test` is the Phillips–Perron test**
+  ([#93](https://github.com/brandon-behring/temporalcv/issues/93); C04 STAT-20). It was a
+  Dickey–Fuller regression with zero lags and no correction. It is now
+  `arch.unitroot.PhillipsPerron` (Z-tau). On 1,000 unit-root series of 200 values whose differences
+  are AR(1) with coefficient 0.8, it rejected the true unit root in 10.4% of series at 5%; now in
+  2.9%. On one such series: statistic 3.2649 with `lags_used` 0, now 1.2148 with `lags_used` 15.
+- **`GARCHVolatility`: the `ImportError` names the extra** (`pip install 'temporalcv[arch]'`).
 - **The conformance checks check under `python -O`**
-  ([#137](https://github.com/brandon-behring/temporalcv/issues/137); audit of 2026-12-08, 03
+  ([#137](https://github.com/brandon-behring/temporalcv/issues/137); audit of 2026-12-08, C03
   CODE-08). `check_temporal_splitter`, `check_temporal_estimator`, `check_bootstrap_strategy` and
   `check_forecast_adapter` were written with 44 `assert` statements, which `python -O` (and
   `PYTHONOPTIMIZE=1`) removes. In 2.5.0, under `-O`,
@@ -18,7 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run it raised `AssertionError` for the lookahead. Each check is now an `if` test that raises
   `AssertionError` with the same message, so the two runs agree. Nothing changes in a normal run.
 - **`run_benchmark_suite(checkpoint_dir=...)` returns a stored result only for the same run**
-  ([#136](https://github.com/brandon-behring/temporalcv/issues/136); audit of 2026-12-08, 03
+  ([#136](https://github.com/brandon-behring/temporalcv/issues/136); audit of 2026-12-08, C03
   CODE-16). A checkpoint was found by the dataset's name alone.
   - Three synthetic datasets (seeds 0, 1, 2), all named `synthetic_ar1`, with `NaiveAdapter` and a
     new checkpoint directory: 2.5.0 returned the MAE of the first for all three (0.417391,
@@ -37,35 +177,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `save_checkpoint` and `load_checkpoint` gain an optional keyword `key`. Without it they read
     and write as before. `load_checkpoint(path, key=...)` warns and returns `None` for a file with
     another key or none. `list_checkpoints` names each dataset once, in sorted order.
-
-### Changed
-
-- **`gate_temporal_boundary` raises `ValueError` for a horizon below 1 or a negative `extra_gap`**
-  ([#134](https://github.com/brandon-behring/temporalcv/issues/134); audit of 2026-12-08, 05
-  CVG-26). The gate added the two numbers and compared. In 2.5.0, for adjacent folds
-  (`train_end_idx=99, test_start_idx=100`), `horizon=5, extra_gap=-5`, `horizon=0` and `horizon=-3`
-  all returned PASS, and `test_start_idx=50, horizon=-100` returned PASS for a test block that
-  starts inside the training rows. They raise now, with the messages the splitters use
-  (`horizon must be >= 1, got 0`; `extra_gap must be >= 0, got -5`).
-  - A value that is not an integer raises as well: `horizon=2.5`, a string, a boolean, `None`.
-    NumPy integers are accepted. For NaN and infinity the message changes from
-    `horizon must be a finite number, got nan.` to `horizon must be an integer, got nan`.
-  - Valid input is judged as before. A test block that starts at or before `train_end_idx` is
-    still a HALT, not an error.
-- **`CrossFitCV.split` raises `ValueError` when the folds do not fit**
-  ([#131](https://github.com/brandon-behring/temporalcv/issues/131); audit of 2026-12-08, 05
-  CVG-04). It yields exactly `n_splits - 1` folds otherwise, the number `get_n_splits()` returns.
-  - `CrossFitCV(n_splits=5, test_size=30)` on 100 rows yielded the test rows 30–59, 60–89 and
-    90–119, where rows 100 to 119 do not exist, and `fit_predict` failed with `IndexError`. It
-    raises now: `n_splits` folds of `test_size` rows must fit (`Need at least 150 samples`).
-    With `test_size=24` it yielded a last fold of 4 rows; that raises too (120 rows needed).
-  - `CrossFitCV(n_splits=5, extra_gap=25)` on 100 rows skipped fold 1, whose training rows the
-    gap had used up, and yielded 3 folds while `get_n_splits()` said 4. It raises now, naming
-    the fold and the 130 rows needed. A gap of 19 rows, one less than the fold, still fits.
-  - `get_n_splits(X)` and `get_fold_indices(X)` raise for the same configurations;
-    `get_n_splits(X, strict=False)` returns 0.
-  - Unchanged: fold 0 gets no prediction, so `n_splits=5` gives 4 folds; and the last fold takes
-    the rows that remain (`test_size=10` on 100 rows gives folds of 10, 10, 10 and 60 rows).
 
 ## [2.5.0] - 2026-12-21
 

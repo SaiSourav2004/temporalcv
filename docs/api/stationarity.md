@@ -4,7 +4,8 @@ Unit root and stationarity tests with one result type, and a joint ADF + KPSS in
 
 ## Overview
 
-`temporalcv.stationarity` wraps statsmodels' unit root tests and returns a `StationarityTestResult`
+`temporalcv.stationarity` wraps the unit root tests of statsmodels (ADF, KPSS) and of arch
+(Phillips–Perron), and returns a `StationarityTestResult`
 (`statistic`, `pvalue`, `is_stationary`, `test_name`, `lags_used`, `regression`, `critical_values`).
 `check_stationarity` runs ADF and KPSS together and returns a `JointStationarityResult` with a
 `conclusion` and a `recommended_action`.
@@ -15,11 +16,38 @@ Unit root and stationarity tests with one result type, and a joint ADF + KPSS in
 |----------|-----------------|-------|
 | `adf_test` | Unit root (non-stationary) | General purpose |
 | `kpss_test` | Stationary | Complements ADF |
-| `pp_test` | Unit root | Not yet Phillips–Perron: see [Known issues](../known_issues.md). Use `adf_test`, or `arch.unitroot.PhillipsPerron` |
+| `pp_test` | Unit root | Phillips–Perron Z-tau, computed by `arch.unitroot.PhillipsPerron`. Needs the `arch` extra |
 
 Each function takes one series. An array that is not one-dimensional raises `ValueError`; through
 2.4.1 a `(n, 2)` array was flattened into one series of `2n` values. A misspelled `regression`
 raises `ValueError` naming the accepted codes.
+
+## Phillips–Perron
+
+`pp_test` needs arch: `pip install "temporalcv[arch]"`. Without it the function raises `ImportError`
+naming the extra.
+
+The test runs the Dickey–Fuller regression without lagged differences and corrects its t statistic
+with a Newey–West estimate of the long-run variance. `bandwidth` is the number of lags of that
+estimate; the default is arch's, `12 · (n / 100)^(1/4)` rounded up, and the result reports it as
+`lags_used`.
+
+```python
+import numpy as np
+from temporalcv.stationarity import pp_test
+
+rng = np.random.default_rng(42)
+random_walk = np.cumsum(rng.standard_normal(200))
+
+result = pp_test(random_walk)
+print(result.is_stationary, result.lags_used)     # False 15
+print(pp_test(random_walk, bandwidth=4).lags_used)  # 4
+```
+
+Through 2.5.0 `pp_test` returned a Dickey–Fuller test with zero lags and no correction. On 1,000
+unit-root series of 200 values whose differences are AR(1) with coefficient 0.8, that test
+rejected the true unit root in 10.4% of series at a nominal 5%; the Phillips–Perron test rejects
+in 2.9%.
 
 ## Joint Interpretation
 

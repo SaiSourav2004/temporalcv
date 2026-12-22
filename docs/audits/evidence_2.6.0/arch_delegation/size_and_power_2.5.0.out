@@ -1,0 +1,4 @@
+temporalcv 2.5.0
+spa_test, size, five null models: 0.000
+spa_test, power, one better model: 0.000
+pp_test, size, unit root with AR(1) differences: 0.104

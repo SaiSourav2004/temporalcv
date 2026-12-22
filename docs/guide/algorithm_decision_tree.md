@@ -209,7 +209,7 @@ START: Comparing forecast accuracy?
 | Model A vs B (equal) | **DM test** (`dm_test`) | Standard pairwise comparison |
 | Model A vs B (nested) | **CW test** (`cw_test`) | B = A + extra features |
 | Models A, B, C, ... | **Pairwise DM with Holm** (`compare_multiple_models`) | Every pair |
-| Many models vs a benchmark | **Reality Check, SPA** (`reality_check_test`, `spa_test`) | Data-snooping control |
+| Many models vs a benchmark | **Reality Check, SPA** (`reality_check_test`, `spa_test`) | Data-snooping control. Needs the `arch` extra |
 | Conditional | **GW test** (`gw_test`) | Accuracy varies over time |
 | Direction only | **PT test** (`pt_test`) | Sign prediction |
 

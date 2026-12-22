@@ -3,7 +3,10 @@
 Tests invariants of stationarity tests using Hypothesis.
 """
 
+import importlib.util
+
 import numpy as np
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -98,6 +101,10 @@ class TestKPSSInvariants:
         assert np.isfinite(result.statistic)
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("arch") is None,
+    reason="arch is not installed (pip install 'temporalcv[arch]')",
+)
 class TestPPInvariants:
     """Property tests for Phillips-Perron test."""
 

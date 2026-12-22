@@ -1,8 +1,8 @@
 """
 Unit Root and Stationarity Tests.
 
-Provides wrappers around statsmodels unit root tests with unified interface
-and joint interpretation logic.
+Provides wrappers around the unit root tests of statsmodels (ADF, KPSS) and of
+arch (Phillips-Perron) with a unified interface and joint interpretation logic.
 
 Tests
 -----
@@ -37,9 +37,10 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 from statsmodels.tsa.stattools import adfuller, kpss
 
+from temporalcv._optional import arch_scale, import_arch
 from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
-from temporalcv._validation import as_vector, check_option
+from temporalcv._validation import as_vector, check_option, require_finite
 
 
 class StationarityConclusion(Enum):
@@ -286,19 +287,24 @@ def pp_test(
     series: ArrayLike,
     regression: Literal["c", "ct", "n"] = "c",
     alpha: float = 0.05,
+    *,
+    bandwidth: int | None = None,
 ) -> StationarityTestResult:
-    """Phillips-Perron test for unit root.
+    """Phillips-Perron test for a unit root (the Z-tau statistic).
 
     Tests H0: series has a unit root (non-stationary)
     vs   H1: series is stationary
 
-    Similar to ADF but uses Newey-West standard errors to account
-    for serial correlation without adding lagged difference terms.
+    The regression has no lagged differences. Serial correlation is handled by a
+    Newey-West estimate of the long-run variance, which corrects the t statistic of
+    the Dickey-Fuller regression. The computation is that of
+    ``arch.unitroot.PhillipsPerron``, so the function needs the ``arch`` extra
+    (``pip install 'temporalcv[arch]'``).
 
     Parameters
     ----------
     series : array-like
-        Time series data (1D).
+        Time series data (1D). Every value must be finite.
     regression : {'c', 'ct', 'n'}
         Constant and trend order:
         - 'c': constant only (default)
@@ -306,44 +312,86 @@ def pp_test(
         - 'n': no constant, no trend
     alpha : float
         Significance level for is_stationary determination.
+    bandwidth : int, optional
+        Number of lags in the Newey-West estimate of the long-run variance. The
+        default is arch's rule, ``12 * (n / 100) ** (1 / 4)`` rounded up, where
+        ``n`` is the length of the series.
 
     Returns
     -------
     StationarityTestResult
         Test results including statistic, p-value, and stationarity conclusion.
+        ``lags_used`` is the bandwidth of the long-run variance.
+
+    Raises
+    ------
+    ImportError
+        If arch is not installed, or is older than 9.0.
+    ValueError
+        If the series has fewer than 20 values or a value that is not finite, if
+        ``bandwidth`` is negative, not an integer or not below the number of values,
+        or if the series is constant or exactly the trend that ``regression`` removes.
 
     Notes
     -----
     [T1] Phillips & Perron (1988) Biometrika 75(2), 335-346.
-    """
-    from statsmodels.tsa.stattools import adfuller
 
+    Until 2.5.0 this function returned a Dickey-Fuller test with zero lags and no
+    correction. With 200 values and AR(1) differences (coefficient 0.8) that test
+    rejected a true unit root in 9.1% of runs at a nominal 5%, against 2.5% for the
+    Phillips-Perron test (audit of 2026-12-08, finding STAT-20).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(0)
+    >>> white_noise = rng.standard_normal(200)
+    >>> result = pp_test(white_noise)
+    >>> result.test_name, result.is_stationary
+    ('PP', True)
+    >>> random_walk = np.cumsum(rng.standard_normal(200))
+    >>> bool(pp_test(random_walk, bandwidth=4).is_stationary)
+    False
+    """
     check_option("regression", regression, ("c", "ct", "n"))
     arr = as_vector(series, "series", allow_empty=True, allow_nan=True)
 
     if len(arr) < 20:
         raise ValueError(f"Series too short for PP test: n={len(arr)}, need >= 20")
+    require_finite(series=arr)
+    if bandwidth is not None and (
+        isinstance(bandwidth, bool) or not isinstance(bandwidth, (int, np.integer)) or bandwidth < 0
+    ):
+        raise ValueError(f"bandwidth must be a non-negative integer or None, got {bandwidth!r}")
 
-    # PP test is ADF with lags=0 but Newey-West corrected standard errors
-    # statsmodels doesn't have a dedicated PP test, but we can approximate
-    # using ADF with maxlag=0
-    # For a proper PP test, we'd need to implement Newey-West correction
-    # For now, use ADF with maxlag=0 as an approximation
-    result = adfuller(arr, maxlag=0, regression=regression, autolag=None)
-
-    # Without autolag, returns 5 elements (no icbest)
-    pp_stat, pvalue, lags_used, nobs, crit_values = result
-
-    is_stationary = bool(pvalue < alpha)
+    unitroot = import_arch("unitroot", needed_by="pp_test")
+    # The statistic does not depend on the units of the series, but arch's arithmetic
+    # does for values of the order of 1e-16, so the series is divided by a power of two:
+    # first one near its largest absolute value, so that the differences cannot overflow,
+    # then one near its mean absolute change. The divisions are exact; with a constant or
+    # a trend in the regression the statistic still differs from arch's on the raw series
+    # in its last digits.
+    scaled = arr / arch_scale(float(np.abs(arr).max()))
+    scaled = scaled / arch_scale(float(np.abs(np.diff(scaled)).mean()))
+    test = unitroot.PhillipsPerron(
+        scaled,
+        lags=None if bandwidth is None else int(bandwidth),
+        trend=regression,
+        test_type="tau",
+    )
+    # A test that cannot be computed (a constant series, an exact trend, more lags than
+    # values) raises arch's InfeasibleTestException here, which is a ValueError.
+    statistic = float(test.stat)
+    pvalue = float(test.pvalue)
 
     return StationarityTestResult(
-        statistic=float(pp_stat),
-        pvalue=float(pvalue),
-        is_stationary=is_stationary,
+        statistic=statistic,
+        pvalue=pvalue,
+        is_stationary=bool(pvalue < alpha),
         test_name="PP",
-        lags_used=0,  # PP doesn't use lags in the traditional sense
+        lags_used=int(test.lags),
         regression=regression,
-        critical_values={k: float(v) for k, v in crit_values.items()},
+        critical_values={k: float(v) for k, v in test.critical_values.items()},
     )
 
 

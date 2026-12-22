@@ -1,0 +1,5 @@
+temporalcv 2.5.0; has pvalue_upper: False
+D1: spa statistic   32.665  pvalue 0.8339  consistent 0.3763  lower 0.6283  upper nan | rc statistic   32.665  pvalue 0.4339
+D2: spa statistic   87.803  pvalue 0.5038  consistent 0.0000  lower 0.0072  upper nan | rc statistic   87.803  pvalue 0.0011
+D3: spa statistic   43.769  pvalue 0.6923  consistent 0.4975  lower 1.0000  upper nan | rc statistic   43.769  pvalue 0.6695
+pp_test: statistic 3.2649  pvalue 1.0000  lags_used 0

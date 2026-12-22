@@ -255,8 +255,9 @@ RESULT_FACTORIES: list[tuple[str, Callable[[], object]]] = [
         lambda: SPATestResult(
             statistic=2.0,
             pvalue=0.01,
-            pvalue_consistent=0.02,
+            pvalue_consistent=0.01,
             pvalue_lower=0.005,
+            pvalue_upper=0.02,
             best_model="A",
             individual_statistics={"A": 1.0},
             mean_losses={"A": 0.5},
