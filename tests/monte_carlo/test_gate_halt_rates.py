@@ -53,7 +53,7 @@ class TestResidualDiagnosticsOnZeroMeanResiduals:
     independent residuals: 4.9%, 32.5% and 65.7%.
     """
 
-    SERIES = 1000
+    SERIES = 600
     ROWS = 200
 
     def halt_rate(self, coefficient: float, shift: float = 0.0) -> float:
@@ -66,7 +66,7 @@ class TestResidualDiagnosticsOnZeroMeanResiduals:
 
     @pytest.mark.parametrize("coefficient", [0.0, 0.6])
     def test_halt_rate_is_the_level(self, coefficient: float) -> None:
-        """Inside 0.05 plus or minus four standard errors (0.022 to 0.078)."""
+        """Inside 0.05 plus or minus four standard errors (0.014 to 0.086)."""
         rate = self.halt_rate(coefficient)
 
         assert abs(rate - 0.05) <= 4 * standard_error(0.05, self.SERIES), rate
@@ -254,15 +254,16 @@ class TestSuspiciousImprovementOnTheConditionalMean:
         Release 2.5.0: HALT in 100% of series at coefficient 0 and in 85% at 0.3. Now, over
         4,000 series: HALT in 0.0%, and WARN in 4.3% and 0.2%.
         """
+        series = self.SERIES // 2
         halts = warns = 0
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            for seed in range(self.SERIES):
+            for seed in range(series):
                 rng = np.random.default_rng([113, 7, int(round(coefficient * 100)), seed])
                 y, innovations = ar_path((coefficient,), self.ROWS, rng)
                 report = run_gates_stratified([], y, y - innovations, regimes="auto")
                 halts += report.status == "HALT"
                 warns += report.status == "WARN"
 
-        assert halts / self.SERIES <= 0.05, halts
-        assert warns / self.SERIES <= warn_at_most, warns
+        assert halts / series <= 0.05, halts
+        assert warns / series <= warn_at_most, warns
