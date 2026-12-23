@@ -255,6 +255,17 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Fixed
 
+- **Sliding nested cross-validation tunes the model in each outer window**
+  ([#171](https://github.com/brandon-behring/temporalcv/issues/171)).
+  With a 120-row sliding window and three requested inner folds, `NestedWalkForwardCV`
+  previously scored zero folds and selected the first candidate. It now scores all three
+  by expanding the inner training set within the outer window, keeping the forecast gap.
+  Every sliding fit with more than one candidate can therefore select another candidate, so
+  `best_params_`, the outer scores and the refitted model can differ from 2.5.0. The
+  docstring and `SPECIFICATION.md` §5.3 no longer say that `window_type` sets the window of
+  both loops, and the warning for an inner search on fewer folds than requested names the
+  minimum inner training rows instead of `window_size`.
+
 - **`compare_horizons` and `compare_models_horizons` test each horizon on its own errors**
   ([#118](https://github.com/brandon-behring/temporalcv/issues/118); audit of 2026-12-08, 04
   STAT-08). Release 2.5.0 took one pair of error series, or one array per model, and ran the test

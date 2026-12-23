@@ -497,17 +497,63 @@ class TestNestedInnerSearch:
         assert _inner_cv_warnings(model, 200) == []
         assert _inner_folds_scored(model) == [5, 5, 5]
 
-    def test_fewer_than_two_inner_folds_falls_back_as_before(self) -> None:
-        """A sliding outer fold holds ``window_size`` rows, which fit no inner fold."""
+    def test_sliding_outer_window_allows_inner_search(self) -> None:
         model = _nested(window_type="sliding", window_size=50)
+        assert _inner_cv_warnings(model, 200) == []
+        assert _inner_folds_scored(model) == [5, 5, 5]
+
+    @pytest.mark.parametrize(("size", "splits"), [(2, 0), (3, 1)])
+    def test_fewer_than_two_inner_folds_falls_back_as_before(self, size: int, splits: int) -> None:
+        """Reserve one training row and a one-row gap before counting validation rows."""
+        model = _nested(window_type="sliding", window_size=size)
         messages = _inner_cv_warnings(model, 200)
 
-        assert set(messages) == {
-            "Inner CV has only 0 splits. Returning first parameter combination."
-        }
+        assert (
+            messages
+            == [f"Inner CV has only {splits} splits. Returning first parameter combination."] * 3
+        )
+        assert model.best_params_per_fold_ == [{"alpha": 0.01}] * 3
         assert [d.get("warning") for d in model.get_result().inner_cv_results] == [
             "insufficient_inner_splits"
         ] * 3
+
+    @pytest.mark.parametrize(("size", "fitting"), [(4, 0), (5, 1), (6, 2), (7, 3)])
+    def test_sliding_window_at_the_boundary_with_a_gap_of_three(
+        self, size: int, fitting: int
+    ) -> None:
+        """Horizon 2 and extra_gap 1: a window of ``size`` rows holds ``size - 4`` inner folds.
+
+        Each inner fold needs one training row, the gap of 3 and one validation row, so the
+        boundary moves with the whole gap. Three folds are requested.
+        """
+        model = NestedWalkForwardCV(
+            estimator=Ridge(),
+            param_grid={"alpha": [0.01, 100.0]},
+            n_outer_splits=3,
+            n_inner_splits=3,
+            horizon=2,
+            extra_gap=1,
+            window_type="sliding",
+            window_size=size,
+        )
+        messages = _inner_cv_warnings(model, 200)
+
+        if fitting < 2:
+            assert (
+                messages
+                == [f"Inner CV has only {fitting} splits. Returning first parameter combination."]
+                * 3
+            )
+            return
+        if fitting < 3:
+            assert [m.split(":")[0] for m in messages] == [
+                f"Inner CV uses {fitting} of the 3 folds requested"
+            ] * 3
+            assert f"an outer training fold of {size} samples" in messages[0]
+            assert "minimum inner training rows=1)" in messages[0]
+        else:
+            assert messages == []
+        assert _inner_folds_scored(model) == [fitting] * 3
 
 
 class TestGapSensitivity:

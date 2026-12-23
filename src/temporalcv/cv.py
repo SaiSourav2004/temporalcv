@@ -2198,11 +2198,19 @@ class NestedWalkForwardCV:
     horizon : int, default=1
         Forecast horizon. Used to enforce gap >= horizon in both loops.
     extra_gap : int, optional
-        Additional gap between train and test. Defaults to horizon if not specified.
+        Additional gap beyond the horizon. Defaults to zero.
     window_type : {"expanding", "sliding"}, default="expanding"
-        Training window type for both inner and outer loops.
+        Outer training window type. The inner folds always expand inside the
+        outer training fold and keep the gap ``horizon + extra_gap``. Within a
+        sliding window they start at its left edge, so the earliest of ``k``
+        inner folds trains on ``window_size - (horizon + extra_gap) - k`` rows,
+        and the search tunes for a sample smaller than the outer fit's: keep
+        ``n_inner_splits`` small against ``window_size``.
     window_size : int, optional
-        Window size for sliding window mode.
+        Training rows. Required for ``window_type="sliding"``, where every
+        outer training fold holds exactly ``window_size`` rows and an inner
+        fold needs one training row at least. With ``"expanding"``, the
+        minimum number of training rows of every outer and inner fold.
     scoring : str or callable, default="neg_mean_squared_error"
         Scoring metric. Strings map to sklearn scorers. Callables should have
         signature scorer(y_true, y_pred) -> float where higher is better.
@@ -2451,10 +2459,10 @@ class NestedWalkForwardCV:
         """
         # The inner folds have one test row each and are tiled back from the last
         # row of this outer training fold, so k of them fit when the earliest one
-        # has its training rows: n - gap - k >= window_size (1 without one).
-        # WalkForwardCV raises when asked for more folds than fit, so the inner
-        # search asks for those that do.
-        min_train = self.window_size if self.window_size is not None else 1
+        # has its training rows. A sliding outer fold is already exactly
+        # window_size rows long. Requiring that size again leaves no test row.
+        inner_size = None if self.window_type == "sliding" else self.window_size
+        min_train = inner_size if inner_size is not None else 1
         n_fitting = max(0, len(X) - (self.horizon + self.extra_gap) - min_train)
         n_actual_splits = min(self.n_inner_splits, n_fitting)
 
@@ -2472,7 +2480,8 @@ class NestedWalkForwardCV:
                 f"Inner CV uses {n_actual_splits} of the {self.n_inner_splits} folds requested: "
                 f"an outer training fold of {len(X)} samples holds no more "
                 f"(horizon={self.horizon}, extra_gap={self.extra_gap}, "
-                f"window_size={self.window_size}). Reduce n_inner_splits or provide more data.",
+                f"minimum inner training rows={min_train}). Reduce n_inner_splits or the gap, "
+                f"or give the outer training folds more rows.",
                 UserWarning,
                 stacklevel=3,
             )
@@ -2481,8 +2490,8 @@ class NestedWalkForwardCV:
             n_splits=n_actual_splits,
             horizon=self.horizon,
             extra_gap=self.extra_gap,
-            window_type=self.window_type,
-            window_size=self.window_size,
+            window_type="expanding",
+            window_size=inner_size,
             test_size=1,
         )
 

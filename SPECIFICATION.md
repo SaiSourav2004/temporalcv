@@ -482,7 +482,7 @@ Nested CV for unbiased hyperparameter selection per Bergmeir & Benítez (2012), 
 | `n_inner_splits` | 5 | Inner folds for hyperparameter selection |
 | `horizon` | 1 | Forecast horizon (minimum required separation) |
 | `extra_gap` | 0 | Additional separation (total = horizon + extra_gap) |
-| `window_type` | "expanding" | Training window type for both loops |
+| `window_type` | "expanding" | Outer training window type; the inner folds always expand inside the outer training fold, from the left edge of a sliding window (2.6.0, #171) |
 | `refit` | True | Refit best model on all data after CV |
 | Min samples/inner fold | 30 | Bergmeir (2012) recommendation |
 
