@@ -4681,20 +4681,24 @@ class MultiHorizonResult:
     significant_horizons : List[int]
         Horizons where p < alpha
     first_insignificant_horizon : Optional[int]
-        First horizon where significance is lost (predictability horizon)
+        First horizon, in increasing order, where p >= alpha
     best_horizon : int
         Horizon with smallest p-value
     degradation_pattern : str
         "consistent" | "degrading" | "none" | "irregular"
+
+    The tests of the horizons are separate tests, not adjusted for their number. These
+    properties describe their p-values: a horizon where the test does not reject is not
+    evidence that model 1 has lost its advantage there.
 
     Examples
     --------
     >>> import numpy as np
     >>> rng = np.random.default_rng(0)
     >>> n = 200
-    >>> model_errors = rng.normal(0.0, 1.0, n)
-    >>> baseline_errors = rng.normal(0.0, 1.5, n)
-    >>> result = compare_horizons(model_errors, baseline_errors, horizons=(1, 2, 4, 8))
+    >>> model_errors = {h: rng.normal(0.0, 1.0, n) for h in (1, 2, 4, 8)}
+    >>> baseline_errors = {h: rng.normal(0.0, 1.5, n) for h in (1, 2, 4, 8)}
+    >>> result = compare_horizons(model_errors, baseline_errors)
     >>> set(result.significant_horizons).issubset({1, 2, 4, 8})
     True
     >>> result.degradation_pattern in {"consistent", "degrading", "none", "irregular"}
@@ -4729,13 +4733,11 @@ class MultiHorizonResult:
     @property
     def first_insignificant_horizon(self) -> int | None:
         """
-        First horizon where significance is lost.
+        First horizon, in increasing order, where the test does not reject at ``alpha``.
 
-        Returns the first horizon h (in sorted order) where p >= alpha,
-        indicating the "predictability horizon" beyond which the model's
-        advantage disappears.
-
-        Returns None if all horizons are significant (consistent advantage).
+        Not a horizon beyond which model 1 has no advantage: a test that does not reject
+        shows no difference, which a short series or a small advantage also gives.
+        Returns None if the test rejects at every horizon.
         """
         for h in sorted(self.horizons):
             if self.dm_results[h].pvalue >= self.alpha:
@@ -4756,14 +4758,15 @@ class MultiHorizonResult:
         -------
         str
             One of:
-            - "consistent": All horizons significant or all insignificant
-            - "degrading": P-values increase with horizon (advantage fades)
+            - "consistent": All horizons significant
+            - "degrading": p-values increase with the horizon
             - "none": No significant horizons
             - "irregular": Non-monotonic pattern
 
         Notes
         -----
-        "degrading" pattern allows one violation (noise tolerance).
+        "degrading" allows one decrease of the p-value from one horizon to the next. It
+        describes the p-values, which also grow where a horizon has fewer errors.
         """
         sig_horizons = self.significant_horizons
 
@@ -4860,7 +4863,7 @@ class MultiHorizonResult:
 
         first_insig = self.first_insignificant_horizon
         if first_insig is not None:
-            lines.append(f"**Predictability horizon**: h={first_insig}")
+            lines.append(f"**First horizon not significant**: h={first_insig}")
 
         return "\n".join(lines)
 
@@ -4896,12 +4899,12 @@ class MultiModelHorizonResult:
     >>> import numpy as np
     >>> rng = np.random.default_rng(0)
     >>> n = 300
+    >>> scales = {"ARIMA": 1.0, "RF": 1.2, "Naive": 2.0}
     >>> errors = {
-    ...     "ARIMA": rng.normal(0.0, 1.0, n),
-    ...     "RF": rng.normal(0.0, 1.2, n),
-    ...     "Naive": rng.normal(0.0, 2.0, n),
+    ...     name: {h: rng.normal(0.0, scale, n) for h in (1, 4, 12)}
+    ...     for name, scale in scales.items()
     ... }
-    >>> result = compare_models_horizons(errors, horizons=(1, 4, 12))
+    >>> result = compare_models_horizons(errors)
     >>> sorted(result.best_model_by_horizon)
     [1, 4, 12]
     >>> result.consistent_best is None or result.consistent_best in errors
@@ -4963,10 +4966,122 @@ class MultiModelHorizonResult:
         return "\n".join(lines)
 
 
+def _horizon(value: object) -> int:
+    """
+    ``value`` as a forecast horizon: a whole number, at least 1.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> _horizon(np.int64(4)), _horizon(2.0)
+    (4, 2)
+    >>> _horizon(0)
+    Traceback (most recent call last):
+    ...
+    ValueError: All horizons must be >= 1. Got: 0
+    """
+    h = _whole_number(value, "horizon")
+    if h < 1:
+        raise ValueError(f"All horizons must be >= 1. Got: {value!r}")
+    return h
+
+
+def _chosen_horizons(horizons: Sequence[int] | None) -> tuple[int, ...] | None:
+    """
+    The horizons a caller names, checked: none, or distinct horizons, at least one.
+
+    Examples
+    --------
+    >>> _chosen_horizons([4, 1]), _chosen_horizons(None)
+    ((4, 1), None)
+    """
+    if horizons is None:
+        return None
+    if isinstance(horizons, (str, bytes, numbers.Number)):
+        raise TypeError(f"horizons must be a sequence of horizons, such as (4,); got {horizons!r}.")
+    chosen = tuple(_horizon(h) for h in horizons)
+    if not chosen:
+        raise ValueError("horizons cannot be empty")
+    if len(set(chosen)) < len(chosen):
+        raise ValueError(f"horizons names a horizon twice: {chosen}")
+    return chosen
+
+
+def _errors_by_horizon(
+    errors: Mapping[str, Mapping[Any, ArrayLike] | ArrayLike],
+    horizons: Sequence[int] | None,
+    what: str,
+) -> tuple[tuple[int, ...], dict[int, dict[str, ArrayLike]]]:
+    """
+    The horizons to test and, at each, the errors of every model.
+
+    ``errors`` maps the name of each model to its errors: a mapping from each horizon to the
+    errors of the forecasts made that many periods ahead, or one array, the errors of one
+    horizon, which ``horizons`` must then name alone. ``what`` names the errors in messages.
+
+    Raises
+    ------
+    TypeError
+        If the errors of some models are given by horizon and those of others are not, or a
+        horizon is not a whole number.
+    ValueError
+        If one array of errors each is given for several horizons or for none, the mappings
+        hold different horizons or none, or ``horizons`` is empty, names a horizon twice,
+        names one the mappings do not hold, or one below 1.
+
+    Examples
+    --------
+    >>> by_h = _errors_by_horizon({"a": {4: [1.0], 1: [2.0]}, "b": {1: [3.0], 4: [4.0]}}, None, "")
+    >>> by_h[0], by_h[1][4]
+    ((1, 4), {'a': [1.0], 'b': [4.0]})
+    """
+    chosen = _chosen_horizons(horizons)
+    mapped = [name for name, value in errors.items() if isinstance(value, Mapping)]
+    if not mapped:
+        if chosen is None or len(chosen) > 1:
+            named = "none" if chosen is None else f"{len(chosen)}, {chosen}"
+            raise ValueError(
+                f"{what} are one array each, the errors of one horizon, and horizons names "
+                f"{named}. The errors of a forecast differ from one horizon to the next: give "
+                "those of each horizon in a mapping, {1: errors_h1, 4: errors_h4}, or name the "
+                "one horizon of the arrays, horizons=(h,). Release 2.5.0 tested one pair of "
+                "arrays at every horizon (#118)."
+            )
+        arrays_only = {name: cast("ArrayLike", value) for name, value in errors.items()}
+        return chosen, {chosen[0]: arrays_only}
+    if len(mapped) < len(errors):
+        arrays = [name for name in errors if name not in mapped]
+        raise TypeError(
+            f"The errors of {mapped} map horizons to errors and those of {arrays} do not: "
+            "give every model's errors as a mapping from each horizon to its errors."
+        )
+    tables: dict[str, dict[int, ArrayLike]] = {}
+    for name, value in errors.items():
+        table = cast("Mapping[Any, ArrayLike]", value)
+        tables[name] = {_horizon(h): e for h, e in table.items()}
+    first_name, first = next(iter(tables.items()))
+    if not first:
+        raise ValueError(f"The errors of {first_name!r} hold no horizon.")
+    for name, table in tables.items():
+        if set(table) != set(first):
+            raise ValueError(
+                f"The errors of {first_name!r} hold horizons {sorted(first)} and those of "
+                f"{name!r} {sorted(table)}: every model needs errors at the same horizons."
+            )
+    if chosen is None:
+        chosen = tuple(sorted(first))
+    missing = [h for h in chosen if h not in first]
+    if missing:
+        raise ValueError(
+            f"horizons {missing} are not among the horizons of the errors, {sorted(first)}."
+        )
+    return chosen, {h: {name: tables[name][h] for name in tables} for h in chosen}
+
+
 def compare_horizons(
-    errors_1: ArrayLike,
-    errors_2: ArrayLike,
-    horizons: Sequence[int] = (1, 2, 3, 4),
+    errors_1: Mapping[int, ArrayLike] | ArrayLike,
+    errors_2: Mapping[int, ArrayLike] | ArrayLike,
+    horizons: Sequence[int] | None = None,
     *,
     loss: Literal["squared", "absolute"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
@@ -4977,22 +5092,27 @@ def compare_horizons(
     model_2_name: str = "Baseline",
 ) -> MultiHorizonResult:
     """
-    Compare two models across multiple forecast horizons using DM tests.
+    Compare two models at several forecast horizons, with a DM test on the errors of each.
 
-    For each horizon h in `horizons`, runs a DM test with appropriate
-    HAC bandwidth (h-1) to account for MA(h-1) error structure.
+    The errors of forecasts made ``h`` periods ahead differ from those made one period
+    ahead: each horizon has its own errors. ``errors_1[h]`` and ``errors_2[h]`` are those of
+    the two models at horizon ``h``, and the result at ``h`` is
+    ``dm_test(errors_1[h], errors_2[h], h=h)``, whose HAC bandwidth ``h - 1`` allows for the
+    overlap of ``h``-step forecasts.
 
-    Knowledge Tier: [T1] - Applies Diebold-Mariano (1995) methodology
-    with horizon-specific HAC adjustment.
+    Knowledge Tier: [T1] - Diebold and Mariano (1995) at each horizon.
 
     Parameters
     ----------
-    errors_1 : np.ndarray
-        Forecast errors from model 1 (candidate model)
-    errors_2 : np.ndarray
-        Forecast errors from model 2 (baseline model)
-    horizons : Sequence[int], default=(1, 2, 3, 4)
-        Forecast horizons to test. Each h uses HAC bandwidth h-1.
+    errors_1 : mapping of int to array-like, or array-like
+        The errors of model 1 (the candidate) at each horizon, such as
+        ``{1: errors_h1, 4: errors_h4}``. One array is the errors of one horizon, which
+        ``horizons`` names.
+    errors_2 : mapping of int to array-like, or array-like
+        The errors of model 2 (the baseline), at the same horizons.
+    horizons : sequence of int, optional
+        The horizons to test, in the order of the result. By default every horizon of the
+        mappings, in increasing order. With one array each, the one horizon of the arrays.
     loss : {"squared", "absolute"}, default="squared"
         Loss function for DM test
     alternative : {"two-sided", "less", "greater"}, default="two-sided"
@@ -5014,44 +5134,55 @@ def compare_horizons(
     Returns
     -------
     MultiHorizonResult
-        Comprehensive results including per-horizon DM tests and
-        pattern analysis (degradation, predictability horizon)
+        The DM test at each horizon, and descriptions of their p-values.
 
     Raises
     ------
     ValueError
-        If horizons empty, horizons contain non-positive values,
-        or errors are insufficient for DM test
+        If one array each is given with several horizons or none; if the mappings hold
+        different horizons or none; if ``horizons`` is empty, names a horizon twice, or names
+        one the mappings do not hold; if a horizon is below 1; or as ``dm_test`` raises for
+        the errors of a horizon.
+    TypeError
+        If one of ``errors_1`` and ``errors_2`` is a mapping and the other is not, or a
+        horizon is not a whole number.
 
     Examples
     --------
     >>> import numpy as np
     >>> rng = np.random.default_rng(0)
-    >>> n = 200
-    >>> model_errors = rng.normal(0.0, 1.0, n)
-    >>> baseline_errors = rng.normal(0.0, 1.5, n)
-    >>> # Compare model to persistence baseline across horizons
-    >>> result = compare_horizons(
-    ...     model_errors, baseline_errors,
-    ...     horizons=(1, 2, 4, 8, 12),
-    ...     alternative="less",  # Test if model is better
-    ... )
-    >>> set(result.significant_horizons).issubset({1, 2, 4, 8, 12})
+    >>> horizons = (1, 4, 12)
+    >>> model = {h: rng.normal(0.0, 1.0 + 0.05 * h, 200) for h in horizons}
+    >>> baseline = {h: rng.normal(0.0, 1.5, 200) for h in horizons}
+    >>> result = compare_horizons(model, baseline, alternative="less")
+    >>> result.horizons
+    (1, 4, 12)
+    >>> at_4 = dm_test(model[4], baseline[4], h=4, alternative="less")
+    >>> result.dm_results[4].pvalue == at_4.pvalue
     True
-    >>> result.degradation_pattern in {"consistent", "degrading", "none", "irregular"}
+
+    One pair of arrays is the errors of one horizon:
+
+    >>> one = compare_horizons(model[4], baseline[4], horizons=(4,), alternative="less")
+    >>> one.dm_results[4].pvalue == at_4.pvalue
     True
-    >>> isinstance(result.to_markdown(), str) and len(result.to_markdown()) > 0
-    True
+    >>> compare_horizons(model[1], baseline[1], horizons=(1, 4))  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    ValueError: errors_1 and errors_2 are one array each, the errors of one horizon, ...
 
     Notes
     -----
-    **Key use case**: Identify the "predictability horizon" — the forecast
-    horizon beyond which a model's advantage over the baseline disappears.
+    The tests at the several horizons are separate tests, on errors that are usually
+    dependent, since forecasts from neighbouring origins cover the same periods. Their
+    p-values are not adjusted for testing several horizons. A horizon where the test does not
+    reject is not evidence that model 1 has lost its advantage there.
 
-    **Interpretation**:
-    - "degrading" pattern: Model advantage fades with horizon (common)
-    - "consistent" pattern: Model always better or always comparable
-    - "irregular" pattern: Non-monotonic, may indicate overfitting
+    .. versionchanged:: 2.6.0
+       ``errors_1`` and ``errors_2`` map each horizon to its errors, and ``horizons``
+       defaults to their horizons. Release 2.5.0 took one pair of arrays and tested it at
+       every horizon, changing only the bandwidth and the small-sample factor (#118); one
+       pair of arrays now raises unless ``horizons`` names one horizon.
 
     See Also
     --------
@@ -5062,25 +5193,16 @@ def compare_horizons(
     _check_option("loss", loss, _LOSSES)
     _check_option("variance_method", variance_method, _VARIANCE_METHODS)
 
-    errors_1 = as_vector(errors_1, "errors_1", allow_empty=True, allow_nan=True)
-    errors_2 = as_vector(errors_2, "errors_2", allow_empty=True, allow_nan=True)
+    horizons_tuple, by_horizon = _errors_by_horizon(
+        {"errors_1": errors_1, "errors_2": errors_2}, horizons, "errors_1 and errors_2"
+    )
 
-    # Validate horizons
-    horizons_tuple = tuple(horizons)
-    if len(horizons_tuple) == 0:
-        raise ValueError("horizons cannot be empty")
-
-    if any(h < 1 for h in horizons_tuple):
-        raise ValueError(f"All horizons must be >= 1. Got: {horizons_tuple}")
-
-    # Run DM test for each horizon
     dm_results: dict[int, DMTestResult] = {}
     n_per_horizon: dict[int, int] = {}
-
     for h in horizons_tuple:
         result = dm_test(
-            errors_1,
-            errors_2,
+            by_horizon[h]["errors_1"],
+            by_horizon[h]["errors_2"],
             h=h,
             loss=loss,
             alternative=alternative,
@@ -5103,58 +5225,64 @@ def compare_horizons(
 
 
 def compare_models_horizons(
-    errors_dict: dict[str, np.ndarray],
-    horizons: Sequence[int] = (1, 2, 3, 4),
+    errors_dict: Mapping[str, Mapping[int, ArrayLike] | ArrayLike],
+    horizons: Sequence[int] | None = None,
     *,
     loss: Literal["squared", "absolute"] = "squared",
     alpha: float = 0.05,
     harvey_correction: bool = True,
 ) -> MultiModelHorizonResult:
     """
-    Compare multiple models across multiple horizons.
+    Compare several models at several forecast horizons, on the errors of each horizon.
 
-    Combines multi-model comparison (Bonferroni-corrected pairwise DM tests)
-    with multi-horizon analysis. For each horizon h, runs the full
-    multi-model comparison.
+    ``errors_dict[name][h]`` are the errors of model ``name`` at horizon ``h``. At each
+    horizon the result is ``compare_multiple_models`` on the errors of that horizon:
+    pairwise DM tests with Holm's correction.
 
-    Knowledge Tier: [T1] - Applies Diebold-Mariano (1995) with
-    Bonferroni correction at each horizon.
+    Knowledge Tier: [T1] - Diebold and Mariano (1995) with Holm's correction at each horizon.
 
     Parameters
     ----------
-    errors_dict : Dict[str, np.ndarray]
-        Mapping from model name to error array.
-        All arrays must have the same length.
-    horizons : Sequence[int], default=(1, 2, 3, 4)
-        Forecast horizons to test.
+    errors_dict : mapping of str to a mapping of int to array-like, or to array-like
+        For each model, its errors at each horizon, such as
+        ``{"ARIMA": {1: e_h1, 4: e_h4}, "Naive": {1: n_h1, 4: n_h4}}``. Arrays are the errors
+        of one horizon, which ``horizons`` names. At a horizon, every model's errors have
+        the same length.
+    horizons : sequence of int, optional
+        The horizons to test, in the order of the result. By default every horizon of the
+        mappings, in increasing order. With arrays, the one horizon of the arrays.
     loss : {"squared", "absolute"}, default="squared"
         Loss function for DM test.
     alpha : float, default=0.05
-        Significance level (before Bonferroni correction within each horizon).
+        Family-wise significance level of the comparisons at each horizon.
     harvey_correction : bool, default=True
         Apply Harvey et al. (1997) small-sample adjustment.
 
     Returns
     -------
     MultiModelHorizonResult
-        Matrix of multi-model comparisons at each horizon.
+        The multi-model comparison at each horizon.
 
     Raises
     ------
     ValueError
-        If fewer than 2 models or arrays have mismatched lengths.
+        If there are fewer than 2 models; as ``compare_horizons`` raises for the horizons and
+        the errors; or as ``compare_multiple_models`` raises at a horizon.
+    TypeError
+        If the errors of some models are mappings and those of others are not, or a horizon
+        is not a whole number.
 
     Examples
     --------
     >>> import numpy as np
     >>> rng = np.random.default_rng(0)
     >>> n = 300
+    >>> scales = {"ARIMA": 1.0, "RF": 1.2, "Naive": 2.0}
     >>> errors = {
-    ...     "ARIMA": rng.normal(0.0, 1.0, n),
-    ...     "RF": rng.normal(0.0, 1.2, n),
-    ...     "Naive": rng.normal(0.0, 2.0, n),
+    ...     name: {h: rng.normal(0.0, scale, n) for h in (1, 4, 12)}
+    ...     for name, scale in scales.items()
     ... }
-    >>> matrix = compare_models_horizons(errors, horizons=(1, 4, 12))
+    >>> matrix = compare_models_horizons(errors)
     >>> sorted(matrix.best_model_by_horizon)
     [1, 4, 12]
     >>> matrix.consistent_best is None or matrix.consistent_best in errors
@@ -5162,9 +5290,11 @@ def compare_models_horizons(
 
     Notes
     -----
-    **Key insight**: The best model often varies by forecast horizon.
-    Short-term forecasts may favor complex models (RF, LSTM) while
-    long-term forecasts may favor simpler models (ARIMA, naive).
+    The comparisons at the several horizons are not adjusted for their number.
+
+    .. versionchanged:: 2.6.0
+       The errors of each model map each horizon to its errors, and ``horizons`` defaults to
+       their horizons. Release 2.5.0 compared the same errors at every horizon (#118).
 
     See Also
     --------
@@ -5173,33 +5303,25 @@ def compare_models_horizons(
     """
     _check_option("loss", loss, _LOSSES)
 
-    # Validate inputs
     model_names = tuple(errors_dict.keys())
     if len(model_names) < 2:
         raise ValueError(
             f"Need at least 2 models to compare. Got {len(model_names)}. "
             "Use compare_horizons() for two-model comparison."
         )
+    horizons_tuple, by_horizon = _errors_by_horizon(
+        errors_dict, horizons, "The errors of the models"
+    )
 
-    horizons_tuple = tuple(horizons)
-    if len(horizons_tuple) == 0:
-        raise ValueError("horizons cannot be empty")
-
-    if any(h < 1 for h in horizons_tuple):
-        raise ValueError(f"All horizons must be >= 1. Got: {horizons_tuple}")
-
-    # Run multi-model comparison at each horizon
     pairwise_by_horizon: dict[int, MultiModelComparisonResult] = {}
-
     for h in horizons_tuple:
-        result = compare_multiple_models(
-            errors_dict,
+        pairwise_by_horizon[h] = compare_multiple_models(
+            {name: np.asarray(e, dtype=np.float64) for name, e in by_horizon[h].items()},
             h=h,
             alpha=alpha,
             loss=loss,
             harvey_correction=harvey_correction,
         )
-        pairwise_by_horizon[h] = result
 
     return MultiModelHorizonResult(
         horizons=horizons_tuple,

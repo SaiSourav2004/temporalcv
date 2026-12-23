@@ -145,8 +145,8 @@ for h, result in horizon_results.items():
         break
 ```
 
-`compare_horizons()` is not this comparison: it tests one pair of error arrays at several
-bandwidths (see the same tutorial).
+To test the difference at each horizon, pass the errors of each horizon to `compare_horizons()`
+(see the same tutorial).
 
 ### The Horizon-Gap Rule
 
