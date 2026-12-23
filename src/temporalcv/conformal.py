@@ -64,6 +64,7 @@ import logging
 import math
 import warnings
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, ClassVar, cast
 
 import numpy as np
@@ -106,7 +107,8 @@ def _split_conformal_rank(n: int, alpha: float) -> int:
     >>> _split_conformal_rank(10, 0.05)  # exceeds n = 10
     11
     """
-    return max(1, math.ceil((n + 1) * (1 - alpha) - _RANK_TOLERANCE))
+    # float(): a NumPy float16 or float32 alpha would keep the product in its own precision.
+    return max(1, math.ceil((n + 1) * (1 - float(alpha)) - _RANK_TOLERANCE))
 
 
 def _min_calibration_size(alpha: float) -> int:
@@ -120,6 +122,7 @@ def _min_calibration_size(alpha: float) -> int:
     >>> _min_calibration_size(0.05), _min_calibration_size(0.1)
     (19, 9)
     """
+    alpha = float(alpha)
     return max(1, math.ceil((1 - alpha) / alpha - _RANK_TOLERANCE))
 
 
@@ -164,15 +167,84 @@ def _min_signed_calibration_size(alpha: float) -> int:
     """
     Smallest number of residuals for which both signed bounds are finite.
 
-    Both are finite when at least two ranks are left out, ``n + 1 - k >= 2``,
-    which holds exactly when ``n >= 2 / alpha - 1``.
+    Both are finite when at least two ranks are left out, ``n + 1 - k >= 2``. With the
+    tolerance ``tol`` of ``_split_conformal_rank``, ``ceil((n + 1)(1 - alpha) - tol) <= n - 1``
+    holds exactly when ``n >= (2 - tol) / alpha - 1``, so this size and
+    ``_signed_conformal_ranks`` agree. Two finite ranks ``1 <= a < b <= n`` need at least
+    two residuals.
+
+    Parameters
+    ----------
+    alpha : float
+        Miscoverage rate in (0, 1)
+
+    Returns
+    -------
+    int
+        The smallest such number of residuals, at least 2
 
     Examples
     --------
     >>> _min_signed_calibration_size(0.05), _min_signed_calibration_size(0.1)
     (39, 19)
+    >>> _min_signed_calibration_size(0.9)  # residuals 1 and 2 of 2 bound 1/3 of new ones
+    2
     """
-    return max(1, math.ceil(2 / alpha - 1 - _RANK_TOLERANCE))
+    alpha = float(alpha)
+    needed = (2 - _RANK_TOLERANCE) / alpha - 1
+    if not needed < 2.0**53:  # beyond any array; also an overflow to inf
+        return math.ceil(Fraction(2) / Fraction(alpha) - 1)
+    return max(2, math.ceil(needed))
+
+
+def _real_vector(values: ArrayLike, name: str) -> np.ndarray:
+    """
+    ``values`` as a one-dimensional array of finite floats.
+
+    Parameters
+    ----------
+    values : array-like
+        The values to check
+    name : str
+        The argument's name, for the messages
+
+    Returns
+    -------
+    np.ndarray
+        ``values`` as ``float64``
+
+    Raises
+    ------
+    TypeError
+        If ``values`` holds complex numbers, durations or dates, which a cast to float
+        would change.
+    ValueError
+        If ``values`` is not one-dimensional, or holds NaN or an infinity.
+
+    Examples
+    --------
+    >>> _real_vector([1, 2.5], "predictions")
+    array([1. , 2.5])
+    """
+    array = np.asarray(values)
+    if array.dtype.kind in "cmM":
+        raise TypeError(f"{name} must hold real numbers, got dtype {array.dtype}")
+    vector = np.asarray(array, dtype=np.float64)
+    if vector.ndim != 1:
+        raise ValueError(f"{name} must be one-dimensional, got shape {vector.shape}")
+    if not np.all(np.isfinite(vector)):
+        raise ValueError(f"{name} contains NaN or infinite values")
+    return vector
+
+
+class _Deprecated:
+    """The default of a deprecated argument, so that passing ``None`` still warns."""
+
+    def __repr__(self) -> str:
+        return "<deprecated>"
+
+
+_DEPRECATED: Any = _Deprecated()
 
 
 def _split_conformal_quantile(scores: np.ndarray, alpha: float) -> float:
@@ -1236,13 +1308,14 @@ class BootstrapUncertainty:
     ----------
     n_bootstrap : int, optional
         Deprecated since 2.6.0, and without effect: no residuals are drawn.
-        Passing it warns; it will be removed in 3.0.0. A value below 1 still
-        raises ``ValueError``.
+        Passing it, even as ``None``, issues a ``FutureWarning``; it will be removed
+        in 3.0.0. A value below 1 still raises ``ValueError``.
     alpha : float, default=0.05
         Miscoverage rate
     random_state : int, optional
         Deprecated since 2.6.0, and without effect: the intervals involve no
-        randomness. Passing it warns; it will be removed in 3.0.0.
+        randomness. Passing it, even as ``None``, issues a ``FutureWarning``; it
+        will be removed in 3.0.0.
 
     Notes
     -----
@@ -1253,13 +1326,18 @@ class BootstrapUncertainty:
     ``a = (n + 1 - k) // 2`` and ``b = a + k``. With 100 residuals and
     ``alpha=0.05``, ``k = 96`` and the bounds are the 2nd and 98th smallest
     residuals, which cover 96 / 101 = 95.05%. When ``a`` is 0 the lower bound
-    is ``-inf``, and when ``b`` is ``n + 1`` the upper bound is ``inf``; both
+    is ``-inf``, and when ``b`` is ``n + 1`` the upper bound is ``inf``. Both
     bounds are finite from ``n >= 2 / alpha - 1`` (39 residuals at
-    ``alpha=0.05``), and ``fit`` warns below that.
+    ``alpha=0.05``); from ``1 / alpha - 1`` (19) up to that, the lower bound
+    alone is infinite, and below it both are. ``fit`` issues a ``UserWarning``
+    when a bound is infinite.
 
-    The guarantee needs exchangeable residuals. Autocorrelated forecast
-    errors are not exchangeable; for those, see ``AdaptiveConformalPredictor``
-    and ``walk_forward_conformal``.
+    The guarantee needs exchangeable residuals, which the forecast errors of a
+    time series in general are not: errors that drift or cluster break it.
+    ``AdaptiveConformalPredictor`` adjusts its cutoff to the coverage it
+    observes and needs no exchangeability for its long-run coverage;
+    ``walk_forward_conformal`` recalibrates as time passes but keeps the
+    assumption.
 
     .. versionchanged:: 2.6.0
        The bounds were the ``alpha / 2`` and ``1 - alpha / 2`` percentiles of
@@ -1269,7 +1347,9 @@ class BootstrapUncertainty:
        92.45% at 100 (2,000 replications): the draws approach the plain
        percentiles of the residuals, which carry no finite-sample correction.
        The ranks cover 95.05% on that design (#129). The class keeps its name
-       and ``PredictionInterval.method`` stays ``"bootstrap"``.
+       and ``PredictionInterval.method`` stays ``"bootstrap"``; ``n_bootstrap``
+       and ``random_state`` are stored as ``None`` when not given (they defaulted
+       to 10,000 and 42).
 
     Examples
     --------
@@ -1288,9 +1368,9 @@ class BootstrapUncertainty:
 
     def __init__(
         self,
-        n_bootstrap: int | None = None,
+        n_bootstrap: int | None = _DEPRECATED,
         alpha: float = 0.05,
-        random_state: int | None = None,
+        random_state: int | None = _DEPRECATED,
     ):
         """
         Initialize the estimator.
@@ -1304,9 +1384,12 @@ class BootstrapUncertainty:
         random_state : int, optional
             Deprecated, without effect; see the class docstring
         """
-        if n_bootstrap is not None:
-            if n_bootstrap < 1:
-                raise ValueError(f"n_bootstrap must be >= 1, got {n_bootstrap}")
+        if not 0 < alpha < 1:
+            raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+        given_draws = n_bootstrap is not _DEPRECATED
+        if given_draws and n_bootstrap is not None and n_bootstrap < 1:
+            raise ValueError(f"n_bootstrap must be >= 1, got {n_bootstrap}")
+        if given_draws:
             warnings.warn(
                 "n_bootstrap has no effect since temporalcv 2.6.0: the bounds are ranks of "
                 "the calibration residuals, and no residuals are drawn (#129). It will be "
@@ -1314,7 +1397,7 @@ class BootstrapUncertainty:
                 FutureWarning,
                 stacklevel=2,
             )
-        if random_state is not None:
+        if random_state is not _DEPRECATED:
             warnings.warn(
                 "random_state has no effect since temporalcv 2.6.0: the bounds are ranks of "
                 "the calibration residuals, which involve no randomness (#129). It will be "
@@ -1322,12 +1405,10 @@ class BootstrapUncertainty:
                 FutureWarning,
                 stacklevel=2,
             )
-        if not 0 < alpha < 1:
-            raise ValueError(f"alpha must be in (0, 1), got {alpha}")
 
-        self.n_bootstrap = n_bootstrap
+        self.n_bootstrap = n_bootstrap if given_draws else None
         self.alpha = alpha
-        self.random_state = random_state
+        self.random_state = None if random_state is _DEPRECATED else random_state
         self.residuals_: np.ndarray | None = None
 
     def fit(
@@ -1352,23 +1433,21 @@ class BootstrapUncertainty:
 
         Raises
         ------
+        TypeError
+            If an array holds complex numbers, durations or dates.
         ValueError
             If the arrays are not one-dimensional, have different lengths or are
-            empty, or if a value is NaN or infinite.
+            empty, if a value is NaN or infinite, or if a residual overflows.
 
         Warns
         -----
         UserWarning
-            If fewer than ``2 / alpha - 1`` residuals leave a bound infinite.
+            If fewer than ``2 / alpha - 1`` residuals leave a bound infinite. The
+            estimator is fitted only after the warning, so a warning turned into an
+            error leaves it as it was.
         """
-        predictions = np.asarray(predictions, dtype=np.float64)
-        actuals = np.asarray(actuals, dtype=np.float64)
-
-        if predictions.ndim != 1 or actuals.ndim != 1:
-            raise ValueError(
-                "predictions and actuals must be one-dimensional, got shapes "
-                f"{predictions.shape} and {actuals.shape}"
-            )
+        predictions = _real_vector(predictions, "predictions")
+        actuals = _real_vector(actuals, "actuals")
         if len(predictions) != len(actuals):
             raise ValueError(
                 f"predictions ({len(predictions)}) and actuals ({len(actuals)}) "
@@ -1376,20 +1455,18 @@ class BootstrapUncertainty:
             )
         if len(predictions) == 0:
             raise ValueError("fit needs at least one calibration residual, got none")
-        for name, values in (("predictions", predictions), ("actuals", actuals)):
-            if not np.all(np.isfinite(values)):
-                raise ValueError(f"{name} contains NaN or infinite values")
+        with np.errstate(over="ignore"):
+            residuals = actuals - predictions
+        if not np.all(np.isfinite(residuals)):
+            raise ValueError(
+                "actuals - predictions overflows float64; rescale the data before fitting"
+            )
 
-        self.residuals_ = actuals - predictions
-        n_cal = len(self.residuals_)
+        n_cal = len(residuals)
         lower_rank, upper_rank = _signed_conformal_ranks(n_cal, self.alpha)
-        if lower_rank == 0 or upper_rank == n_cal + 1:
+        if lower_rank == 0:  # the upper tail never has fewer ranks than the lower one
             unbounded = (
-                "both bounds are infinite"
-                if lower_rank == 0 and upper_rank == n_cal + 1
-                else "the lower bound is -inf"
-                if lower_rank == 0
-                else "the upper bound is inf"
+                "both bounds are infinite" if upper_rank == n_cal + 1 else "the lower bound is -inf"
             )
             warnings.warn(
                 f"{n_cal} calibration residuals are too few for alpha={self.alpha}: "
@@ -1398,6 +1475,7 @@ class BootstrapUncertainty:
                 UserWarning,
                 stacklevel=2,
             )
+        self.residuals_ = residuals
         return self
 
     def predict_interval(
@@ -1410,22 +1488,34 @@ class BootstrapUncertainty:
         Parameters
         ----------
         predictions : np.ndarray
-            Point predictions
+            Point predictions, one-dimensional and finite
 
         Returns
         -------
         PredictionInterval
             ``predictions`` plus the residuals of ranks ``a`` and ``b``; see the
             class Notes
+
+        Raises
+        ------
+        RuntimeError
+            If the estimator is not fitted.
+        TypeError
+            If ``predictions`` holds complex numbers, durations or dates.
+        ValueError
+            If ``predictions`` is not one-dimensional, or holds NaN or an infinity.
         """
         if self.residuals_ is None:
             raise RuntimeError("Estimator not fitted. Call fit() first.")
 
-        predictions = np.asarray(predictions)
-        residuals = np.sort(self.residuals_)
-        lower_rank, upper_rank = _signed_conformal_ranks(len(residuals), self.alpha)
-        lower_offset = -np.inf if lower_rank == 0 else residuals[lower_rank - 1]
-        upper_offset = np.inf if upper_rank == len(residuals) + 1 else residuals[upper_rank - 1]
+        predictions = _real_vector(predictions, "predictions")
+        n_cal = len(self.residuals_)
+        lower_rank, upper_rank = _signed_conformal_ranks(n_cal, self.alpha)
+        # Two order statistics need a partition, not a sort.
+        finite = [rank - 1 for rank in (lower_rank, upper_rank) if 1 <= rank <= n_cal]
+        ordered = np.partition(self.residuals_, finite) if finite else self.residuals_
+        lower_offset = -np.inf if lower_rank == 0 else float(ordered[lower_rank - 1])
+        upper_offset = np.inf if upper_rank == n_cal + 1 else float(ordered[upper_rank - 1])
 
         return PredictionInterval(
             point=predictions,

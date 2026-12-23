@@ -325,8 +325,8 @@ class TestBootstrapUncertaintyCoverage:
         test = rng.standard_normal((reps, 100))
         covered = np.empty(reps)
         for r in range(reps):
-            interval = BootstrapUncertainty(alpha=alpha).fit(np.zeros(n_cal), cal[r])
-            interval = interval.predict_interval(np.zeros(100))
+            boot = BootstrapUncertainty(alpha=alpha).fit(np.zeros(n_cal), cal[r])
+            interval = boot.predict_interval(np.zeros(100))
             covered[r] = np.mean((test[r] >= interval.lower) & (test[r] <= interval.upper))
         return float(covered.mean()), float(covered.std(ddof=1) / np.sqrt(reps))
 

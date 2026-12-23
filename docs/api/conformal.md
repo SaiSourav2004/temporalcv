@@ -240,9 +240,9 @@ Prediction intervals from the ranks of signed calibration residuals.
 class BootstrapUncertainty:
     def __init__(
         self,
-        n_bootstrap: int | None = None,
+        n_bootstrap: int | None = ...,  # deprecated, without effect
         alpha: float = 0.05,
-        random_state: int | None = None,
+        random_state: int | None = ...,  # deprecated, without effect
     )
 ```
 
@@ -250,36 +250,40 @@ class BootstrapUncertainty:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `n_bootstrap` | `int \| None` | `None` | Deprecated in 2.6.0 and without effect; passing it warns. Removed in 3.0.0 |
+| `n_bootstrap` | `int \| None` | not given | Deprecated in 2.6.0, no effect on the bounds; any value passed, `None` included, issues a `FutureWarning`, and a value below 1 raises `ValueError` as in 2.5.0. Removed in 3.0.0 |
 | `alpha` | `float` | `0.05` | Miscoverage rate |
-| `random_state` | `int \| None` | `None` | Deprecated in 2.6.0 and without effect; passing it warns. Removed in 3.0.0 |
+| `random_state` | `int \| None` | not given | Deprecated in 2.6.0, no effect; any value passed, `None` included, issues a `FutureWarning`. Removed in 3.0.0 |
 
 With `n` calibration residuals `actual - prediction` sorted, the bounds are the
 prediction plus the residuals of ranks `a = (n + 1 - k) // 2` and `b = a + k`,
 where `k = ceil((n + 1)(1 - alpha))` is the rank `SplitConformalPredictor` uses.
-A new exchangeable residual lies between them with probability at least
-`k / (n + 1)`, which is at least `1 - alpha`, and exactly `k / (n + 1)` when
+A new exchangeable residual lies between them, bounds included, with probability at
+least `k / (n + 1)`, which is at least `1 - alpha`, and exactly `k / (n + 1)` when
 residuals cannot tie. With 100 residuals and `alpha=0.05`, the bounds are the 2nd
-and 98th smallest residuals, and cover 96 / 101 = 95.05%. The bounds of
+and 98th smallest residuals, and cover 96 / 101 = 95.05%. When `n + 1 - k` is odd,
+the upper tail leaves out one rank more: here one residual lies below the lower
+bound and two above the upper. The bounds of
 `SplitConformalPredictor` lie at the same distance on both sides of the prediction;
 these follow skewed or biased residuals.
 
-| Residuals | Lower bound | Upper bound |
-|-----------|-------------|-------------|
-| At least `2 / alpha - 1` (39 at `alpha=0.05`) | Residual `a` | Residual `b` |
-| Fewer, with one rank left out | `-inf` | Residual `b` |
-| Fewer, with no rank left out (`k = n + 1`) | `-inf` | `inf` |
+| Residuals `n` | Lower bound | Upper bound |
+|---------------|-------------|-------------|
+| `2 / alpha - 1` or more (39 at `alpha=0.05`) | prediction + residual `a` | prediction + residual `b` |
+| From `1 / alpha - 1` to below `2 / alpha - 1` (19 to 38), where `k = n` | `-inf` | prediction + the largest residual |
+| Below `1 / alpha - 1` (18 or fewer), where `k = n + 1` | `-inf` | `inf` |
 
-`fit` warns when a bound is infinite, and raises `ValueError` for arrays that
-are not one-dimensional or differ in length, for no residuals, and for a NaN or
-infinite value.
+`fit` issues a `UserWarning` when a bound is infinite. It raises `TypeError` for complex numbers,
+durations and dates, and `ValueError` for arrays that are not one-dimensional or
+differ in length, for no residuals, for a NaN or infinite value, and for residuals
+that overflow. `predict_interval` checks its predictions the same way.
 
 **Changed in 2.6.0** ([#129](https://github.com/brandon-behring/temporalcv/issues/129)):
 the bounds were the `alpha / 2` and `1 - alpha / 2` percentiles of `n_bootstrap`
 residuals drawn with replacement for each prediction. Percentiles carry no
 finite-sample correction: with 100 calibration residuals, 100 test points, i.i.d.
 N(0, 1) errors and a 95% target, they covered 94.14% over 2,000 replications at the
-default of 10,000 draws, where the ranks cover 95.13%. The intervals no longer depend
+default of 10,000 draws (92.45% at 100 draws, the default before 2.5.0), where the
+ranks cover 96 / 101 = 95.05% (95.13% in the same simulation). The intervals no longer depend
 on a seed, and a call no longer takes time in proportion to `n_bootstrap`.
 `PredictionInterval.method` is still `"bootstrap"`.
 
@@ -291,7 +295,9 @@ Store the calibration residuals `actuals - predictions`.
 
 ##### `predict_interval(predictions)`
 
-Add the residuals of ranks `a` and `b` to each prediction.
+Add the residuals of ranks `a` and `b` to each prediction. The predictions must be
+one-dimensional and finite: a column of predictions would broadcast against the
+actuals in `PredictionInterval.coverage`.
 
 ---
 

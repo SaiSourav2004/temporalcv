@@ -370,7 +370,8 @@ def demonstrate_conformal_prediction():
    - Aggressive (α=0.20, 80%): When uncertainty tolerance is high
 
 6. COMPARE symmetric and asymmetric intervals
-   - Both carry the split conformal guarantee on exchangeable data
+   - Both carry the split conformal guarantee when calibration and test
+     residuals are exchangeable; walk-forward refits, as here, make it approximate
    - BootstrapUncertainty's bounds follow skewed or biased errors
     """
     )
@@ -390,7 +391,7 @@ def demonstrate_conformal_prediction():
     │ Distribution shift expected     │ Adaptive Conformal               │
     │ Skewed or biased errors         │ BootstrapUncertainty             │
     │ Very limited data (<100)        │ Adaptive with small gamma        │
-    │ Guarantee on i.i.d. data        │ Split or BootstrapUncertainty    │
+    │ Exchangeable residuals          │ Split or BootstrapUncertainty    │
     └─────────────────────────────────────────────────────────────────────┘
     """
     )

@@ -120,17 +120,21 @@ print(f"Coverage: {intervals.coverage(y[cal_end:]):.1%}")
 ```
 
 Each bound is the prediction plus one calibration residual `actual - prediction`. With `n`
-residuals sorted, the bounds are those of ranks `a = (n + 1 - k) // 2` and `b = a + k`, where
-`k = ceil((n + 1)(1 - alpha))` is the rank `SplitConformalPredictor` uses. A new exchangeable
-residual falls between them with probability at least `k / (n + 1)`, the split conformal
-guarantee. Unlike `SplitConformalPredictor`, whose bounds lie at the same distance on both
-sides, these follow skewed or biased errors. Both bounds are finite from `2 / alpha - 1`
-residuals (19 at `alpha=0.10`); with fewer, `fit` warns.
+residuals sorted, the bounds are the `a`-th and `b`-th smallest, `a = (n + 1 - k) // 2` and
+`b = a + k`, where `k = ceil((n + 1)(1 - alpha))` is the rank `SplitConformalPredictor` uses.
+A new exchangeable residual falls between them, bounds included, with probability at least
+`k / (n + 1)`, the split conformal guarantee. Unlike `SplitConformalPredictor`, whose bounds
+lie at the same distance on both sides, these follow skewed or biased errors. Both bounds are
+finite from `2 / alpha - 1` residuals (19 at `alpha=0.10`). With fewer, `a` is 0 and the lower
+bound is `-inf`; below `1 / alpha - 1` residuals (9) the upper bound is `inf` as well. `fit`
+then issues a `UserWarning`, and `mean_width` is infinite.
 
-Before 2.6.0 the bounds were percentiles of residuals drawn with replacement, with no
-finite-sample correction: 94.14% for a 95% target with 100 calibration residuals, where the
-ranks cover 95.13%. `n_bootstrap` and `random_state` no longer have an effect; passing
-either warns, and both will be removed in 3.0.0.
+In 2.5.0 the bounds were percentiles of residuals drawn with replacement (10,000 draws by
+default; 100 before 2.5.0), with no finite-sample correction: 94.14% for a 95% target with
+100 calibration residuals over 2,000 simulated replications, where the ranks cover
+96 / 101 = 95.05% (95.13% in the same simulation). `n_bootstrap` and `random_state` no longer
+have an effect; passing either, even as `None`, issues a `FutureWarning`, and both will be
+removed in 3.0.0.
 
 ---
 
@@ -350,7 +354,7 @@ print(f"Interval score: {interval_score:.4f}")
 |--------|------|------|
 | Split Conformal | Coverage guarantee, simple | Needs separate calibration set |
 | Adaptive Conformal | Handles drift | No finite-sample guarantee |
-| Bootstrap | No distribution assumed | No finite-sample guarantee; time grows with the draws |
+| Bootstrap (`BootstrapUncertainty`) | Split conformal guarantee; follows skewed errors | Needs a calibration set; finite bounds from `2 / alpha - 1` residuals |
 | Bagging | Built-in, time-aware | May undercover |
 
 ---

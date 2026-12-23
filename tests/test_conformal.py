@@ -529,9 +529,11 @@ class TestBootstrapUncertainty:
 
     def test_fit_refuses_arrays_that_are_not_one_dimensional(self) -> None:
         """2.5.0 raised at predict_interval; sorting a 2-D array would mix its rows."""
-        with pytest.raises(ValueError, match=r"one-dimensional, got shapes \(50, 2\)"):
+        with pytest.raises(
+            ValueError, match=r"predictions must be one-dimensional, got shape \(50, 2\)"
+        ):
             BootstrapUncertainty().fit(np.zeros((50, 2)), np.zeros((50, 2)))
-        with pytest.raises(ValueError, match="one-dimensional"):
+        with pytest.raises(ValueError, match="actuals must be one-dimensional"):
             BootstrapUncertainty().fit(np.zeros(50), np.zeros((50, 1)))
 
     def test_fit_refuses_no_residuals(self) -> None:
@@ -568,36 +570,67 @@ class TestBootstrapUncertainty:
                 # The ranks left out are split, the lower tail taking the smaller half.
                 assert lower <= n + 1 - upper <= lower + 1
 
-    def test_the_size_for_finite_bounds_matches_the_ranks(self) -> None:
-        for alpha in (0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5):
-            m = conformal._min_signed_calibration_size(alpha)
-            lower, upper = conformal._signed_conformal_ranks(m, alpha)
-            assert lower >= 1 and upper <= m
-            if m > 1:
-                lower, upper = conformal._signed_conformal_ranks(m - 1, alpha)
-                assert lower == 0 or upper == m
-
     @pytest.mark.parametrize(
-        ("n", "message", "lower_finite", "upper_finite"),
+        "alpha",
         [
-            (10, "both bounds are infinite", False, False),
-            (20, "the lower bound is -inf", False, True),
+            0.01,
+            0.02,
+            0.05,
+            0.1,
+            0.2,
+            0.25,
+            0.3,
+            0.5,
+            0.6,
+            0.9,
+            0.99,
+            1 - 1e-10,
+            0.05 - 1e-11,
+            0.05 + 1e-11,
         ],
     )
+    def test_the_size_for_finite_bounds_matches_the_ranks(self, alpha: float) -> None:
+        """Both bounds are finite at the size, and the lower one is not one residual earlier."""
+        m = conformal._min_signed_calibration_size(alpha)
+        lower, upper = conformal._signed_conformal_ranks(m, alpha)
+        assert m >= 2 and lower >= 1 and upper <= m
+        assert conformal._signed_conformal_ranks(m - 1, alpha)[0] == 0
+
+    def test_the_size_for_a_subnormal_alpha_does_not_overflow(self) -> None:
+        with pytest.warns(UserWarning, match="both bounds are infinite"):
+            BootstrapUncertainty(alpha=1e-310).fit(np.zeros(5), np.arange(5.0))
+        assert conformal._min_signed_calibration_size(1e-310) > 10**309
+
+    def test_a_low_precision_alpha_is_computed_in_double_precision(self) -> None:
+        """In float16, (n + 1) * (1 - alpha) gave the rank -1 at n = 2050 (Codex, PR #192)."""
+        alpha = np.float16(0.0001)
+        assert conformal._signed_conformal_ranks(2050, alpha) == conformal._signed_conformal_ranks(
+            2050, float(alpha)
+        )
+        assert conformal._split_conformal_rank(2050, alpha) <= 2051
+        residuals = np.random.default_rng(3).standard_normal(100)
+        low = BootstrapUncertainty(alpha=np.float32(0.1)).fit(np.zeros(100), residuals)
+        high = BootstrapUncertainty(alpha=float(np.float32(0.1))).fit(np.zeros(100), residuals)
+        np.testing.assert_array_equal(
+            low.predict_interval(np.zeros(1)).lower, high.predict_interval(np.zeros(1)).lower
+        )
+
+    @pytest.mark.parametrize(
+        ("n", "message", "upper"),
+        [(10, "both bounds are infinite", np.inf), (20, "the lower bound is -inf", 20.0)],
+    )
     def test_too_few_residuals_leave_a_bound_infinite_and_warn(
-        self, n: int, message: str, lower_finite: bool, upper_finite: bool
+        self, n: int, message: str, upper: float
     ) -> None:
         """At alpha = 0.05 both bounds are finite from 39 residuals."""
         residuals = np.arange(1.0, n + 1.0)
         with pytest.warns(UserWarning, match=f"{message}. Both bounds are finite from 39"):
             boot = BootstrapUncertainty(alpha=0.05).fit(np.zeros(n), residuals)
 
-        interval = boot.predict_interval(np.zeros(2))
+        interval = boot.predict_interval(np.array([0.0, 5.0]))
 
-        assert np.all(np.isfinite(interval.lower)) == lower_finite
-        assert np.all(np.isfinite(interval.upper)) == upper_finite
-        if upper_finite:
-            np.testing.assert_array_equal(interval.upper, [float(n), float(n)])
+        np.testing.assert_array_equal(interval.lower, [-np.inf, -np.inf])
+        np.testing.assert_array_equal(interval.upper, [upper, upper + 5.0])
 
     def test_thirty_nine_residuals_give_finite_bounds_without_warning(self) -> None:
         with warnings.catch_warnings():
@@ -609,9 +642,77 @@ class TestBootstrapUncertainty:
     def test_bounds_follow_the_asymmetry_of_the_residuals(self) -> None:
         """Right-skewed residuals give a longer upper arm than lower arm."""
         residuals = np.random.default_rng(1).exponential(size=200) - 1.0
-        interval = BootstrapUncertainty(alpha=0.10).fit(np.zeros(200), residuals)
-        interval = interval.predict_interval(np.zeros(1))
+        boot = BootstrapUncertainty(alpha=0.10).fit(np.zeros(200), residuals)
+        interval = boot.predict_interval(np.zeros(1))
         assert interval.upper[0] > 1.5 * -interval.lower[0]
+
+    def test_passing_none_still_warns(self) -> None:
+        """An explicit None, which 2.5.0 accepted, breaks in 3.0.0 like any other value."""
+        with pytest.warns(FutureWarning, match="random_state has no effect"):
+            BootstrapUncertainty(random_state=None)
+        with pytest.warns(FutureWarning, match="n_bootstrap has no effect"):
+            boot = BootstrapUncertainty(None, 0.10)
+        assert (boot.n_bootstrap, boot.alpha) == (None, 0.10)
+
+    def test_a_positional_call_of_2_5_0_still_works(self) -> None:
+        with pytest.warns(FutureWarning, match="n_bootstrap has no effect"):
+            boot = BootstrapUncertainty(100, 0.10)
+        assert (boot.n_bootstrap, boot.alpha) == (100, 0.10)
+
+    def test_an_invalid_alpha_raises_before_any_warning(self) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(ValueError, match="alpha"):
+                BootstrapUncertainty(n_bootstrap=100, alpha=0.0, random_state=1)
+
+    @pytest.mark.parametrize(
+        ("values", "error", "message"),
+        [
+            (np.zeros((3, 1)), ValueError, r"one-dimensional, got shape \(3, 1\)"),
+            (np.float64(1.0), ValueError, r"one-dimensional, got shape \(\)"),
+            (np.array([0.0, np.nan]), ValueError, "NaN or infinite"),
+            (np.array([0.0, np.inf]), ValueError, "NaN or infinite"),
+            (np.array([1j, 2j]), TypeError, "real numbers, got dtype complex128"),
+        ],
+    )
+    def test_predict_interval_checks_its_predictions(self, values, error, message) -> None:
+        """A column of predictions broadcast to a matrix and gave coverage 0.5 for 1.0."""
+        boot = BootstrapUncertainty(alpha=0.05).fit(np.zeros(100), np.zeros(100))
+        with pytest.raises(error, match=message):
+            boot.predict_interval(values)
+
+    def test_fit_refuses_complex_numbers_durations_and_dates(self) -> None:
+        with pytest.raises(TypeError, match="predictions must hold real numbers"):
+            BootstrapUncertainty().fit(np.ones(50) + 1j, np.zeros(50))
+        days = np.arange(50).astype("timedelta64[D]")
+        with pytest.raises(TypeError, match="actuals must hold real numbers"):
+            BootstrapUncertainty().fit(np.zeros(50), days)
+
+    def test_fit_refuses_residuals_that_overflow(self) -> None:
+        with pytest.raises(ValueError, match="overflows float64"):
+            BootstrapUncertainty().fit(np.full(100, -1e308), np.full(100, 1e308))
+
+    def test_tied_residuals_give_tied_bounds(self) -> None:
+        """Constant residuals: both bounds are the constant; a new equal residual is covered."""
+        interval = BootstrapUncertainty(alpha=0.05).fit(np.zeros(100), np.full(100, 0.25))
+        bounds = interval.predict_interval(np.array([1.0]))
+        assert (bounds.lower[0], bounds.upper[0]) == (1.25, 1.25)
+        assert bounds.coverage(np.array([1.25])) == 1.0
+
+    def test_a_warning_made_an_error_leaves_the_estimator_as_it_was(self) -> None:
+        boot = BootstrapUncertainty(alpha=0.05).fit(np.zeros(100), np.arange(100.0))
+        before = boot.residuals_
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            with pytest.raises(UserWarning, match="too few"):
+                boot.fit(np.zeros(10), np.arange(10.0))
+        assert boot.residuals_ is before
+        fresh = BootstrapUncertainty(alpha=0.05)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            with pytest.raises(UserWarning):
+                fresh.fit(np.zeros(10), np.arange(10.0))
+        assert fresh.residuals_ is None
 
     def test_coverage_on_held_out_data(self, calibration_test_split) -> None:
         """One draw of 100 test points (0.82 for a 0.90 target); the Monte Carlo test checks the rate."""
