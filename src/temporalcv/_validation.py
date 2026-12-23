@@ -113,11 +113,17 @@ def require_same_length(**arrays: NDArray[Any]) -> None:
 
 class InvalidOptionError(ValueError, TypeError):
     """
-    A value that a parameter taking a keyword or a value of another type does not take.
+    An invalid option of a parameter that raised ``TypeError`` through 2.5.0.
 
-    A ``ValueError``, as every invalid option has raised since 2.5.0, and a ``TypeError``,
-    which ``block_length`` raised through 2.5.0 for a value that was neither an integer nor
-    ``"auto"``: code that catches either goes on working.
+    A ``ValueError``, as every invalid option of the library raises, and a ``TypeError``,
+    which ``block_length`` of the block bootstrap raised through 2.5.0 for a value that was
+    neither an integer nor ``"auto"``: code that catches either goes on working.
+    ``check_option_or`` raises it only where its caller asks for it.
+
+    Examples
+    --------
+    >>> issubclass(InvalidOptionError, ValueError), issubclass(InvalidOptionError, TypeError)
+    (True, True)
     """
 
 
@@ -127,6 +133,8 @@ def check_option_or(
     allowed: tuple[str, ...],
     otherwise: str,
     types: tuple[type, ...] = (),
+    *,
+    error: type[ValueError] = ValueError,
 ) -> None:
     """
     Check a parameter that takes a keyword or a value of another type.
@@ -134,24 +142,32 @@ def check_option_or(
     Such as ``"auto"`` or an integer. A string must be one of ``allowed``. A
     value that is not a string must be an instance of ``types``; with no
     ``types`` it is left for the caller to check. A ``bool`` is not taken for a
-    number, nor a ``numpy.timedelta64``, which NumPy counts among its integers.
-    ``otherwise`` names the other type in the message.
+    number, nor a ``numpy.timedelta64``, which NumPy counts among its integers,
+    unless ``types`` names them. ``otherwise`` names the other type in the message.
 
     Raises
     ------
-    InvalidOptionError
-        A ``ValueError`` and a ``TypeError``, naming the parameter, the accepted
-        keywords and the other type.
+    ValueError
+        Naming the parameter, the accepted keywords and the other type. It is
+        ``error``, a ``ValueError`` or a subclass: ``InvalidOptionError`` for a
+        parameter that raised ``TypeError`` through 2.5.0.
+
+    Examples
+    --------
+    >>> check_option_or("block_length", 5, ("auto",), "an integer", (int,))
+    >>> check_option_or("block_length", True, ("auto",), "an integer", (int,))
+    Traceback (most recent call last):
+    ...
+    ValueError: block_length must be 'auto' or an integer; got True.
     """
     if isinstance(value, str):
         valid = value in allowed
     else:
-        valid = not types or (
-            isinstance(value, types) and not isinstance(value, (bool, np.timedelta64))
-        )
+        excluded = tuple(kind for kind in (bool, np.timedelta64) if kind not in types)
+        valid = not types or (isinstance(value, types) and not isinstance(value, excluded))
     if not valid:
         accepted = ", ".join(repr(a) for a in allowed)
-        raise InvalidOptionError(f"{name} must be {accepted} or {otherwise}; got {value!r}.")
+        raise error(f"{name} must be {accepted} or {otherwise}; got {value!r}.")
 
 
 def fresh_copy(model: Any) -> Any:

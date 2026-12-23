@@ -53,7 +53,7 @@ series with coefficient 0.9 covered 62%.
   - **Several columns:** the largest length over the columns that vary, a convention [T3]; 1 if
     none varies. **The MAE:** the length of the absolute errors, whose mean it is.
   - **At least 9 rows,** so that the lags searched, to `⌈√n⌉ + 5`, lie inside the series (the R
-    code accepts 9; arch 9.0 refuses fewer than 11), and finite values.
+    code accepts 9; arch 9.0 refuses fewer than 11), at least one column, and finite values.
   - **Scaling.** The series is divided by the power of two above its largest absolute value, which
     changes no autocorrelation. Without it, values near 1e200 overflowed the autocovariances, and
     the length was the upper bound.
@@ -130,13 +130,17 @@ Mean, standard deviation and root mean squared error of `b̂_SB / b_SB` on the s
   twice the table's 1.135; with the first lag of the run, 1.115.
 - **How the published tables rounded, a reading.** Before rounding and below the bound,
   `b̂_SB / b_SB` equals `b̂_CB / b_CB` for every series, since both estimates share `Ĝ` and `ĝ` and
-  differ by the factor `1.5^(1/3)`; the columns "not rounded" of the two tables above differ only
-  at 0.7 and 200 rows, where the bound cuts more circular estimates. The published tables differ
+  differ by the factor `1.5^(1/3)`. The columns "not rounded" of the two tables above differ
+  where the bound cuts an estimate: the bound is the same for both and the optimal lengths are
+  not, so that the bound of 43 rows at 0.7 and 200 rows is 3.28 times `b_CB` and 3.75 times
+  `b_SB`. There it cuts 9 of the 1,000 estimates of each table, and in the other rows none
+  (`pw_table3_branch.out`). The published tables differ
   more (0.959 and 1.142 at 0.1 and 200 rows), and the correction does not say how its
   simulations rounded. The rounding of the authors' R code with `round = TRUE`, the circular
   length up and the stationary one to the closest integer, fits both. Measured in
   standard errors of the difference of two means of 1,000 draws, `√((s₁² + s₂²) / 1000)` with
-  the published standard deviation and ours (`pw_table3_branch.out`): Table 3 lies within 2.1 of
+  the published standard deviation and ours (`ddof = 1`; `pw_table3_branch.out`): Table 3 lies
+  within 2.1 of
   the circular length rounded up in all six rows, and more than 3.3 above the unrounded one and
   the one rounded to the closest integer (the column "rounded" of the output) in five; Table 2 lies within 2.4 of the stationary length rounded to the closest integer in all
   six, and more than 3.0 below the one rounded up in four. This is a reading of the numbers, not a
@@ -179,6 +183,30 @@ Fixed lengths at φ = 0.9 and 200 rows: 0.614 (5), 0.732 (10), 0.768 (15), 0.792
   were not run.
 - The issue measured 92.3%, 87.3% and 57.0% for the default on 300 series; the rows above
   differ from those by 0.7, 1.4 and 1.4 standard errors of the difference.
+
+The gates take the interval of `bootstrap_ci_mae`, the MAE of their errors. On the same series and
+seeds, whether that interval holds the mean absolute value of the process, `√(2/π) / √(1 − φ²)`:
+
+| φ | n | block length | coverage | its standard error | mean length (range) | mean width |
+|---|---|---|---|---|---|---|
+| 0 | 200 | `"auto"` | 0.923 | 0.008 | 5 | 0.163 |
+| 0 | 200 | `"politis_white"` | 0.929 | 0.008 | 1.62 (1–12) | 0.164 |
+| 0.5 | 200 | `"auto"` | 0.918 | 0.009 | 5 | 0.224 |
+| 0.5 | 200 | `"politis_white"` | 0.913 | 0.009 | 3.41 (1–41) | 0.220 |
+| 0.9 | 200 | `"auto"` | 0.740 | 0.014 | 5 | 0.671 |
+| 0.9 | 200 | `"politis_white"` | 0.818 | 0.012 | 13.03 (5–43) | 0.850 |
+| 0 | 800 | `"auto"` | 0.944 | 0.007 | 9 | 0.082 |
+| 0 | 800 | `"politis_white"` | 0.948 | 0.007 | 1.57 (1–8) | 0.083 |
+| 0.5 | 800 | `"auto"` | 0.917 | 0.009 | 9 | 0.116 |
+| 0.5 | 800 | `"politis_white"` | 0.910 | 0.009 | 6.03 (1–41) | 0.115 |
+| 0.9 | 800 | `"auto"` | 0.840 | 0.012 | 9 | 0.416 |
+| 0.9 | 800 | `"politis_white"` | 0.895 | 0.010 | 24.81 (10–50) | 0.495 |
+
+- At 0.9 the estimated length, from the absolute values, covers 7.8 points more than the default
+  with 200 rows and 5.5 more with 800. At 0 and 0.5 the two differ by 0.4 to 0.6 standard
+  errors of the difference.
+- The interval for the MAE misses at 0.9 less often than the one for the mean, with either
+  length; neither reaches its level there.
 
 ## Limits
 

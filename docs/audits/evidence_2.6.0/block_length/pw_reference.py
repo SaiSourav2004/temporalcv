@@ -10,7 +10,8 @@ imported. Run from this folder, with R and the authors' R code saved locally:
     python pw_reference.py ppwR.txt
 
 The script checks the SHA-256 of the R code against that of the copy it was written for, and
-stops before running R where they differ: it runs that file through R's source().
+stops before running R where they differ. R's source() runs the bytes that were checked, copied
+into a temporary folder, not the path given.
 
 The R code is the translation of Andrew Patton's code by C. Parmeter and J. Racine
 (ppw.R v1.47), which Patton, Politis and White (2009) name as the R version of their code.
@@ -30,7 +31,7 @@ Columns:
   where arch is installed (9.0 here), and its relative difference from temporalcv. Two of its
   choices can give another bandwidth M: it divides the sum of products at lag k by the root of
   the sums of squares of the series without its first and without its last k + 1 values, and
-  its K_N is max(5, floor(log10(n))), 5 up to 10**6 rows. Two cannot: it does not look at the
+  its K_N is max(5, floor(log10(n))), 5 below 10**6 rows. Two cannot: it does not look at the
   last run, from lag m_max - K_N + 1, and where it finds no run M is m_max; in both cases the
   R code's M is m_max too, as 2 m-hat is at least m_max. It refuses fewer than 11 rows ("-");
 - "margin": the smallest distance of an absolute autocorrelation, to lag ceil(sqrt(n)) + 5,
@@ -88,6 +89,16 @@ def series() -> dict[str, np.ndarray]:
     }
 
 
+def relative(value: float, reference: float) -> float:
+    """``|value - reference| / |reference|``: 0 where both are equal, infinite where only the
+    reference is 0, and NaN where either is."""
+    if value == reference:
+        return 0.0
+    if reference == 0.0:
+        return math.inf
+    return abs(value - reference) / abs(reference)
+
+
 def margin(x: np.ndarray) -> float:
     n = x.size
     m_max = math.ceil(math.sqrt(n)) + 5
@@ -100,7 +111,8 @@ def margin(x: np.ndarray) -> float:
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit("usage: python pw_reference.py path/to/ppwR.txt")
-    found = hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
+    code = Path(sys.argv[1]).read_bytes()
+    found = hashlib.sha256(code).hexdigest()
     if found != R_CODE_SHA256:
         raise SystemExit(
             f"{sys.argv[1]} has SHA-256 {found}, not that of ppw.R v1.47 ({R_CODE_SHA256}): "
@@ -108,6 +120,8 @@ def main() -> int:
         )
     data = series()
     with tempfile.TemporaryDirectory() as folder:
+        checked = Path(folder) / "ppw.R"  # R runs the bytes that were checked
+        checked.write_bytes(code)
         source, target = Path(folder) / "series.csv", Path(folder) / "r.csv"
         with source.open("w", newline="") as handle:
             writer = csv.writer(handle)
@@ -115,7 +129,7 @@ def main() -> int:
             for name, x in data.items():
                 writer.writerows([name, repr(float(v))] for v in x)
         subprocess.run(
-            ["Rscript", str(HERE / "pw_reference.R"), sys.argv[1], str(source), str(target)],
+            ["Rscript", str(HERE / "pw_reference.R"), str(checked), str(source), str(target)],
             check=True,
         )
         with target.open() as handle:
@@ -136,14 +150,17 @@ def main() -> int:
     for name, x in data.items():
         n = x.size
         largest = math.ceil(min(3 * math.sqrt(n), n / 3))
-        ours = min(bbci._politis_white_estimate(x), largest)
+        estimate = bbci._politis_white_estimate(x)
+        if math.isnan(estimate):  # min() below would take the bound for it
+            raise SystemExit(f"{name}: temporalcv's estimate is not a number")
+        ours = min(estimate, largest)
         theirs = float(r_values[name]["cb"])
-        difference = abs(ours - theirs) / theirs
+        difference = relative(ours, theirs)
         # A difference that is not a number fails: max() would keep the last finite one.
         worst = max(worst, difference) if math.isfinite(difference) else math.inf
         if optimal_block_length is not None and n >= 11:
             value = float(optimal_block_length(x)["circular"].iloc[0])
-            from_arch = abs(value - ours) / ours
+            from_arch = relative(value, ours)
             worst_arch = max(worst_arch, from_arch) if math.isfinite(from_arch) else math.inf
             arch = f"{value:22.15f}{from_arch:18.1e}"
         else:
@@ -156,7 +173,8 @@ def main() -> int:
     print(f"largest relative difference from the R code: {worst:.1e}")
     if optimal_block_length is not None:
         print(f"largest relative difference of arch from temporalcv: {worst_arch:.1e}")
-    return 0 if worst < 1e-12 else 1
+    # arch's differences are reported, and fail only where they are not a finite number
+    return 0 if worst < 1e-12 and math.isfinite(worst_arch) else 1
 
 
 if __name__ == "__main__":

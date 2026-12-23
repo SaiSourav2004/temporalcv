@@ -67,7 +67,7 @@ from numpy.typing import NDArray
 
 from temporalcv._integer import floor_cuberoot
 from temporalcv._serialization import result_to_dict
-from temporalcv._validation import check_option_or
+from temporalcv._validation import InvalidOptionError, check_option_or
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -163,6 +163,29 @@ def compute_block_length(n: int) -> int:
 _POLITIS_WHITE_C = 2.0
 
 
+def _real_numbers(values: Any, name: str) -> NDArray[np.float64]:
+    """
+    ``values`` as an array of floats, refusing complex numbers, durations and dates.
+
+    A cast to float drops the imaginary part of a complex number with only a warning, and
+    reads a duration or a date as a count of its unit.
+
+    Raises
+    ------
+    TypeError
+        If ``values`` holds complex numbers, durations or dates.
+
+    Examples
+    --------
+    >>> _real_numbers([1, 2.5], "data")
+    array([1. , 2.5])
+    """
+    array = np.asarray(values)
+    if array.dtype.kind in "cmM":
+        raise TypeError(f"{name} must hold real numbers, got dtype {array.dtype}.")
+    return np.asarray(array, dtype=np.float64)
+
+
 def _politis_white_block_length(data: NDArray[np.floating]) -> int:
     """
     The block length of Politis and White (2004), as Patton, Politis and White (2009) correct
@@ -201,6 +224,8 @@ def _politis_white_block_length(data: NDArray[np.floating]) -> int:
             "searches the autocorrelations up to lag ceil(sqrt(n)) + 5."
         )
     columns = values.reshape(n, -1)
+    if columns.shape[1] == 0:
+        raise ValueError('block_length="politis_white" needs at least one column, got none.')
     if not np.all(np.isfinite(columns)):
         raise ValueError('block_length="politis_white" needs finite data.')
     largest = math.ceil(min(3 * math.sqrt(n), n / 3))
@@ -301,8 +326,12 @@ def _flat_top_block_length(covariances: NDArray[np.floating], n: int) -> float:
         return 0.0
     if g == 0.0:
         return math.inf
-    # (1.5 (G / g)**2)**(1/3) n**(1/3), without the square, which overflows first
-    return float((1.5 * n) ** (1 / 3) * abs(big_g / g) ** (2 / 3))
+    if abs(big_g) < 1e150 * abs(float(g)):  # the square of G / g is finite
+        return float((1.5 * (big_g / g) ** 2) ** (1 / 3) * n ** (1 / 3))
+    # The same in logarithms, without the quotient or its square, which overflow. The
+    # length is then far above any bound; past e**700, near the largest float, infinite.
+    log_length = (math.log(1.5 * n) + 2.0 * (math.log(abs(big_g)) - math.log(abs(g)))) / 3.0
+    return math.inf if log_length > 700.0 else math.exp(log_length)  # NaN stays NaN
 
 
 def _create_block_indices(
@@ -406,8 +435,11 @@ def moving_block_bootstrap(
         If block_length is neither an integer nor one of "auto" and "politis_white". This
         error is also a ``TypeError``, which release 2.5.0 raised for such a value, though it
         took ``True`` for 1
-        If block_length is "politis_white" and data has fewer than 9 rows, or a value
-        that is not finite
+        If block_length is "politis_white" and data has fewer than 9 rows, no column, or
+        a value that is not finite
+    TypeError
+        If data holds complex numbers, durations or dates, which a cast to float would
+        change without an error
 
     Notes
     -----
@@ -450,8 +482,9 @@ def moving_block_bootstrap(
 
     ``"politis_white"`` divides by an estimate of the spectral density at frequency zero.
     For a series whose density there is near zero, strongly negatively autocorrelated or
-    differenced once too often, the estimate is large and the length is its upper bound,
-    ``ceil(min(3 * sqrt(n), n / 3))``: 43 rows for ``[1, -1] * 100``. It costs
+    differenced once too often, the estimate can be large, up to the upper bound
+    ``ceil(min(3 * sqrt(n), n / 3))``: 43 rows, the bound, for ``[1, -1] * 100``, and 18
+    rows of a bound of 30 for ``[1, -1] * 50``. It costs
     ``O(n ** 1.5)`` for each column, the autocovariances to lag ``ceil(sqrt(n)) + 5``.
 
     Example
@@ -488,8 +521,7 @@ def moving_block_bootstrap(
     --------
     wild_cluster_bootstrap : For CV fold-level inference.
     """
-    # Ensure numpy array
-    data = np.asarray(data, dtype=np.float64)
+    data = _real_numbers(data, "data")
 
     # Validate data shape
     if data.ndim == 0:
@@ -510,7 +542,12 @@ def moving_block_bootstrap(
 
     # Determine block length
     check_option_or(
-        "block_length", block_length, ("auto", "politis_white"), "an integer", (int, np.integer)
+        "block_length",
+        block_length,
+        ("auto", "politis_white"),
+        "an integer",
+        (int, np.integer),
+        error=InvalidOptionError,  # a TypeError too, as through 2.5.0
     )
     if isinstance(block_length, str):
         if block_length == "auto":
@@ -675,7 +712,7 @@ def bootstrap_ci_mae(
     # The MAE of resampled errors is the mean of the resampled absolute errors, so that the
     # absolute errors are the data, validated before any block length is chosen.
     return moving_block_bootstrap(
-        data=np.abs(np.asarray(errors, dtype=np.float64)),
+        data=np.abs(_real_numbers(errors, "errors")),
         statistic_fn=lambda x: float(np.mean(x)),
         n_bootstrap=n_bootstrap,
         block_length=block_length,

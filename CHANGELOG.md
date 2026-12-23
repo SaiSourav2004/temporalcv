@@ -37,6 +37,8 @@ For the three tests delegated to arch, the scripts and their outputs are in
   mean of an AR(1) series of 200 rows the 95% interval covers 79.3% at coefficient 0.9, against
   61.4% with the default block length of 5 rows; 85.1% against 71.0% with 800 rows; and as the
   default does at 0 and 0.5 (1,000 series each, `docs/audits/evidence_2.6.0/block_length/`). The
+  interval of `bootstrap_ci_mae`, which the gates use, covers the MAE of the same series at 0.9 in
+  81.8% against 74.0% with 200 rows, and in 89.5% against 84.0% with 800. The
   default stays `"auto"`, `floor(n ** (1/3))`, until a major version.
 
 ### Changed
@@ -207,6 +209,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
   the error is also a `TypeError`, so that code catching either goes on working. It took `True`
   for a block length of 1 and refused a NumPy integer such as `np.int64(10)`, which is now a block
   length; a NumPy duration, which NumPy counts among its integers, raises.
+- **`moving_block_bootstrap`, `bootstrap_ci_mean` and `bootstrap_ci_mae` raise `TypeError` for
+  data of complex numbers, durations or dates.** Release 2.5.0 cast them to floats: a complex
+  number lost its imaginary part, with only a `ComplexWarning`; a duration became a count of its
+  unit, and a date a count of its unit since 1970.
 
 ### Fixed
 

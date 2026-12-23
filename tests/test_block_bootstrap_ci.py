@@ -9,6 +9,7 @@ Knowledge Tier: [T1] - MBB is established for stationary time series
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -625,13 +626,28 @@ class TestPolitisWhiteBlockLength:
         np.testing.assert_array_equal(result.bootstrap_distribution, fixed.bootstrap_distribution)
         assert result.estimate == float(np.mean(np.abs(errors)))
 
+        # The same as release 2.5.0 computed it, from the signed errors
+        signed = moving_block_bootstrap(
+            errors,
+            lambda x: float(np.mean(np.abs(x))),
+            n_bootstrap=20,
+            block_length=length,
+            random_state=1,
+        )
+        np.testing.assert_array_equal(signed.bootstrap_distribution, fixed.bootstrap_distribution)
+        assert (signed.estimate, signed.ci_lower, signed.ci_upper) == (
+            fixed.estimate,
+            fixed.ci_lower,
+            fixed.ci_upper,
+        )
+
     @pytest.mark.parametrize("errors", [np.array(1.0), np.array([]), np.ones(1)])
     @pytest.mark.parametrize("block_length", ["auto", "politis_white"])
     def test_bootstrap_ci_mae_validates_before_choosing(
         self, errors: np.ndarray, block_length: str
     ) -> None:
-        """Errors that are not a series raise the bootstrap's ValueError, not an IndexError of
-        the rule, which ran first through the eighth commit of this change."""
+        """Errors that are not a series raise the bootstrap's ValueError before any length is
+        chosen: the rule would raise an IndexError for a scalar."""
         with pytest.raises(ValueError, match="data must"):
             bootstrap_ci_mae(errors, block_length=block_length)  # type: ignore[arg-type]
 
@@ -641,13 +657,32 @@ class TestPolitisWhiteBlockLength:
         with pytest.raises(ValueError, match="at least 9 observations, got 0"):
             bbci._politis_white_block_length(data)
 
+    @pytest.mark.parametrize("shape", [(20, 0), (20, 2, 0)])
+    def test_no_columns(self, shape: tuple[int, ...]) -> None:
+        """Rows without a column hold no observation: the length was 1."""
+        with pytest.raises(ValueError, match="at least one column"):
+            bbci._politis_white_block_length(np.empty(shape))
+
+    @pytest.mark.parametrize(
+        "data", [np.array([1 + 2j, 3.0, 4.0] * 10), np.arange(30).astype("m8[ns]")]
+    )
+    def test_complex_numbers_and_durations_raise(self, data: np.ndarray) -> None:
+        """A cast to float would drop the imaginary part, or read a duration as a count."""
+        for call in (
+            lambda: moving_block_bootstrap(data, np.mean, n_bootstrap=5, block_length=2),
+            lambda: bootstrap_ci_mean(data, n_bootstrap=5, block_length=2),
+            lambda: bootstrap_ci_mae(data, n_bootstrap=5, block_length=2),
+        ):
+            with pytest.raises(TypeError, match="must hold real numbers"):
+                call()
+
     @pytest.mark.parametrize("offset", [2.0**52, -(2.0**40), 1e15])
     @pytest.mark.parametrize("seed", [0, 1, 2])
     def test_a_level_changes_nothing(self, offset: float, seed: int) -> None:
         """
-        Draws of 0 and 1 about a large level, which every value holds exactly: one
-        subtraction of the rounded mean left an offset of the size of the variation, and the
-        length was 25 for ``x + 2**52`` where it is 1 for ``x`` (the review of this change).
+        Draws of 0 and 1 about a large level, which every value holds exactly. One
+        subtraction of the rounded mean leaves an offset of the size of the variation, which
+        made the length 25 for ``x + 2**52`` where it is 1 for ``x``.
         """
         x = np.random.default_rng(seed).integers(0, 2, 200).astype(float)
         jitter = 1.0 + x * 2.0**-52  # the same draws, one unit in the last place apart
@@ -656,6 +691,18 @@ class TestPolitisWhiteBlockLength:
         expected = bbci._politis_white_block_length(x)
         assert bbci._politis_white_block_length(x + offset) == expected
         assert bbci._politis_white_block_length(jitter) == expected
+
+    @pytest.mark.parametrize("offset", [2.0**52, -(2.0**40), 1e15])
+    def test_a_level_changes_nothing_for_a_persistent_series(self, offset: float) -> None:
+        """A step from 0 to 1 is persistent: 25 rows, at any level, to the last bits."""
+        step = np.repeat([0.0, 1.0], 100)
+        estimate = bbci._politis_white_estimate(step)
+
+        assert bbci._politis_white_block_length(step) == 25
+        assert bbci._politis_white_block_length(step + offset) == 25
+        assert bbci._politis_white_estimate(step + offset) == pytest.approx(
+            estimate, rel=1e-12, abs=0
+        )
 
     @pytest.mark.parametrize("seed", [3, 4, 5])
     def test_sign_order_and_columns_change_nothing(self, seed: int) -> None:
@@ -666,15 +713,19 @@ class TestPolitisWhiteBlockLength:
         length = bbci._politis_white_block_length(x)
 
         assert 1 <= length <= math.ceil(min(3 * math.sqrt(300), 100))
+        assert bbci._politis_white_block_length(noise) < length  # so that the largest shows
         assert bbci._politis_white_block_length(-x) == length
         assert bbci._politis_white_block_length(x[::-1].copy()) == length
+        assert bbci._politis_white_block_length(x[::-1]) == length  # a view, read backwards
         both = bbci._politis_white_block_length(np.column_stack([x, noise]))
         assert both == bbci._politis_white_block_length(np.column_stack([noise, x])) == length
 
     def test_a_density_near_zero_at_frequency_zero(self) -> None:
         """An alternating series has a spectral density near zero at frequency zero, and the
-        estimate, which divides by it, is the upper bound: 43 rows of 200."""
+        estimate, which divides by it, can be large: the bound, 43, for 200 rows; 18 of a bound
+        of 30 for 100."""
         assert bbci._politis_white_block_length(np.array([1.0, -1.0] * 100)) == 43
+        assert bbci._politis_white_block_length(np.array([1.0, -1.0] * 50)) == 18
 
     def test_an_estimate_that_is_not_a_number_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``min(bound, nan)`` is the bound: a NaN would have passed for the longest length."""
@@ -682,6 +733,43 @@ class TestPolitisWhiteBlockLength:
 
         with pytest.raises(RuntimeError, match="not a number"):
             bbci._politis_white_block_length(_ar1(7, 0.9, 200))
+
+    def test_the_last_step_is_the_expression_of_the_paper(self) -> None:
+        """``(1.5 (G / g)**2)**(1/3) n**(1/3)`` to the last bit, so that a length on a half
+        rounds as the expression gives it. ``G`` and ``g`` are exact here: weights 1, 1, 1/2, 0."""
+        rng = np.random.default_rng(135)
+        for _ in range(200):
+            covariances = rng.integers(-64, 65, 5) / 64.0
+            covariances[0] = abs(covariances[0]) + 4.0
+            g = covariances[0] + 2 * (covariances[1] + covariances[2] + covariances[3] / 2)
+            big_g = 2 * (covariances[1] + 2 * covariances[2] + 1.5 * covariances[3])
+            if big_g == 0.0:
+                continue
+            expected = (1.5 * (big_g / g) ** 2) ** (1 / 3) * 81 ** (1 / 3)
+            assert bbci._flat_top_block_length(covariances, 81) == expected
+
+    def test_the_last_step_does_not_overflow(self) -> None:
+        """Where the square of ``G / g`` would overflow, the logarithms give the length; where
+        the length itself would, it is infinite. No warning either way."""
+        huge = np.array([1e-200, 1e100, -1e100, 0.0, 0.0])  # g = 1e-200, G = -2e100
+        tiny = np.array([1e-300, 1e200, -1e200, 0.0, 0.0])  # g = 1e-300, G = -2e200
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            length = bbci._flat_top_block_length(huge, 100)
+            infinite = bbci._flat_top_block_length(tiny, 100)
+
+        expected = math.exp((math.log(150.0) + 2 * math.log(2e300)) / 3)
+        assert length == pytest.approx(expected, rel=1e-12, abs=0)
+        assert infinite == math.inf
+
+    def test_the_last_step_at_its_edges(self) -> None:
+        """``G = 0`` gives 0, ``g = 0`` gives infinity, a negative ``g`` its square, and a
+        covariance that is not a number NaN, which the caller refuses."""
+        assert bbci._flat_top_block_length(np.array([1.0, 0.0, 0.0]), 100) == 0.0
+        assert bbci._flat_top_block_length(np.array([-2.0, 1.0, 0.0]), 100) == math.inf
+        negative = bbci._flat_top_block_length(np.array([1.0, -1.0, 0.0]), 100)  # g = -1, G = -2
+        assert negative == pytest.approx((1.5 * 4 * 100) ** (1 / 3), rel=1e-15, abs=0)
+        assert math.isnan(bbci._flat_top_block_length(np.array([1.0, math.nan, 0.0]), 100))
 
     def test_columns(self) -> None:
         """For 2D data, the longest over the columns that vary; 1 if none varies."""

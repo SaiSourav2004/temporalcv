@@ -8,8 +8,9 @@ the moving block bootstrap: (1.5 (G / g(0))**2)**(1/3) N**(1/3), and for an AR(1
 G / g(0) = 2 phi / (1 - phi**2) (Table 1 of the correction). Table 2 gives the same for the
 stationary bootstrap, whose optimal length is b_CB / 1.5**(1/3); so is its estimate, with the same
 G and g(0). Before rounding and below the upper bound, b-hat_SB / b_SB is therefore b-hat_CB / b_CB
-for every series, and two tables drawn from the same series would differ only where the bound
-cuts one estimate and not the other. The published tables differ more. The correction does not
+for every series. Two tables drawn from the same series differ only where the bound cuts an
+estimate: the bound is the same for both, and the optimal lengths are not, so that a capped
+estimate gives two ratios. The published tables differ more. The correction does not
 say how its simulations rounded, or whether they drew one set of series for both tables. The
 authors' R code, with round = TRUE, rounds the circular length up and the stationary one to the
 nearest whole number ("BstarCB is rounded up, BstarSB simply rounded"), which would put Table 3
@@ -22,19 +23,23 @@ Columns of Table 3, each "mean sd rmse" over RUNS series drawn with seed 2009 pe
 periods of burn-in:
 - "temporalcv": _politis_white_estimate, at most ceil(min(3 sqrt(N), N / 3)), not rounded;
 - "rounded": temporalcv's block length, rounded to the nearest whole number, at least 1;
-- "rounded up": the estimate rounded up, as the authors' R code does with round = TRUE;
+- "rounded up": the estimate rounded up, as the authors' R code does for the circular length
+  with round = TRUE;
 - "footnote c": m-hat as footnote c of Politis and White (2004) defines it, the smallest
   positive integer after which K_N autocorrelations lie inside the band: the lag before the
   first run that starts at lag 2 or later (temporalcv and the authors' R code take the first lag
   of the first run). Everything else as temporalcv, not rounded.
 
 Columns of Table 2, "mean sd rmse" of b-hat_SB / b_SB on the same series: the estimate not
-rounded, rounded to the nearest whole number (the R code's rounding of the stationary length),
+rounded, rounded to the nearest whole number, ties to even (the R code's rounding of the
+stationary length, R's round()),
 and rounded up; each at most ceil(min(3 sqrt(N), N / 3)), and the rounded ones at least 1.
 
 Under each table, the distance of the published mean from the mean of each column, in standard
-errors of the difference of two independent means: (published - ours) / sqrt((s_p**2 + s**2) /
-RUNS), with s_p the published standard deviation and s that of the column.
+errors of the difference of two independent means: (published - ours) / sqrt(s_p**2 / 1000 +
+s**2 / RUNS), with s_p the published standard deviation, over the 1,000 series of the
+correction, and s that of the column (ddof = 1). Last, the number of estimates of each row above
+the bound, circular and stationary.
 
 The first line is the start of the SHA-256 of the block_bootstrap_ci.py that was imported. Run
 from this folder:
@@ -111,14 +116,19 @@ def summary(ratios: list[float]) -> str:
     return f"{r.mean():.3f} {r.std():.3f} {math.sqrt(np.mean((r - 1) ** 2)):.3f}"
 
 
+PUBLISHED_RUNS = 1000  # the series of each row of Tables 2 and 3 of the correction
+
+Row = tuple[float, int, tuple[float, float, float], list[list[float]]]
+
+
 def distance(published: tuple[float, float, float], ratios: list[float]) -> str:
     """The published mean minus ours, in standard errors of the difference of the two means."""
     r = np.asarray(ratios)
-    error = math.sqrt((published[1] ** 2 + r.std() ** 2) / r.size)
+    error = math.sqrt(published[1] ** 2 / PUBLISHED_RUNS + r.var(ddof=1) / r.size)
     return f"{(published[0] - r.mean()) / error:+.2f}"
 
 
-def show(title: str, names: list[str], rows: list[tuple]) -> None:
+def show(title: str, names: list[str], rows: list[Row]) -> None:
     """Print one table: its published row and the columns, then the distances."""
     print(title)
     print(f"{'phi':>5}{'N':>5}   {'published':<20}" + "".join(f"{n:<20}" for n in names))
@@ -134,29 +144,40 @@ def show(title: str, names: list[str], rows: list[tuple]) -> None:
 
 def main() -> None:
     runs = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
+    if runs < 2:
+        raise SystemExit(f"runs must be at least 2, for a standard deviation; got {runs}")
     digest = hashlib.sha256(Path(bbci.__file__).read_bytes()).hexdigest()[:16]
     print(f"sha256 of the block_bootstrap_ci.py that was imported: {digest}")
     print(f"{runs} series per row")
-    circular, stationary = [], []
+    circular: list[Row] = []
+    stationary: list[Row] = []
+    capped: list[tuple[float, int, int, int]] = []
     for (phi, n), published in TABLE3.items():
         rng = np.random.default_rng(2009)
         truth = optimal(phi, n)
         largest = math.ceil(min(3 * math.sqrt(n), n / 3))
         ours, rounded, up, text, sb, sb_nearest, sb_up = [], [], [], [], [], [], []
+        cut_cb = cut_sb = 0
         for _ in range(runs):
             x = ar1(rng, phi, n)
             estimate = bbci._politis_white_estimate(x)
+            text_estimate = footnote_c(x)
+            if math.isnan(estimate) or math.isnan(text_estimate):  # min() would hide it
+                raise SystemExit(f"phi {phi}, N {n}: an estimate is not a number")
             ours.append(min(largest, estimate) / truth)
             rounded.append(bbci._politis_white_block_length(x) / truth)
             up.append(max(1, math.ceil(min(largest, estimate))) / truth)
-            text.append(min(largest, footnote_c(x)) / truth)
+            text.append(min(largest, text_estimate) / truth)
             estimate_sb, truth_sb = estimate / 1.5 ** (1 / 3), truth / 1.5 ** (1 / 3)
+            cut_cb += estimate > largest
+            cut_sb += estimate_sb > largest
             sb.append(min(largest, estimate_sb) / truth_sb)
-            sb_nearest.append(max(1, math.floor(min(largest, estimate_sb) + 0.5)) / truth_sb)
+            sb_nearest.append(max(1, round(min(largest, estimate_sb))) / truth_sb)  # as R
             sb_up.append(max(1, math.ceil(min(largest, estimate_sb))) / truth_sb)
         print(f"phi {phi}, N {n}: b_CB = {truth:.2f}")
         circular.append((phi, n, published, [ours, rounded, up, text]))
         stationary.append((phi, n, TABLE2[(phi, n)], [sb, sb_nearest, sb_up]))
+        capped.append((phi, n, cut_cb, cut_sb))
     show(
         "Table 3: mean, sd and rmse of b-hat_CB / b_CB",
         ["temporalcv", "rounded", "rounded up", "footnote c"],
@@ -167,6 +188,9 @@ def main() -> None:
         ["not rounded", "rounded", "rounded up"],
         stationary,
     )
+    print("Estimates above the bound ceil(min(3 sqrt(N), N / 3)), circular and stationary")
+    for phi, n, cut_cb, cut_sb in capped:
+        print(f"{phi:>5}{n:>5}   {cut_cb:>4d}{cut_sb:>5d}")
 
 
 if __name__ == "__main__":
