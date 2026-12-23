@@ -6,13 +6,19 @@ series the block length of the R code before rounding beside temporalcv's, with 
 difference. The first line is the start of the SHA-256 of the block_bootstrap_ci.py that was
 imported. Run from this folder, with R and the authors' R code saved locally:
 
-    python pw_reference.py path/to/ppw.R
+    curl -sSL -o ppwR.txt https://mathweb.ucsd.edu/~politis/SOFT/ppwR.txt
+    python pw_reference.py ppwR.txt
+
+The script checks the SHA-256 of the R code against that of the copy it was written for, and
+stops before running R where they differ: it runs that file through R's source().
 
 The R code is the translation of Andrew Patton's code by C. Parmeter and J. Racine
-(ppw.R v1.47), which Patton, Politis and White (2009) name as the R version of their code:
-http://www.math.ucsd.edu/~politis/SOFT/ppwR.txt. It is called with c = 2, the value of
-footnote c of Politis and White (2004); its own default is qnorm(0.975). Its K_N,
-max(5, ceiling(log10(n))), is temporalcv's max(5, ceiling(sqrt(log10(n)))) for n up to 10**5.
+(ppw.R v1.47), which Patton, Politis and White (2009) name as the R version of their code.
+It is called with c = 2, the value of footnote c of Politis and White (2004); its own default
+is qnorm(0.975). Its K_N, max(5, ceiling(log10(n))), is temporalcv's
+max(5, ceiling(sqrt(log10(n)))) for n up to 10**5. Its comments say that Patton's MATLAB
+code computes the correlations and covariances after dropping the first m_max observations,
+where it uses all of them, as temporalcv does.
 
 Columns:
 - "R": BstarCB with round = FALSE, which the R code caps at Bmax = ceiling(min(3 sqrt(n), n/3));
@@ -20,12 +26,13 @@ Columns:
 - "R, rounded up" and "temporalcv, block": the whole numbers. The R code rounds up
   (round = TRUE); temporalcv rounds to the nearest whole number, as equation (14) of Politis and
   White (2004) does;
-- "arch": arch.bootstrap.optimal_block_length's "circular" column, where arch is installed (9.0
-  here). It chooses m-hat differently in four ways, which can give another bandwidth M: it
-  divides the sum of products at lag k by the root of the sums of squares of the series without
-  its first and without its last k + 1 values; it does not look at the last run, from lag
-  m_max - K_N + 1; where it finds no run, M is m_max; and K_N = max(5, floor(log10(n))). It
-  refuses fewer than 11 rows ("-");
+- "arch" and "arch, rel. diff.": arch.bootstrap.optimal_block_length's "circular" column,
+  where arch is installed (9.0 here), and its relative difference from temporalcv. Two of its
+  choices can give another bandwidth M: it divides the sum of products at lag k by the root of
+  the sums of squares of the series without its first and without its last k + 1 values, and
+  its K_N is max(5, floor(log10(n))), 5 up to 10**6 rows. Two cannot: it does not look at the
+  last run, from lag m_max - K_N + 1, and where it finds no run M is m_max; in both cases the
+  R code's M is m_max too, as 2 m-hat is at least m_max. It refuses fewer than 11 rows ("-");
 - "margin": the smallest distance of an absolute autocorrelation, to lag ceil(sqrt(n)) + 5,
   from the band 2 sqrt(log10(n) / n), relative to the band. Where it is small, a rounding could
   change m-hat.
@@ -46,6 +53,9 @@ import numpy as np
 import temporalcv.inference.block_bootstrap_ci as bbci
 
 HERE = Path(__file__).resolve().parent
+
+# ppwR.txt (ppw.R v1.47) as served on 2026-12-22, over HTTPS and over HTTP alike
+R_CODE_SHA256 = "7fe57b4a7da6cbb48aa367b8768fdd760546a456fb176ee9e66f792251f556ce"
 
 
 def ar1(seed: int, phi: float, n: int) -> np.ndarray:
@@ -89,7 +99,13 @@ def margin(x: np.ndarray) -> float:
 
 def main() -> int:
     if len(sys.argv) != 2:
-        raise SystemExit("usage: python pw_reference.py path/to/ppw.R")
+        raise SystemExit("usage: python pw_reference.py path/to/ppwR.txt")
+    found = hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
+    if found != R_CODE_SHA256:
+        raise SystemExit(
+            f"{sys.argv[1]} has SHA-256 {found}, not that of ppw.R v1.47 ({R_CODE_SHA256}): "
+            "not run."
+        )
     data = series()
     with tempfile.TemporaryDirectory() as folder:
         source, target = Path(folder) / "series.csv", Path(folder) / "r.csv"
@@ -113,27 +129,33 @@ def main() -> int:
     print(f"sha256 of the block_bootstrap_ci.py that was imported: {digest}")
     print(
         f"{'series':<15}{'n':>5}{'R':>22}{'temporalcv':>22}{'rel. diff.':>11}"
-        f"{'R, rounded up':>15}{'temporalcv, block':>19}{'arch':>10}{'margin':>9}"
+        f"{'R, rounded up':>15}{'temporalcv, block':>19}{'arch':>22}{'arch, rel. diff.':>18}"
+        f"{'margin':>9}"
     )
-    worst = 0.0
+    worst, worst_arch = 0.0, 0.0
     for name, x in data.items():
         n = x.size
         largest = math.ceil(min(3 * math.sqrt(n), n / 3))
         ours = min(bbci._politis_white_estimate(x), largest)
         theirs = float(r_values[name]["cb"])
         difference = abs(ours - theirs) / theirs
-        worst = max(worst, difference)
-        arch = (
-            f"{float(optimal_block_length(x)['circular'].iloc[0]):10.3f}"
-            if optimal_block_length is not None and n >= 11
-            else f"{'-':>10}"
-        )
+        # A difference that is not a number fails: max() would keep the last finite one.
+        worst = max(worst, difference) if math.isfinite(difference) else math.inf
+        if optimal_block_length is not None and n >= 11:
+            value = float(optimal_block_length(x)["circular"].iloc[0])
+            from_arch = abs(value - ours) / ours
+            worst_arch = max(worst_arch, from_arch) if math.isfinite(from_arch) else math.inf
+            arch = f"{value:22.15f}{from_arch:18.1e}"
+        else:
+            arch = f"{'-':>22}{'-':>18}"
         print(
             f"{name:<15}{n:>5}{theirs:22.15f}{ours:22.15f}{difference:11.1e}"
             f"{float(r_values[name]['cb_rounded']):15.0f}"
             f"{bbci._politis_white_block_length(x):19d}{arch}{margin(x):9.3f}"
         )
     print(f"largest relative difference from the R code: {worst:.1e}")
+    if optimal_block_length is not None:
+        print(f"largest relative difference of arch from temporalcv: {worst_arch:.1e}")
     return 0 if worst < 1e-12 else 1
 
 

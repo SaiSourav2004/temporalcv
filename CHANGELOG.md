@@ -33,7 +33,7 @@ For the three tests delegated to arch, the scripts and their outputs are in
   `predictive_signal_test` and `gate_synthetic_ar1`** (#135; audit of 2026-12-08, 04 STAT-21 and
   12 LIT-06). The block length is estimated from the data by the rule of Politis and White (2004),
   as Patton, Politis and White (2009) correct it, for the variance of a mean; for the MAE, on the
-  absolute errors. It agrees with the authors' R code to a relative 1.2e-14 on 14 series. For the
+  absolute errors. It agrees with the authors' R code to a relative 1.5e-14 on 14 series. For the
   mean of an AR(1) series of 200 rows the 95% interval covers 79.3% at coefficient 0.9, against
   61.4% with the default block length of 5 rows; 85.1% against 71.0% with 800 rows; and as the
   default does at 0 and 0.5 (1,000 series each, `docs/audits/evidence_2.6.0/block_length/`). The
@@ -203,9 +203,10 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 - **`moving_block_bootstrap`, `bootstrap_ci_mean` and `bootstrap_ci_mae` raise `ValueError` for
   every `block_length` that is neither an integer nor a known keyword**, naming the keywords, as the
-  other options of the library do (#94). Release 2.5.0 raised `TypeError` for `5.5` or `"optimal"`,
-  took `True` for a block length of 1, and refused a NumPy integer such as `np.int64(10)`, which is
-  now a block length.
+  other options of the library do (#94). Release 2.5.0 raised `TypeError` for `5.5` or `"optimal"`:
+  the error is also a `TypeError`, so that code catching either goes on working. It took `True`
+  for a block length of 1 and refused a NumPy integer such as `np.int64(10)`, which is now a block
+  length; a NumPy duration, which NumPy counts among its integers, raises.
 
 ### Fixed
 

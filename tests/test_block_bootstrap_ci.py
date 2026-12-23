@@ -142,15 +142,23 @@ class TestBlockLengthSelection:
         with pytest.warns(UserWarning, match="Block length"):
             moving_block_bootstrap(data, statistic_fn=np.mean, block_length=15, n_bootstrap=50)
 
-    @pytest.mark.parametrize("value", [5.5, None, True, "optimal", "AUTO"])
+    @pytest.mark.parametrize("value", [5.5, None, True, "optimal", "AUTO", np.timedelta64(4, "ns")])
     def test_invalid_block_length_type(self, value: object) -> None:
         """A value that is neither an integer nor a known keyword raises ValueError.
 
         Until 2.5.0 a value that was not a string raised TypeError, a string other than
-        "auto" TypeError too, and True was taken for 1.
+        "auto" TypeError too, and True was taken for 1: the error is also a TypeError. NumPy
+        counts a duration among its integers; four nanoseconds were taken for 4 rows.
         """
         data = np.random.default_rng(42).standard_normal(100)
 
+        with pytest.raises(TypeError, match="block_length"):
+            moving_block_bootstrap(
+                data,
+                statistic_fn=np.mean,
+                block_length=value,  # type: ignore[arg-type]
+                n_bootstrap=50,
+            )
         with pytest.raises(ValueError, match="block_length") as excinfo:
             moving_block_bootstrap(
                 data,
@@ -584,14 +592,17 @@ class TestPolitisWhiteBlockLength:
         assert bbci._politis_white_block_length(x * factor) == 20
 
     def test_moving_block_bootstrap_uses_it(self) -> None:
-        """The option sets the block length that the result reports."""
+        """The option resamples as the length it reports: the same draws as that integer."""
         x = _ar1(7, 0.9, 200)
 
-        result = moving_block_bootstrap(
+        chosen = moving_block_bootstrap(
             x, np.mean, n_bootstrap=20, block_length="politis_white", random_state=0
         )
+        fixed = moving_block_bootstrap(x, np.mean, n_bootstrap=20, block_length=20, random_state=0)
 
-        assert result.block_length == 20
+        assert chosen.block_length == 20
+        np.testing.assert_array_equal(chosen.bootstrap_distribution, fixed.bootstrap_distribution)
+        assert (chosen.ci_lower, chosen.ci_upper) == (fixed.ci_lower, fixed.ci_upper)
         assert bootstrap_ci_mean(x, n_bootstrap=20, block_length="politis_white").block_length == 20
 
     def test_bootstrap_ci_mae_uses_the_absolute_errors(self) -> None:
@@ -604,10 +615,73 @@ class TestPolitisWhiteBlockLength:
         size = np.exp(_ar1(14, 0.95, 400) / 4)
         errors = rng.choice([-1.0, 1.0], size=400) * size
 
-        result = bootstrap_ci_mae(errors, n_bootstrap=20, block_length="politis_white")
+        result = bootstrap_ci_mae(
+            errors, n_bootstrap=20, block_length="politis_white", random_state=1
+        )
+        length = bbci._politis_white_block_length(np.abs(errors))
+        fixed = bootstrap_ci_mae(errors, n_bootstrap=20, block_length=length, random_state=1)
 
-        assert result.block_length == bbci._politis_white_block_length(np.abs(errors))
-        assert result.block_length > 3 * bbci._politis_white_block_length(errors)
+        assert result.block_length == length > 3 * bbci._politis_white_block_length(errors)
+        np.testing.assert_array_equal(result.bootstrap_distribution, fixed.bootstrap_distribution)
+        assert result.estimate == float(np.mean(np.abs(errors)))
+
+    @pytest.mark.parametrize("errors", [np.array(1.0), np.array([]), np.ones(1)])
+    @pytest.mark.parametrize("block_length", ["auto", "politis_white"])
+    def test_bootstrap_ci_mae_validates_before_choosing(
+        self, errors: np.ndarray, block_length: str
+    ) -> None:
+        """Errors that are not a series raise the bootstrap's ValueError, not an IndexError of
+        the rule, which ran first through the eighth commit of this change."""
+        with pytest.raises(ValueError, match="data must"):
+            bootstrap_ci_mae(errors, block_length=block_length)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("data", [np.array(1.0), np.array([]), np.empty((0, 2))])
+    def test_no_rows(self, data: np.ndarray) -> None:
+        """A scalar or an empty array has no observations for the rule."""
+        with pytest.raises(ValueError, match="at least 9 observations, got 0"):
+            bbci._politis_white_block_length(data)
+
+    @pytest.mark.parametrize("offset", [2.0**52, -(2.0**40), 1e15])
+    @pytest.mark.parametrize("seed", [0, 1, 2])
+    def test_a_level_changes_nothing(self, offset: float, seed: int) -> None:
+        """
+        Draws of 0 and 1 about a large level, which every value holds exactly: one
+        subtraction of the rounded mean left an offset of the size of the variation, and the
+        length was 25 for ``x + 2**52`` where it is 1 for ``x`` (the review of this change).
+        """
+        x = np.random.default_rng(seed).integers(0, 2, 200).astype(float)
+        jitter = 1.0 + x * 2.0**-52  # the same draws, one unit in the last place apart
+
+        assert np.array_equal((x + offset) - offset, x)
+        expected = bbci._politis_white_block_length(x)
+        assert bbci._politis_white_block_length(x + offset) == expected
+        assert bbci._politis_white_block_length(jitter) == expected
+
+    @pytest.mark.parametrize("seed", [3, 4, 5])
+    def test_sign_order_and_columns_change_nothing(self, seed: int) -> None:
+        """The autocovariances are those of the negated or reversed series, and the length of
+        several columns is the largest, in any order; it lies between 1 and the bound."""
+        x = _ar1(seed, 0.8, 300)
+        noise = np.random.default_rng(seed).standard_normal(300)
+        length = bbci._politis_white_block_length(x)
+
+        assert 1 <= length <= math.ceil(min(3 * math.sqrt(300), 100))
+        assert bbci._politis_white_block_length(-x) == length
+        assert bbci._politis_white_block_length(x[::-1].copy()) == length
+        both = bbci._politis_white_block_length(np.column_stack([x, noise]))
+        assert both == bbci._politis_white_block_length(np.column_stack([noise, x])) == length
+
+    def test_a_density_near_zero_at_frequency_zero(self) -> None:
+        """An alternating series has a spectral density near zero at frequency zero, and the
+        estimate, which divides by it, is the upper bound: 43 rows of 200."""
+        assert bbci._politis_white_block_length(np.array([1.0, -1.0] * 100)) == 43
+
+    def test_an_estimate_that_is_not_a_number_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``min(bound, nan)`` is the bound: a NaN would have passed for the longest length."""
+        monkeypatch.setattr(bbci, "_politis_white_estimate", lambda _column: math.nan)
+
+        with pytest.raises(RuntimeError, match="not a number"):
+            bbci._politis_white_block_length(_ar1(7, 0.9, 200))
 
     def test_columns(self) -> None:
         """For 2D data, the longest over the columns that vary; 1 if none varies."""
@@ -630,10 +704,11 @@ class TestPolitisWhiteBlockLength:
         with pytest.raises(ValueError, match="at least 9 observations, got 8"):
             moving_block_bootstrap(_ar1(13, 0.5, 8), np.mean, block_length="politis_white")
 
-    def test_values_that_are_not_finite(self) -> None:
+    @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+    def test_values_that_are_not_finite(self, value: float) -> None:
         """A value that is not finite raises."""
         x = _ar1(7, 0.9, 200)
-        x[50] = np.nan
+        x[50] = value
 
         with pytest.raises(ValueError, match="finite"):
             moving_block_bootstrap(x, np.mean, block_length="politis_white")

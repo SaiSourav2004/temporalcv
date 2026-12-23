@@ -580,8 +580,9 @@ Confidence intervals for gate metrics using Moving Block Bootstrap (MBB). Preser
 ### 9.2 Block Length Selection
 
 **Formula** of `"auto"`. The order n^(1/3) minimizes the mean squared error of a block bootstrap
-variance (Kunsch 1989; Hall, Horowitz & Jing 1995) [T1]; for a one-sided and a two-sided
-distribution function, which a percentile interval estimates, the orders are n^(1/4) and n^(1/5).
+variance (Kunsch 1989; Hall, Horowitz & Jing 1995) [T1]; for a one-sided distribution function,
+such as each end of a percentile interval, the order is n^(1/4), and for a symmetric two-sided one,
+P(|T| <= t), n^(1/5).
 The constant that minimizes it depends on the dependence of the data; the constant 1 is a
 convention [T3], and too short for persistent data:
 ```
@@ -590,8 +591,8 @@ block_length = max(1, floor(n^(1/3)))
 
 **`"politis_white"`** estimates the length that minimizes that error for the mean of the absolute
 errors: Politis & White (2004), as Patton, Politis & White (2009) correct it, with c = 2 and
-K_N = 5, rounded to the nearest whole number, at least 1 and at most ceil(min(3 sqrt(n), n/3)).
-It needs at least 9 errors. The evidence is in `docs/audits/evidence_2.6.0/block_length/`.
+K_N = max(5, ceil(sqrt(log10 n))), rounded to the nearest whole number, at least 1 and at most
+ceil(min(3 sqrt(n), n/3)). It needs at least 9 errors, all finite. The evidence is in `docs/audits/evidence_2.6.0/block_length/`.
 
 **Examples**:
 | n | Block Length |
@@ -682,7 +683,7 @@ Each change adds a row to the Amendment History below.
 | 2026-12-21 | 5.1 | `window_type` default is "expanding"; fold count and size rule; purge and embargo rule | The table named a default the code never had. Folds were dropped or shortened without an error, and the embargo lay inside the purge band (2026-12-08 audit, E15; #62) |
 | 2026-12-21 | 5.2 | Conformal row: a finite interval needs ceil((1-alpha)/alpha) calibration samples | Follows from 4.1: 10 samples at alpha = 0.05 give an unbounded interval |
 | 2026-12-21 | Header, Amendment Process | The amendment process is stated in this document | The header pointed at `AI_CONTEXT.md`, a file removed from the repository; its five requirements are restored here unchanged |
-| 2026-12-22 | 6.1, 6.2, 9.1, 9.2 | n^(1/3) is the optimal order, its constant 1 a convention [T3]; `"politis_white"` added; 6.1 and 6.2 name the parameters the code has | The rule was tagged [T1] optimal and credited to Politis & Romano (1994); its interval covered 57% at φ = 0.9 (2026-12-08 audit, STAT-21, LIT-06; #135) |
+| 2026-12-22 | 6.1, 6.2, 9.1, 9.2 | n^(1/3) is the optimal order, its constant 1 a convention [T3]; `"politis_white"` added; 6.1 and 6.2 name the parameters the code has | The rule was tagged [T1] optimal and credited to Politis & Romano (1994); its interval covered 62% at φ = 0.9 in the 2026-12-08 audit (STAT-21, LIT-06), and 57% in the check of #135 |
 
 ---
 

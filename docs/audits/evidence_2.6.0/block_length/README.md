@@ -12,11 +12,12 @@ series with coefficient 0.9 covered 62%.
   minimizes the mean squared error of a bootstrap bias or variance grows. Künsch (1989) derived
   the bias, of order 1/b, and the variance, of order b/n, of the moving-block variance, as
   footnote d of Politis and White (2004) restates; Hall, Horowitz and Jing (1995) give the orders
-  1/3, 1/4 and 1/5 for a variance, a one-sided and a two-sided distribution function, as
-  Horowitz's survey quotes them (arXiv 1809.04016, page 49; the 1995 paper itself was not read).
+  1/3, 1/4 and 1/5 for a variance, a one-sided distribution function and a symmetric two-sided
+  one, `P(|T| ≤ t)`, as Horowitz's survey quotes them (arXiv 1809.04016, page 49; the 1995 paper
+  itself was not read).
   The constant depends on the spectral density of the data. For an AR(1) series with coefficient
   φ the optimal length is `(1.5 (2φ / (1 − φ²))²)^(1/3) n^(1/3)` (Table 1 of Patton, Politis and
-  White 2009), whose constant is 0, 1.39, 2.24 and 5.12 at φ = 0, 0.5, 0.7 and 0.9. So
+  White 2009), whose constant is 0, 1.39, 2.24 and 5.13 at φ = 0, 0.5, 0.7 and 0.9. So
   `floor(n ** (1/3))` is [T1] in its order and [T3] in its constant 1. Politis and Romano (1994)
   introduced the stationary bootstrap and do not give the rule. The module of
   `moving_block_bootstrap`, `compute_block_length`, the gates, `MovingBlockBootstrap`,
@@ -43,9 +44,11 @@ series with coefficient 0.9 covered 62%.
     fallback where no run exists is the R code's.
   - **`c = 2`** of footnote c. The R code's default is `qnorm(0.975)`, 1.96; the comparison with it
     passes `c = 2`.
-  - **`K`** of footnote c. The R code uses `max(5, ⌈log₁₀ n⌉)`; the two are 5 below 10⁵ rows.
+  - **`K`** of footnote c. The R code uses `max(5, ⌈log₁₀ n⌉)`; the two are 5 up to 10⁵ rows.
   - **Rounding.** Equation (14) takes the closest integer. The R code with `round = TRUE` rounds
-    up: on the series of section 1 the two differ by one on 8 of 14.
+    the circular length up and the stationary one to the closest integer ("BstarCB is rounded
+    up, BstarSB simply rounded"): on the series of section 1 the two roundings of the circular
+    length differ by one on 8 of 14.
   - **The bound** `⌈min(3 √n, n / 3)⌉` is the R code's; the paper gives none.
   - **Several columns:** the largest length over the columns that vary, a convention [T3]; 1 if
     none varies. **The MAE:** the length of the absolute errors, whose mean it is.
@@ -54,9 +57,15 @@ series with coefficient 0.9 covered 62%.
   - **Scaling.** The series is divided by the power of two above its largest absolute value, which
     changes no autocorrelation. Without it, values near 1e200 overflowed the autocovariances, and
     the length was the upper bound.
-- **Validation.** Every `block_length` that is neither an integer nor a keyword raises
-  `ValueError` naming the keywords. Release 2.5.0 raised `TypeError`, took `True` for 1, and
-  refused `np.int64(10)`.
+  - **Centring.** The mean is subtracted twice, the second time the mean of what the first
+    subtraction left. Once leaves, where the values vary little about a large level (`x + 2**52`
+    for draws of 0 and 1), an offset as large as the variation, which raises every
+    autocorrelation (`test_a_level_changes_nothing`).
+- **Validation.** Every `block_length` that is neither an integer nor a keyword raises an error
+  naming the keywords that is both a `ValueError`, as the other options of the library raise, and
+  a `TypeError`, as release 2.5.0 raised (`InvalidOptionError`), so that code catching either
+  goes on working. Release 2.5.0 took `True` for 1 and refused `np.int64(10)`. A NumPy duration,
+  which NumPy counts among its integers, raises.
 
 ## Scripts and outputs
 
@@ -65,12 +74,15 @@ was imported.
 
 - `pw_reference.py` writes 14 series to a temporary folder and runs `pw_reference.R` on them, which
   sources the authors' R code and calls `b.star(x, c = 2)`. The R code is not copied here: save
-  <http://www.math.ucsd.edu/~politis/SOFT/ppwR.txt> and pass its path. The output prints R's
-  estimate beside temporalcv's, both before rounding, with arch 9.0's where arch is installed.
-  R 4.5.2. Output: `pw_reference_branch.out`.
+  <https://mathweb.ucsd.edu/~politis/SOFT/ppwR.txt> and pass its path. R runs that file, so the
+  script first checks its SHA-256 (`7fe57b4a7da6cbb4…`, ppw.R v1.47 as served on 2026-12-22) and
+  stops on any other. The output prints R's estimate beside temporalcv's, both before rounding,
+  with arch 9.0's where arch is installed. R 4.5.2. Output: `pw_reference_branch.out`.
 - `pw_table3.py` draws the 1,000 AR(1) series of each row of Tables 2 and 3 of the correction
   (seed 2009 per row, 500 periods of burn-in) and prints the mean, standard deviation and root
-  mean squared error of the estimate over the optimal length. Output: `pw_table3_branch.out`.
+  mean squared error of the estimate over the optimal length, rounded in three ways, and the
+  distance of each published mean from each column's, in standard errors of their difference.
+  Output: `pw_table3_branch.out`.
 - `pw_coverage.py` measures the coverage of the 95% percentile interval of
   `moving_block_bootstrap` for the mean of an AR(1) series (1,000 series per row, 500 bootstrap
   replications, the same series and seeds for every block length). Output:
@@ -83,12 +95,12 @@ numbers of release 2.5.0.
 
 ### 1. The authors' R code
 
-On the 14 series of `pw_reference.py`, temporalcv's estimate equals R's to a relative 1.2e-14.
+On the 14 series of `pw_reference.py`, temporalcv's estimate equals R's to a relative 1.5e-14.
 They include a series where no run of five small autocorrelations exists (AR(1) at 0.99, 100
 rows), two where `2 m̂` exceeds `m_max` (0.9 at 200 rows, 0.95 at 500), one above the bound (0.5
-at 30 rows: R and temporalcv give 10) and one of 9 rows. arch 9.0 agrees with both to 6.6e-16 on
-the 13 series it accepts; it chooses `m̂` differently in four ways (the docstring of
-`pw_reference.py` lists them), none of which changed `M` on these series.
+at 30 rows: R and temporalcv give 10) and one of 9 rows. arch 9.0 agrees with temporalcv to a
+relative 3.5e-15 on the 13 series it accepts. Two of its choices can give another bandwidth `M`
+(the docstring of `pw_reference.py` lists them); on these series neither did.
 
 ### 2. Tables 2 and 3 of Patton, Politis and White (2009)
 
@@ -103,19 +115,35 @@ Mean, standard deviation and root mean squared error of `b̂_CB / b_CB` over 1,0
 | −0.4 | 200 | 6.48 | 1.135 0.638 0.652 | 1.115 0.618 0.629 | 1.192 0.618 0.647 | 2.277 1.387 1.886 |
 | −0.4 | 800 | 10.29 | 1.128 0.369 0.391 | 1.073 0.354 0.362 | 1.123 0.357 0.378 | 1.121 0.557 0.570 |
 
+Mean, standard deviation and root mean squared error of `b̂_SB / b_SB` on the same series:
+
+| φ | N | Table 2 | not rounded | rounded | rounded up |
+|---|---|---|---|---|---|
+| 0.7 | 200 | 0.859 0.342 0.370 | 0.846 0.384 0.413 | 0.847 0.384 0.413 | 0.888 0.382 0.398 |
+| 0.7 | 800 | 0.927 0.244 0.254 | 0.914 0.217 0.233 | 0.914 0.217 0.233 | 0.942 0.218 0.225 |
+| 0.1 | 200 | 0.959 0.943 0.943 | 0.854 0.612 0.629 | 0.877 0.591 0.603 | 1.110 0.629 0.639 |
+| 0.1 | 800 | 0.881 0.323 0.344 | 0.871 0.304 0.330 | 0.880 0.313 0.336 | 1.016 0.317 0.317 |
+| −0.4 | 200 | 1.062 0.644 0.646 | 1.115 0.618 0.629 | 1.117 0.618 0.629 | 1.202 0.618 0.650 |
+| −0.4 | 800 | 1.081 0.368 0.377 | 1.073 0.354 0.362 | 1.072 0.353 0.360 | 1.130 0.356 0.379 |
+
 - **`m̂`.** With the lag before the run (footnote c), the mean at −0.4 and 200 rows is 2.277,
   twice the table's 1.135; with the first lag of the run, 1.115.
-- **The published tables rounded.** Before rounding and below the bound, `b̂_SB / b_SB` equals
-  `b̂_CB / b_CB` for every series, since both estimates share `Ĝ` and `ĝ` and differ by the factor
-  `1.5^(1/3)`. Tables 2 and 3 differ (0.959 and 1.142 at 0.1 and 200 rows), so the simulations of
-  the correction rounded, in a way it does not state. Measured in standard errors of the
-  difference of two means of 1,000 draws, `√((s₁² + s₂²) / 1000)` with their standard deviations:
-  Table 2 is nearest the unrounded estimate in all six rows (0.846, 0.914, 0.854, 0.871, 1.115 and
-  1.073 against 0.859, 0.927, 0.959, 0.881, 1.062 and 1.081; 0.5 to 2.95 standard errors). Table 3
-  lies 3.4 to 10.5 standard errors above the unrounded estimate in five rows, and within 2.1 of
-  the rounded-up one in all six. The largest difference left is Table 2's at 0.1 and 200 rows,
-  2.95. The MATLAB code that the correction names could not be fetched (the server did not
-  answer), so its rounding is not known.
+- **How the published tables rounded, a reading.** Before rounding and below the bound,
+  `b̂_SB / b_SB` equals `b̂_CB / b_CB` for every series, since both estimates share `Ĝ` and `ĝ` and
+  differ by the factor `1.5^(1/3)`; the columns "not rounded" of the two tables above differ only
+  at 0.7 and 200 rows, where the bound cuts more circular estimates. The published tables differ
+  more (0.959 and 1.142 at 0.1 and 200 rows), and the correction does not say how its
+  simulations rounded. The rounding of the authors' R code with `round = TRUE`, the circular
+  length up and the stationary one to the closest integer, fits both. Measured in
+  standard errors of the difference of two means of 1,000 draws, `√((s₁² + s₂²) / 1000)` with
+  the published standard deviation and ours (`pw_table3_branch.out`): Table 3 lies within 2.1 of
+  the circular length rounded up in all six rows, and more than 3.3 above the unrounded one and
+  the one rounded to the closest integer (the column "rounded" of the output) in five; Table 2 lies within 2.4 of the stationary length rounded to the closest integer in all
+  six, and more than 3.0 below the one rounded up in four. This is a reading of the numbers, not a
+  statement of the authors. The correction names Patton's MATLAB code as its corrected code;
+  that code could not be fetched (its host did not answer on 2026-12-22), and the comments of
+  the R code say that it computes the correlations and the covariances after dropping the first
+  `m_max` observations, which no column here models.
 - **Table 1.** From an AR(1)'s own autocovariances the formula gives 13.1244, 20.8337, 2.3048,
   3.6587, 6.4801 and 10.2865 (`test_optimal_length_of_an_ar1`). Table 1 prints 2.31 and 10.23 for
   the third and the last. Its stationary-bootstrap column, these values divided by `1.5^(1/3)`,
@@ -146,19 +174,25 @@ Fixed lengths at φ = 0.9 and 200 rows: 0.614 (5), 0.732 (10), 0.768 (15), 0.792
   800. Its mean, 18.35 rows, lies where the fixed lengths cover most. The length that minimizes the
   error of the variance is 30 there (the formula of Table 1); the estimate is below it, as the
   means of Table 3 below 1 are.
-- No length tried brings the interval to its level at 0.9 and 200 rows: 79.2% at best. The
-  percentile interval of a block bootstrap falls short there whatever the length.
+- No length tried brings the interval to its level at 0.9 and 200 rows. The best of the eight
+  fixed lengths, 20, covers 79.2%, and the estimated length 79.3%; lengths between those tried
+  were not run.
 - The issue measured 92.3%, 87.3% and 57.0% for the default on 300 series; the rows above
   differ from those by 0.7, 1.4 and 1.4 standard errors of the difference.
 
 ## Limits
 
-- The rule estimates the best length for the **variance of a mean**. A percentile interval
-  estimates a distribution function, whose best length grows as `n^(1/4)` or `n^(1/5)` (Hall,
-  Horowitz and Jing 1995), and for other statistics than the mean the rule applied to the data is
-  a heuristic. The coverage above is measured; it is not implied by the rule.
+- The rule estimates the best length for the **variance of a mean**. Each end of a percentile
+  interval estimates a one-sided distribution function, whose best length grows as `n^(1/4)`,
+  and a symmetric two-sided one, `P(|T| ≤ t)`, as `n^(1/5)` (Hall, Horowitz and Jing 1995); for
+  other statistics than the mean the rule applied to the data is a heuristic. The coverage above
+  is measured; it is not implied by the rule.
 - For several columns the largest length is a convention.
-- Above 10⁵ rows `K` is 5 here and 6 in the R code.
+- Above 10⁵ rows `K` is 5 here and at least 6 in the R code.
+- **Cost.** The autocovariances to lag `⌈√n⌉ + 5` cost `O(n^1.5)` for each column. On the
+  machine of this evidence, one thread, the length of an AR(1) series at 0.9 took 0.4 ms for 10⁴
+  rows, 4.6 ms for 10⁵, 122 ms for 10⁶ and 5.4 s for 4 × 10⁶, where the series no longer fits in
+  the processor's cache.
 - The default stays `floor(n ** (1/3))` until a major version (ADR 0003).
 
 ## Reproduce

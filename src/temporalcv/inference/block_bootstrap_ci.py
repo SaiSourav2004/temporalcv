@@ -9,8 +9,8 @@ Knowledge Tiers
 [T1] Moving Block Bootstrap theory (Kunsch 1989, Liu & Singh 1992)
 [T1] A block length of order n^(1/3) minimizes the mean squared error of a block
      bootstrap's bias or variance (Kunsch 1989; Hall, Horowitz & Jing 1995); of order
-     n^(1/4) and n^(1/5), of a one-sided and a two-sided distribution function (Hall,
-     Horowitz & Jing 1995)
+     n^(1/4), of a one-sided distribution function, and n^(1/5), of a symmetric
+     two-sided one, P(|T| <= t) (Hall, Horowitz & Jing 1995)
 [T3] The constant 1 of ``block_length="auto"``, ``floor(n ** (1/3))``: the optimal
      constant depends on the dependence of the data
 [T1] ``block_length="politis_white"``: Politis & White (2004), corrected by Patton,
@@ -194,21 +194,26 @@ def _politis_white_block_length(data: NDArray[np.floating]) -> int:
     30
     """
     values = np.asarray(data, dtype=np.float64)
-    columns = values.reshape(values.shape[0], -1)
-    n = columns.shape[0]
+    n = values.shape[0] if values.ndim else 0
     if n < 9:  # the lags searched, to ceil(sqrt(n)) + 5, must be below n
         raise ValueError(
             f'block_length="politis_white" needs at least 9 observations, got {n}: it '
             "searches the autocorrelations up to lag ceil(sqrt(n)) + 5."
         )
+    columns = values.reshape(n, -1)
     if not np.all(np.isfinite(columns)):
         raise ValueError('block_length="politis_white" needs finite data.')
     largest = math.ceil(min(3 * math.sqrt(n), n / 3))
-    lengths = [
-        max(1, math.floor(min(largest, _politis_white_estimate(column)) + 0.5))
-        for column in columns.T
-        if np.any(column != column[0])
-    ]
+    lengths = []
+    for column in columns.T:
+        if np.all(column == column[0]):
+            continue  # no dependence to keep
+        estimate = _politis_white_estimate(column)
+        if math.isnan(estimate):  # finite data cannot give one; min() would hide it
+            raise RuntimeError(
+                'block_length="politis_white": the estimate of a column is not a number.'
+            )
+        lengths.append(max(1, math.floor(min(largest, estimate) + 0.5)))
     return max(lengths, default=1)
 
 
@@ -227,11 +232,16 @@ def _politis_white_estimate(column: NDArray[np.floating]) -> float:
     the estimate to the optimal length is 1.115, and 2.277 with the lag before the run, where
     the table has 1.135 (``docs/audits/evidence_2.6.0/block_length/``). Where no run starts
     by lag ``m_max - K + 1``, ``m`` is the largest lag whose autocorrelation is outside the
-    band, as in the R code. The autocovariances to lag ``M`` then give the length
+    band, as in the R code; that lag is then at least ``m_max - K + 1``, so that ``M`` is
+    ``m_max``. The autocovariances to lag ``M`` then give the length
     (``_flat_top_block_length``).
 
     The series is first divided by the power of two above its largest absolute value. That
     changes no autocorrelation, and keeps the products from overflowing or underflowing.
+    Its mean is then taken out twice, the second time the mean of what the first left: one
+    subtraction of a rounded mean leaves an offset of the size of the variation where the
+    values vary little about a large level, ``x + 2**52`` for draws of 0 and 1, which would
+    raise every autocorrelation.
 
     Examples
     --------
@@ -247,15 +257,18 @@ def _politis_white_estimate(column: NDArray[np.floating]) -> float:
     _, exponent = np.frexp(np.max(np.abs(column)))
     centred = np.ldexp(column, -int(exponent))
     centred -= centred.mean()
+    centred -= centred.mean()  # what the rounding of the first mean left
     covariances = np.array([centred[: n - k] @ centred[k:] for k in range(m_max + 1)]) / n
     band = _POLITIS_WHITE_C * math.sqrt(math.log10(n) / n)
     inside = np.abs(covariances[1:] / covariances[0]) < band
     runs = np.lib.stride_tricks.sliding_window_view(inside, run).all(axis=1)
     if runs.any():
-        m = int(np.argmax(runs)) + 1  # the first lag of the first run
-    else:  # then some lag is outside the band, or the run from lag 1 would exist
-        m = int(np.flatnonzero(~inside).max()) + 1
-    return _flat_top_block_length(covariances[: min(2 * m, m_max) + 1], n)
+        bandwidth = min(2 * (int(np.argmax(runs)) + 1), m_max)  # m: the first lag of the run
+    else:
+        # The R code's m, the last lag outside the band, is then at least m_max - K + 1, and
+        # 2 m at least m_max: ceil(sqrt(n)) + 2 >= K for n >= 9.
+        bandwidth = m_max
+    return _flat_top_block_length(covariances[: bandwidth + 1], n)
 
 
 def _flat_top_block_length(covariances: NDArray[np.floating], n: int) -> float:
@@ -288,7 +301,8 @@ def _flat_top_block_length(covariances: NDArray[np.floating], n: int) -> float:
         return 0.0
     if g == 0.0:
         return math.inf
-    return float((1.5 * (big_g / g) ** 2) ** (1 / 3) * n ** (1 / 3))
+    # (1.5 (G / g)**2)**(1/3) n**(1/3), without the square, which overflows first
+    return float((1.5 * n) ** (1 / 3) * abs(big_g / g) ** (2 / 3))
 
 
 def _create_block_indices(
@@ -388,9 +402,10 @@ def moving_block_bootstrap(
         If data has fewer than 2 elements
         If n_bootstrap < 1
         If alpha not in (0, 1)
-        If block_length < 1 (when an integer), or neither an integer nor one of "auto" and
-        "politis_white". Until 2.5.0 any value other than an integer and "auto" raised
-        ``TypeError``, and ``True`` was taken for 1.
+        If block_length < 1 (when an integer)
+        If block_length is neither an integer nor one of "auto" and "politis_white". This
+        error is also a ``TypeError``, which release 2.5.0 raised for such a value, though it
+        took ``True`` for 1
         If block_length is "politis_white" and data has fewer than 9 rows, or a value
         that is not finite
 
@@ -420,16 +435,24 @@ def moving_block_bootstrap(
     - For non-stationary data, consider tapered block bootstrap
 
     **Block length**: a block length of order ``n ** (1/3)`` minimizes the mean squared
-    error of a block bootstrap variance; for a one-sided and a two-sided distribution
-    function, which a percentile interval estimates, the orders are ``n ** (1/4)`` and
-    ``n ** (1/5)`` (Hall, Horowitz and Jing 1995). The constant depends on the dependence of
-    the data. For the mean of an AR(1) series of 200 rows (1,000 series, 500 replications
+    error of a block bootstrap variance; of order ``n ** (1/4)``, that of a one-sided
+    distribution function, such as each end of the percentile interval here; and of order
+    ``n ** (1/5)``, that of a symmetric two-sided one, ``P(|T| <= t)`` (Hall, Horowitz and
+    Jing 1995). The constant depends on the dependence of the data. Neither rule here is
+    shown to give this interval its best coverage; the coverage that follows is measured.
+    For the mean of an AR(1) series of 200 rows (1,000 series, 500 replications
     each), the 95% interval covers 93.5%, 90.4% and 61.4% at coefficients 0, 0.5 and 0.9
     with the default, 5 rows, and 93.4%, 90.8% and 79.3% with ``"politis_white"``, which
     took 18 rows on average at 0.9. At 0.9 none of the fixed lengths 5, 10, 15, 20, 30, 40,
     50 and 60 covered more than 79.2%: there the percentile interval falls short of its level
     at every block length tried. With 800 rows, 71.0% and 85.1% at 0.9
     (``docs/audits/evidence_2.6.0/block_length/``).
+
+    ``"politis_white"`` divides by an estimate of the spectral density at frequency zero.
+    For a series whose density there is near zero, strongly negatively autocorrelated or
+    differenced once too often, the estimate is large and the length is its upper bound,
+    ``ceil(min(3 * sqrt(n), n / 3))``: 43 rows for ``[1, -1] * 100``. It costs
+    ``O(n ** 1.5)`` for each column, the autocovariances to lag ``ceil(sqrt(n)) + 5``.
 
     Example
     -------
@@ -649,11 +672,11 @@ def bootstrap_ci_mae(
     BlockBootstrapResult
         Bootstrap CI result for MAE.
     """
-    if isinstance(block_length, str) and block_length == "politis_white":
-        block_length = _politis_white_block_length(np.abs(np.asarray(errors, dtype=np.float64)))
+    # The MAE of resampled errors is the mean of the resampled absolute errors, so that the
+    # absolute errors are the data, validated before any block length is chosen.
     return moving_block_bootstrap(
-        data=errors,
-        statistic_fn=lambda x: float(np.mean(np.abs(x))),
+        data=np.abs(np.asarray(errors, dtype=np.float64)),
+        statistic_fn=lambda x: float(np.mean(x)),
         n_bootstrap=n_bootstrap,
         block_length=block_length,
         alpha=alpha,

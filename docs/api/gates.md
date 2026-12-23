@@ -900,7 +900,8 @@ print(f"SE: {result.details['bootstrap_std']:.3f}")
 The `"auto"` setting is `floor(n^(1/3))`. The order n^(1/3) is that of the block length that
 minimizes the mean squared error of a bootstrap variance [T1]; the constant 1 is a convention
 [T3]. The optimal constant grows with the persistence of the errors, so the default is too short
-for persistent errors: at φ = 0.9 and 200 errors, the 95% interval covers about 57%.
+for persistent errors: at φ = 0.9 and 200 errors, the 95% interval for the mean covers 61%, and
+79% with `"politis_white"` (1,000 series; `docs/audits/evidence_2.6.0/block_length/`).
 `"politis_white"` estimates the length from the absolute errors (Politis & White 2004, as Patton,
 Politis & White 2009 correct it). Override when:
 - Persistent errors: `"politis_white"`, or a longer block

@@ -1,4 +1,4 @@
-sha256 of the block_bootstrap_ci.py that was imported: 27c5c2dece3d045f
+sha256 of the block_bootstrap_ci.py that was imported: 39088f877d9ea4d7
 1000 series per row; 500 bootstrap replications; 95% percentile interval
   phi     n  block length    coverage     se  mean length     range  mean width
   0.0   200  auto               0.935  0.008         5.00       5-5       0.272
