@@ -255,6 +255,21 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Fixed
 
+- **The regime indicators of a row used later rows, and nothing said so**
+  ([#133](https://github.com/brandon-behring/temporalcv/issues/133); audit of 2026-12-08,
+  05 CVG-14). Both changepoint detectors find a changepoint with the rows after it, and
+  `classify_regimes_from_changepoints` labels each segment by statistics of all its rows,
+  against thresholds taken across all segments. On 200 series of 120 rows with a level shift
+  at row 60, `periods_since_change` from a detection on the whole series differed from the
+  value known at each row on 7.25 of 101 rows on average (10.99 with PELT), and PELT's labels
+  on 7.18. Changepoints from the training rows did not suffice: replacing the rows after the
+  first 70 changed the labels of 68.6 of the 70 training rows on average. The new keyword
+  `train_size` of `create_regime_indicators` and `classify_regimes_from_changepoints` takes
+  the labels from the training rows alone and gives every later row the last training label;
+  a changepoint at or after `train_size` raises `ValueError`. With it no indicator of any row
+  changed. The default is unchanged, and the docstrings now say that detection is offline
+  (`docs/audits/evidence_2.6.0/regime_indicators/`).
+
 - **The default block length of the block bootstrap was called optimal** (#135; 04 STAT-21, 12
   LIT-06). `n ** (1/3)` is the order at which the block length that minimizes the mean squared
   error of a bootstrap variance grows (Kunsch 1989; Hall, Horowitz and Jing 1995); the constant

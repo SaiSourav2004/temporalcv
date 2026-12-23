@@ -3,9 +3,21 @@ Changepoint Detection for Time Series.
 
 Detects structural breaks in time series, useful for:
 1. Identifying regime boundaries (e.g., LOW → HIGH volatility)
-2. Training models on post-changepoint data only
-3. Creating regime indicators as features
+2. Training models on the data after the last changepoint of the training rows
+3. Creating regime indicators as features, from the training rows of each fold
 4. Understanding when series behavior changed
+
+Detection is offline
+--------------------
+Both detectors use the rows after a changepoint to find it. The variance detector compares
+the ``window`` rows on either side of each row and sets its threshold from the first
+differences of the whole series; PELT minimizes a penalized cost over the whole series. The
+changepoints found on the first rows of a series can therefore differ from those found on all
+of it, and indicators built from the changepoints of the whole series give each row
+information from later rows. As features, detect on the training rows of each fold and pass
+``train_size`` to ``create_regime_indicators``: every indicator of a row then depends on the
+training rows and on the position of the row alone, and the rows after the training rows carry
+the regime known when training ends (``docs/audits/evidence_2.6.0/regime_indicators/``).
 
 Algorithms
 ----------
@@ -155,6 +167,11 @@ def detect_changepoints_variance(
     The robust MAD-of-first-differences baseline requires some idiosyncratic
     noise to be informative; a perfectly noise-free step has zero baseline MAD
     and falls back to the (shift-contaminated) global standard deviation.
+
+    Detection is offline: a changepoint at row ``i`` is found from the rows up to
+    ``i + window + min_segment_length - 2``, against a threshold from the differences of
+    the whole series, so that one found on the first rows of a series can vanish or move
+    when rows are added (module docstring).
     """
     arr = np.asarray(series).ravel()
     n = len(arr)
@@ -328,6 +345,11 @@ def detect_changepoints_pelt(
     PELT is exact and optimal - it finds the changepoints that minimize
     the total cost (sum of segment costs + penalty * n_changepoints).
 
+    Detection is offline: the cost is that of the whole series, and the penalty
+    scales with its length and with the noise of all its rows, so that the
+    changepoints found on the first rows of a series can move or vanish when rows
+    are added (module docstring).
+
     Minus twice the Gaussian log-likelihood of a mean-shift model is the sum
     of squared deviations divided by the noise variance, so a penalty of
     ``log(n)`` per parameter on the likelihood is ``variance * log(n)`` per
@@ -438,7 +460,9 @@ def detect_changepoints(
 ) -> ChangepointResult:
     """Unified changepoint detection interface.
 
-    Convenience function that selects the best available algorithm.
+    Convenience function that selects the best available algorithm. Both
+    algorithms are offline: they find a changepoint with the rows after it
+    (module docstring).
 
     Parameters
     ----------
@@ -495,11 +519,51 @@ def detect_changepoints(
     )
 
 
+def _check_train_size(train_size: object, n: int, indices: list[int]) -> int:
+    """
+    Check ``train_size``, the number of training rows, for a series of ``n`` rows and
+    changepoints at rows ``indices``.
+
+    Returns
+    -------
+    int
+        ``train_size``.
+
+    Raises
+    ------
+    TypeError
+        If ``train_size`` is not an integer (a ``bool`` is not one).
+    ValueError
+        If it is not between 1 and ``n``, or a changepoint lies at or after it.
+
+    Examples
+    --------
+    >>> _check_train_size(40, 60, [10, 30])
+    40
+    """
+    if isinstance(train_size, bool) or not isinstance(train_size, (int, np.integer)):
+        raise TypeError(f"train_size must be an integer, got {train_size!r}.")
+    if not 1 <= train_size <= n:
+        raise ValueError(
+            f"train_size must be between 1 and the {n} rows of the series, got {train_size}."
+        )
+    later = sorted(i for i in indices if i >= train_size)
+    if later:
+        raise ValueError(
+            f"train_size={train_size}, but changepoints lie at rows {later}: with train_size "
+            "the changepoints must come from the training rows, the first train_size, or the "
+            "indicators of a row use later rows."
+        )
+    return int(train_size)
+
+
 def classify_regimes_from_changepoints(
     series: ArrayLike,
     changepoints: list[Changepoint] | ChangepointResult,
     method: Literal["volatility", "level", "trend"] = "volatility",
     thresholds: tuple[float, float] | None = None,
+    *,
+    train_size: int | None = None,
 ) -> np.ndarray:
     """Assign regime labels to segments between changepoints.
 
@@ -524,6 +588,15 @@ def classify_regimes_from_changepoints(
            With fewer than three segments the thresholds were ``0.5 * mean``
            and ``1.5 * mean``, which change places for a negative mean: one
            segment at -10 was LOW where one at +10 was MEDIUM.
+    train_size : int | None
+        The number of training rows, the first ones. Where given, the changepoints
+        must lie in them, the segment values and the thresholds come from them alone,
+        and every later row takes the label of the last training segment, the regime
+        known when training ends. Where None, the default, every row is used: the label
+        of a row then depends on the later rows of its segment and, through the
+        thresholds, on later segments. That describes a series; it is not a feature.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
@@ -540,6 +613,17 @@ def classify_regimes_from_changepoints(
     >>> regimes = classify_regimes_from_changepoints(series, result, method='level')
     >>> regimes[0]  # First segment is the low-level regime
     'LOW'
+
+    With ``train_size``, the rows after the training rows carry the last training label,
+    whatever their values:
+
+    >>> later = series.copy()
+    >>> later[45:] = 100.0
+    >>> found = detect_changepoints_variance(series[:45], penalty=2.0)
+    >>> a = classify_regimes_from_changepoints(series, found, method='level', train_size=45)
+    >>> b = classify_regimes_from_changepoints(later, found, method='level', train_size=45)
+    >>> bool((a == b).all()), str(a[-1])
+    (True, 'HIGH')
     """
     check_option("method", method, ("volatility", "level", "trend"))
     arr = np.asarray(series).ravel()
@@ -550,6 +634,11 @@ def classify_regimes_from_changepoints(
         cp_list = list(changepoints.changepoints)
     else:
         cp_list = list(changepoints)
+
+    if train_size is not None:
+        known = _check_train_size(train_size, n, [cp.index for cp in cp_list])
+        labels = classify_regimes_from_changepoints(arr[:known], cp_list, method, thresholds)
+        return np.concatenate([labels, np.full(n - known, labels[-1], dtype=object)])
 
     # Get segment boundaries
     cp_indices = [0] + [cp.index for cp in cp_list] + [n]
@@ -606,8 +695,10 @@ def create_regime_indicators(
     series: ArrayLike,
     changepoints: list[Changepoint] | ChangepointResult,
     recent_window: int = 4,
+    *,
+    train_size: int | None = None,
 ) -> dict[str, np.ndarray]:
-    """Create regime indicator features for modeling.
+    """Create regime indicators: features where ``train_size`` is given.
 
     Parameters
     ----------
@@ -617,6 +708,15 @@ def create_regime_indicators(
         Detected changepoints.
     recent_window : int
         Number of observations to consider as "recent" regime change.
+    train_size : int | None
+        The number of training rows, the first ones, from which ``changepoints`` were
+        detected. Where given, the changepoints must lie in them, and the labels come from
+        them alone (``classify_regimes_from_changepoints``): every indicator of a row then
+        depends on the training rows and on the position of the row, and the later rows
+        carry the regime known when training ends. Where None, the default, the labels
+        use every row.
+
+        .. versionadded:: 2.6.0
 
     Returns
     -------
@@ -640,8 +740,22 @@ def create_regime_indicators(
     >>> 'regime_labels' in indicators
     True
 
+    As features for the 15 rows after 45 training rows, from those rows alone:
+
+    >>> rng = np.random.default_rng(42)
+    >>> noisy = series + rng.normal(0, 0.1, 60)
+    >>> found = detect_changepoints_variance(noisy[:45])
+    >>> features = create_regime_indicators(noisy, found, train_size=45)
+    >>> [cp.index for cp in found.changepoints], int(features["periods_since_change"][59])
+    ([30], 29)
+
     Notes
     -----
+    The changepoints of a whole series are found with its later rows (module
+    docstring). Indicators built from them describe the series; as features they give
+    each row information from later rows. Detect on the training rows and pass
+    ``train_size``.
+
     .. versionchanged:: 2.5.0
        Rows before the first changepoint are not flagged. Through 2.4.1 the
        distance from the start of the series stood in for the distance from a
@@ -658,6 +772,8 @@ def create_regime_indicators(
         cp_list = list(changepoints)
 
     cp_indices = [cp.index for cp in cp_list]
+    if train_size is not None:
+        _check_train_size(train_size, n, cp_indices)
 
     # Periods since last changepoint
     periods_since: np.ndarray = np.zeros(n, dtype=int)
@@ -676,8 +792,8 @@ def create_regime_indicators(
     # Recent regime change: only where a changepoint precedes the row
     is_recent = after_a_change & (periods_since <= recent_window) & (periods_since > 0)
 
-    # Regime labels
-    regime_labels = classify_regimes_from_changepoints(arr, cp_list)
+    # Regime labels: from the training rows alone where train_size is given
+    regime_labels = classify_regimes_from_changepoints(arr, cp_list, train_size=train_size)
 
     # One-hot encoding
     regime_low = (regime_labels == "LOW").astype(int)
