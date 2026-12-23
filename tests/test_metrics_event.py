@@ -232,11 +232,10 @@ class TestPRAUC:
     """Test PR-AUC computation."""
 
     def test_perfect_ranking(self) -> None:
-        """Perfect ranking has high PR-AUC (not necessarily 1.0).
+        """A perfect ranking scores 1.0: every threshold that adds recall has precision 1.
 
-        Note: PR-AUC for perfect ranking is NOT 1.0 under standard formulation.
-        The curve starts at (recall=0, precision=baseline), not (0, 1).
-        For 3/5 positives (baseline=0.6), perfect ranking gives ~0.93.
+        Before 2.6.0 the trapezoid started at (recall 0, precision = baseline) and gave
+        0.933 for this case (#130).
         """
         # All positives ranked before all negatives
         pred_probs = np.array([0.9, 0.8, 0.7, 0.2, 0.1])
@@ -244,9 +243,8 @@ class TestPRAUC:
 
         result = compute_pr_auc(pred_probs, actuals)
 
-        # Perfect ranking should be significantly above baseline (0.6)
-        assert result.pr_auc > result.baseline + 0.1
-        assert result.pr_auc == pytest.approx(0.933, abs=0.01)
+        assert result.pr_auc == pytest.approx(1.0, abs=1e-12)
+        assert result.baseline == pytest.approx(0.6)
 
     def test_worst_ranking(self) -> None:
         """Inverse ranking should have low PR-AUC."""
@@ -638,20 +636,15 @@ class TestKnownValues:
         assert result.brier_score == pytest.approx(0.01)
 
     def test_prauc_known_value(self) -> None:
-        """PR-AUC should match manual calculation for simple case.
+        """Average precision by hand for a ranking that is not perfect.
 
-        Note: With baseline=0.5, perfect ranking gives PR-AUC ≈ 0.875.
-        PR curve: (0, 0.5) -> (0.5, 1) -> (1, 1)
-        AUC = 0.5*0.5 + 0.5*(1+1)/2 = 0.25 + 0.5 = 0.75... actually
-        For 2/4 positives: recall points at 0.5 and 1.0 with precision 1 and 1.
-        Trapezoid from (0, 0.5) to (0.5, 1) to (1, 1).
+        The threshold 0.9 adds recall 1/2 at precision 1, the threshold 0.7 adds recall 1/2
+        at precision 2/3, and 0.8 and 0.6 add no recall: 1/2 + 1/3 = 5/6.
         """
-        # Simple case: 2 positives at top
-        probs = np.array([1.0, 0.9, 0.1, 0.0])
-        actuals = np.array([1, 1, 0, 0])
+        probs = np.array([0.9, 0.8, 0.7, 0.6])
+        actuals = np.array([1, 0, 1, 0])
 
         result = compute_pr_auc(probs, actuals)
 
-        # Perfect ranking with 50% positives, starting at baseline=0.5
-        assert result.pr_auc == pytest.approx(0.875, abs=0.01)
+        assert result.pr_auc == pytest.approx(5 / 6, abs=1e-12)
         assert result.baseline == pytest.approx(0.5)

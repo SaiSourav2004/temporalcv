@@ -278,6 +278,19 @@ For the three tests delegated to arch, the scripts and their outputs are in
   tagged `floor(n ** (1/3))` "[T1] optimal" and credited it to Politis and Romano (1994), who did
   not give it. The order is now [T1] and its constant 1 [T3], and the documentation says that the
   default is too short for persistent data. The numbers do not change.
+
+- **`compute_pr_auc` returns average precision**
+  ([#130](https://github.com/brandon-behring/temporalcv/issues/130); found in the 2.5.0 work on
+  #111). Release 2.5.0 integrated the precision–recall curve by trapezoids from the point
+  (recall 0, precision = baseline), which is below average precision in general and scores a
+  perfect ranking below 1: 0.5244 against scikit-learn's 0.5979 on the audit's case of 40 rows
+  with 9 distinct probabilities, 0.933 for three positives ranked above two negatives, and 19/24
+  for 0.9, 0.5, 0.5, 0.1 with one positive in the tied pair. `pr_auc` is now the sum, over the
+  distinct probabilities, of the recall each adds times the precision of everything at or above
+  it: `sklearn.metrics.average_precision_score`, to within 1e-12 in the tests. Those three cases
+  give 0.5979, 1.0 and 5/6, and `lift_over_baseline` follows. `precision_at_50_recall` is
+  unchanged.
+
 - **The quadratic spectral kernel weighs every lag**
   ([#89](https://github.com/brandon-behring/temporalcv/issues/89); audit of 2026-12-08).
   `long_run_covariance`, `newey_west_se` and `newey_west_covariance` with
