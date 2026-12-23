@@ -30,7 +30,7 @@ graph TD
 |--------|----------|----------|
 | `SplitConformalPredictor` | Stationary data | Tighter intervals, coverage guarantee |
 | `AdaptiveConformalPredictor` | Regime shifts, drift | Adapts to changes, no finite-sample guarantee |
-| `BootstrapUncertainty` | Model uncertainty | Computationally expensive |
+| `BootstrapUncertainty` | Skewed or biased errors | Same guarantee as split conformal; finite bounds need `2 / alpha - 1` residuals |
 
 ### Common Mistakes
 
@@ -234,15 +234,15 @@ for pred, actual in zip(test_preds, test_actuals):
 
 ### `BootstrapUncertainty`
 
-Bootstrap-based prediction intervals.
+Prediction intervals from the ranks of signed calibration residuals.
 
 ```python
 class BootstrapUncertainty:
     def __init__(
         self,
-        n_bootstrap: int = 10_000,
+        n_bootstrap: int | None = None,
         alpha: float = 0.05,
-        random_state: int = 42,
+        random_state: int | None = None,
     )
 ```
 
@@ -250,36 +250,48 @@ class BootstrapUncertainty:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `n_bootstrap` | `int` | `10000` | Residuals drawn for each prediction |
+| `n_bootstrap` | `int \| None` | `None` | Deprecated in 2.6.0 and without effect; passing it warns. Removed in 3.0.0 |
 | `alpha` | `float` | `0.05` | Miscoverage rate |
-| `random_state` | `int` | `42` | Random seed |
+| `random_state` | `int \| None` | `None` | Deprecated in 2.6.0 and without effect; passing it warns. Removed in 3.0.0 |
 
-**Changed in 2.5.0**: the default `n_bootstrap` was 100. With 100 calibration
-residuals and a 95% target (i.i.d. N(0, 1) errors, 2,000 replications) the
-intervals covered 92.45% at 100 draws and cover 94.14% at 10,000, which is also
-the coverage of the residuals' own percentiles. The 0.86 points still missing come
-from the method, not from the draws. Pass `n_bootstrap=100` to reproduce old
-intervals.
+With `n` calibration residuals `actual - prediction` sorted, the bounds are the
+prediction plus the residuals of ranks `a = (n + 1 - k) // 2` and `b = a + k`,
+where `k = ceil((n + 1)(1 - alpha))` is the rank `SplitConformalPredictor` uses.
+A new exchangeable residual lies between them with probability at least
+`k / (n + 1)`, which is at least `1 - alpha`, and exactly `k / (n + 1)` when
+residuals cannot tie. With 100 residuals and `alpha=0.05`, the bounds are the 2nd
+and 98th smallest residuals, and cover 96 / 101 = 95.05%. The bounds of
+`SplitConformalPredictor` lie at the same distance on both sides of the prediction;
+these follow skewed or biased residuals.
 
-**Time and memory**: time grows as `n_bootstrap` × number of predictions. At the
-default, a call measured 0.4 seconds for 1,000 predictions and 33 seconds for
-100,000. Memory is bounded: `predict_interval` holds at most 20,000,000 draws
-(160 MB) at once, and measured 80 MB and 162 MB for those two calls.
+| Residuals | Lower bound | Upper bound |
+|-----------|-------------|-------------|
+| At least `2 / alpha - 1` (39 at `alpha=0.05`) | Residual `a` | Residual `b` |
+| Fewer, with one rank left out | `-inf` | Residual `b` |
+| Fewer, with no rank left out (`k = n + 1`) | `-inf` | `inf` |
 
-| `n_bootstrap` × predictions | How the draws are taken | Intervals |
-|-----------------------------|-------------------------|-----------|
-| At most 20,000,000 | One array | Those of every earlier release for the same `n_bootstrap` and `random_state` |
-| More (above 2,000 predictions at the default, above 200,000 at `n_bootstrap=100`) | Consecutive blocks of `20_000_000 // n_bootstrap` predictions, in order from one generator | Fixed by `random_state`, but not those one array would give; they cover alike |
+`fit` warns when a bound is infinite, and raises `ValueError` for arrays that
+are not one-dimensional or differ in length, for no residuals, and for a NaN or
+infinite value.
+
+**Changed in 2.6.0** ([#129](https://github.com/brandon-behring/temporalcv/issues/129)):
+the bounds were the `alpha / 2` and `1 - alpha / 2` percentiles of `n_bootstrap`
+residuals drawn with replacement for each prediction. Percentiles carry no
+finite-sample correction: with 100 calibration residuals, 100 test points, i.i.d.
+N(0, 1) errors and a 95% target, they covered 94.14% over 2,000 replications at the
+default of 10,000 draws, where the ranks cover 95.13%. The intervals no longer depend
+on a seed, and a call no longer takes time in proportion to `n_bootstrap`.
+`PredictionInterval.method` is still `"bootstrap"`.
 
 #### Methods
 
 ##### `fit(predictions, actuals)`
 
-Fit bootstrap estimator on residuals.
+Store the calibration residuals `actuals - predictions`.
 
 ##### `predict_interval(predictions)`
 
-Construct bootstrap prediction intervals.
+Add the residuals of ranks `a` and `b` to each prediction.
 
 ---
 
@@ -365,7 +377,7 @@ print(f"Interval score: {quality['interval_score']:.4f}")
 |--------|------|------|
 | Split Conformal | Coverage guarantee, simple | Needs separate calibration set |
 | Adaptive Conformal | Handles drift | No finite-sample guarantee |
-| Bootstrap | No assumptions | Computationally expensive |
+| Bootstrap (signed ranks) | Coverage guarantee, asymmetric bounds | Needs `2 / alpha - 1` residuals for finite bounds |
 
 ---
 

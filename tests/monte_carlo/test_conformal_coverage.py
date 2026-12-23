@@ -16,7 +16,6 @@ import warnings
 import numpy as np
 import pytest
 
-from temporalcv import conformal
 from temporalcv.conformal import BootstrapUncertainty, SplitConformalPredictor
 
 # =============================================================================
@@ -300,106 +299,48 @@ class TestSplitConformalExactCoverage:
 
 
 # =============================================================================
-# BootstrapUncertainty: Number of Draws
+# BootstrapUncertainty: Coverage of the Conformal Ranks
 # =============================================================================
 
 
 @pytest.mark.slow
 @pytest.mark.monte_carlo
-class TestBootstrapUncertaintyDraws:
+class TestBootstrapUncertaintyCoverage:
     """
-    Coverage of BootstrapUncertainty on the design of the 2026-12-08 audit (16 G6):
-    100 calibration residuals and 100 test errors, i.i.d. N(0, 1), 95% target.
+    Coverage of BootstrapUncertainty on the design of the 2026-12-08 audit (16 G6,
+    E9a): 100 calibration residuals and 100 test errors, i.i.d. N(0, 1), 95% target.
 
-    Over the audit's 2,000 replications the intervals covered 92.45% with 100
-    draws (the default before 2.5.0), 94.14% with 10,000 draws (the default
-    now), and 94.14% in the limit of infinitely many draws.
+    Before 2.6.0 the bounds were percentiles of residuals drawn with replacement.
+    The bounds are now the residuals of ranks a and b = a + k, k = ceil((n + 1)(1 - alpha)),
+    which cover exactly k / (n + 1) in expectation for continuous exchangeable
+    residuals: 96 / 101 = 95.05% on E9a (#129; the numbers before and after are in
+    docs/audits/evidence_2.6.0/bootstrap_uncertainty).
     """
 
-    def test_default_draws_recover_the_cost_of_100_draws(self) -> None:
-        """On the first 60 replications, the default recovers what 100 draws lose."""
-        N_REPS, N_CAL, N_TEST, ALPHA = 60, 100, 100, 0.05
+    @staticmethod
+    def _coverage(n_cal: int, alpha: float, reps: int) -> tuple[float, float]:
+        """Mean coverage over the replications, and its Monte Carlo standard error."""
         rng = np.random.default_rng(20261208)
-        calibration = rng.standard_normal((2000, N_CAL))[:N_REPS]
-        test = rng.standard_normal((2000, N_TEST))[:N_REPS]
-        zeros_cal, zeros_test = np.zeros(N_CAL), np.zeros(N_TEST)
+        cal = rng.standard_normal((reps, n_cal))
+        test = rng.standard_normal((reps, 100))
+        covered = np.empty(reps)
+        for r in range(reps):
+            interval = BootstrapUncertainty(alpha=alpha).fit(np.zeros(n_cal), cal[r])
+            interval = interval.predict_interval(np.zeros(100))
+            covered[r] = np.mean((test[r] >= interval.lower) & (test[r] <= interval.upper))
+        return float(covered.mean()), float(covered.std(ddof=1) / np.sqrt(reps))
 
-        def coverage(lower: np.ndarray, upper: np.ndarray, actuals: np.ndarray) -> float:
-            return float(np.mean((actuals >= lower) & (actuals <= upper)))
+    def test_coverage_on_the_audit_design_is_within_a_point_of_95(self) -> None:
+        """2,000 replications: 95.13% (94.14% before 2.6.0, with 10,000 draws)."""
+        mean, se = self._coverage(100, 0.05, 2000)
+        assert abs(mean - 0.95) <= 0.01
+        assert abs(mean - 96 / 101) <= 4 * se
 
-        with_default, with_100, limit = [], [], []
-        for r in range(N_REPS):
-            interval = BootstrapUncertainty(alpha=ALPHA, random_state=r)
-            interval = interval.fit(zeros_cal, calibration[r]).predict_interval(zeros_test)
-            with_default.append(coverage(interval.lower, interval.upper, test[r]))
-
-            interval = BootstrapUncertainty(100, ALPHA, random_state=r)
-            interval = interval.fit(zeros_cal, calibration[r]).predict_interval(zeros_test)
-            with_100.append(coverage(interval.lower, interval.upper, test[r]))
-
-            # Infinitely many draws: the percentiles of the residuals themselves.
-            low, high = np.quantile(
-                calibration[r], [ALPHA / 2, 1 - ALPHA / 2], method="inverted_cdf"
-            )
-            limit.append(coverage(np.full(N_TEST, low), np.full(N_TEST, high), test[r]))
-
-        cost_of_100_draws = float(np.mean(limit) - np.mean(with_100))
-        recovered = float(np.mean(with_default) - np.mean(with_100))
-
-        assert cost_of_100_draws > 0.010, f"100 draws cost {cost_of_100_draws:.4f}"
-        assert recovered >= 0.9 * cost_of_100_draws, (
-            f"default recovers {recovered:.4f} of the {cost_of_100_draws:.4f} that 100 draws cost"
-        )
-        assert abs(np.mean(with_default) - np.mean(limit)) < 0.003
-
-
-@pytest.mark.slow
-@pytest.mark.monte_carlo
-class TestBootstrapUncertaintyBlocks:
-    """
-    A call over the draw budget takes the predictions in blocks. The blocks get
-    other random draws than one array would, so the intervals differ draw by
-    draw; they must not differ in distribution.
-
-    Design of the 2026-12-08 audit (16 G6): 100 calibration residuals and 100
-    test errors, i.i.d. N(0, 1), 95% target. With 400 draws, 300 replications
-    covered 93.74% in one array and 93.68% in four blocks of 25 predictions: a
-    difference of 0.06 points with a paired standard error of 0.07.
-    """
-
-    def test_blocked_and_one_array_intervals_cover_alike(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Coverage agrees within Monte Carlo error, and mean width within 1%."""
-        N_REPS, N_CAL, N_TEST, ALPHA, N_BOOTSTRAP = 300, 100, 100, 0.05, 400
-        rng = np.random.default_rng(20261208)
-        calibration = rng.standard_normal((2000, N_CAL))[:N_REPS]
-        test = rng.standard_normal((2000, N_TEST))[:N_REPS]
-        zeros_cal, zeros_test = np.zeros(N_CAL), np.zeros(N_TEST)
-
-        def run() -> tuple[np.ndarray, np.ndarray]:
-            coverage, width = [], []
-            for r in range(N_REPS):
-                interval = BootstrapUncertainty(N_BOOTSTRAP, ALPHA, random_state=r)
-                interval = interval.fit(zeros_cal, calibration[r]).predict_interval(zeros_test)
-                coverage.append(np.mean((test[r] >= interval.lower) & (test[r] <= interval.upper)))
-                width.append(interval.mean_width)
-            return np.array(coverage), np.array(width)
-
-        assert N_BOOTSTRAP * N_TEST <= conformal._BOOTSTRAP_DRAW_BUDGET
-        one_array_coverage, one_array_width = run()
-
-        # 10,000 draws at once: blocks of 25 predictions, four to a call.
-        monkeypatch.setattr(conformal, "_BOOTSTRAP_DRAW_BUDGET", 10_000)
-        blocked_coverage, blocked_width = run()
-
-        assert not np.array_equal(blocked_width, one_array_width), "the blocked path did not run"
-
-        difference = blocked_coverage - one_array_coverage
-        standard_error = float(np.std(difference, ddof=1) / np.sqrt(N_REPS))
-        assert abs(difference.mean()) < 4 * standard_error, (
-            f"coverage {blocked_coverage.mean():.4f} blocked, {one_array_coverage.mean():.4f} "
-            f"in one array: {difference.mean():+.4f} with standard error {standard_error:.4f}"
-        )
-        assert standard_error < 0.002
-        assert abs(blocked_width.mean() / one_array_width.mean() - 1) < 0.01
+    @pytest.mark.parametrize(
+        ("n_cal", "alpha", "expected"),
+        [(39, 0.05, 38 / 40), (50, 0.10, 46 / 51), (200, 0.05, 191 / 201), (400, 0.01, 397 / 401)],
+    )
+    def test_coverage_is_the_rank_coverage(self, n_cal: int, alpha: float, expected: float) -> None:
+        """500 replications at each size and level, against k / (n + 1)."""
+        mean, se = self._coverage(n_cal, alpha, 500)
+        assert abs(mean - expected) <= 4 * se
