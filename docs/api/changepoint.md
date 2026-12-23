@@ -158,8 +158,53 @@ regime change, also in a series with no changepoint. For a negative mean the two
 were in the wrong order: one segment at −10 was `"LOW"` where one at +10 was `"MEDIUM"`.
 ```
 
-The changepoints of a series are found from the whole series. Indicators built from them are
-features that know the future unless the changepoints were found on training data only.
+### Features from the training rows
+
+Both detectors are offline: they find a changepoint with the rows after it, and the threshold of
+the variance detector and the penalty of PELT use every row. The labels come from statistics of
+whole segments, against thresholds taken across segments. Built from the changepoints of a whole
+series, the indicators of a row therefore use later rows. Changepoints detected on the training
+rows are not enough either: the last training segment runs on into the later rows, whose values
+then set its label and, through the thresholds, the labels of every segment.
+
+As features, detect on the training rows of each fold and pass `train_size`. The labels then come
+from the training rows alone, and every later row carries the last training label:
+
+```python
+import numpy as np
+from temporalcv.changepoint import (
+    classify_regimes_from_changepoints,
+    create_regime_indicators,
+    detect_changepoints_variance,
+)
+
+rng = np.random.default_rng(0)
+series = np.concatenate([np.zeros(60), np.full(60, 3.0)]) + rng.normal(0, 0.5, 120)
+
+found = detect_changepoints_variance(series[:70])  # the 70 training rows only
+print([c.index for c in found.changepoints])  # [60]
+
+features = create_regime_indicators(series, found, train_size=70)
+print(features["periods_since_change"][[69, 70, 119]].tolist())  # [9, 10, 59]
+
+later = series.copy()
+later[70:] = -5.0  # other values after the training rows
+for values in (series, later):
+    labels = classify_regimes_from_changepoints(values, found, method="level", train_size=70)
+    print(labels[[0, 69, 70, 119]].tolist())  # ['LOW', 'HIGH', 'HIGH', 'HIGH'] both times
+
+labels = classify_regimes_from_changepoints(later, found, method="level")  # every row
+print(labels[[0, 69, 70, 119]].tolist())  # ['HIGH', 'LOW', 'LOW', 'LOW']
+```
+
+A changepoint at or after `train_size` raises `ValueError`. On 200 series of 120 rows with a level
+shift at row 60, replacing the rows after the first 70 changed the labels of 68.6 of the 70
+training rows on average without `train_size`, and of none with it
+(`docs/audits/evidence_2.6.0/regime_indicators/`).
+
+```{versionadded} 2.6.0
+`train_size` in `create_regime_indicators` and `classify_regimes_from_changepoints`.
+```
 
 ## See Also
 

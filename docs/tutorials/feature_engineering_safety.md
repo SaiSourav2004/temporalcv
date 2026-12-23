@@ -77,7 +77,7 @@ These features are legitimate but easy to implement incorrectly.
 | Percentile ranks | Full-series percentiles | Compute on training only, apply to test |
 | Standardization | Fit on all data | Fit on training only |
 | Target encoding | Include test targets | Use only training targets |
-| Regime indicators | Computed on full series | Use changepoint detection with lag |
+| Regime indicators | Changepoints and labels from the full series | Detect on the training rows; pass `train_size` to `create_regime_indicators` |
 
 **Code Example — Dangerous vs Safe Percentile**:
 ```python
