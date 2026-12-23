@@ -1,5 +1,6 @@
 """
-Reference tests for the metric and comparison fixes of 2.5.0.
+Reference tests for the metric and comparison fixes of 2.5.0, and PR-AUC as average
+precision (2.6.0).
 
 Each class states its reference: a value computed by hand, scikit-learn's
 ``average_precision_score``, or the wealth path written out. The cases are those of the
@@ -14,7 +15,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
 from sklearn.metrics import average_precision_score
 
 from temporalcv.benchmarks import DatasetMetadata, TimeSeriesDataset
@@ -141,29 +141,18 @@ class TestMaxDrawdownCountsAFirstPeriodLoss:
 
 
 # =============================================================================
-# PR-AUC: the order of tied probabilities does not matter
+# PR-AUC: average precision, whatever the order of tied probabilities
 # =============================================================================
-
-
-def _pr_auc_2_4_1(probs: np.ndarray, labels: np.ndarray) -> float:
-    """The formula of 2.4.1: one point per observation, in the order ``argsort`` gave."""
-    order = np.argsort(-probs)
-    hits = np.cumsum(labels[order])
-    precision = hits / np.arange(1, len(labels) + 1)
-    recall = hits / labels.sum()
-    baseline = labels.sum() / len(labels)
-    xs = np.concatenate([[0.0], recall])
-    ys = np.concatenate([[baseline], precision])
-    return float(np.sum(np.diff(xs) * (ys[1:] + ys[:-1]) / 2.0))
 
 
 class TestPrAucWithTies:
     """
-    References: scikit-learn's ``average_precision_score`` where the two conventions
-    coincide, and trapezoids computed by hand elsewhere.
+    References: scikit-learn's ``average_precision_score``, and sums computed by hand.
 
     2.4.1 added one point per observation in the order the sort returned, so the same
-    (probability, label) pairs gave different areas in different row orders.
+    (probability, label) pairs gave different areas in different row orders. 2.5.0 fixed
+    the order and kept a trapezoid from (recall 0, precision = baseline); 2.6.0 returns
+    average precision (#130).
     """
 
     @pytest.mark.parametrize("labels", [[1, 1, 0, 0], [0, 0, 1, 1], [1, 0, 1, 0]])
@@ -182,30 +171,34 @@ class TestPrAucWithTies:
         """
         Probabilities 0.9, 0.5, 0.5, 0.1 with one positive in the tied pair.
 
-        Points: (0, 0.5) start, (0.5, 1) at 0.9, (1, 2/3) at 0.5, (1, 0.5) at 0.1.
-        Area: 0.5 * (0.5 + 1) / 2 + 0.5 * (1 + 2/3) / 2 = 0.375 + 5/12 = 19/24.
-        2.4.1 gave 0.875 or 0.6667 depending on which row came first.
+        The threshold 0.9 adds recall 1/2 at precision 1; the threshold 0.5 adds recall 1/2
+        at precision 2/3. Average precision: 1/2 + 1/3 = 5/6. 2.5.0's trapezoid gave 19/24,
+        and 2.4.1 gave 0.875 or 0.6667 depending on which row came first.
         """
         result = compute_pr_auc(np.array([0.9, 0.5, 0.5, 0.1]), np.array(labels))
 
-        assert result.pr_auc == pytest.approx(19 / 24, abs=1e-12)
+        assert result.pr_auc == pytest.approx(5 / 6, abs=1e-12)
 
     @pytest.mark.parametrize("labels", [[1, 1, 0, 0], [0, 1, 1, 0], [1, 0, 1, 0]])
     def test_three_tied_by_hand(self, labels: list[int]) -> None:
         """
         Probabilities 0.8, 0.8, 0.8, 0.2: the run holds two positives and one negative.
 
-        Its two points carry half a false positive and one: (0.5, 1/1.5) and (1, 2/3).
-        Area: 0.5 * (0.5 + 2/3) / 2 + 0.5 * 2/3 = 7/24 + 1/3 = 0.625.
+        One threshold adds all the recall at precision 2/3, so average precision is 2/3
+        (2.5.0's trapezoid: 0.625). ``precision_at_50_recall`` keeps its 2.5.0 curve, whose
+        points in the run carry half a false positive and one: (0.5, 1/1.5) and (1, 2/3).
         2.4.1 gave 0.875, 0.6667 or 0.4167 for the three orders.
         """
         result = compute_pr_auc(np.array([0.8, 0.8, 0.8, 0.2]), np.array(labels))
 
-        assert result.pr_auc == pytest.approx(0.625, abs=1e-12)
+        assert result.pr_auc == pytest.approx(2 / 3, abs=1e-12)
         assert result.precision_at_50_recall == pytest.approx(2 / 3, abs=1e-12)
 
     def test_joint_permutations_give_one_value(self) -> None:
-        """The audit's design: 289 distinct values from 0.4741 to 0.6080 in 2.4.1."""
+        """
+        The audit's design: 289 distinct values from 0.4741 to 0.6080 in 2.4.1, one value
+        in 2.5.0 (0.5244), and scikit-learn's 0.5979 now.
+        """
         rng = np.random.default_rng(SEED)
         labels = (rng.random(40) < 0.3).astype(int)
         probs = np.clip(np.round(0.3 + 0.3 * labels + rng.normal(scale=0.2, size=40), 1), 0, 1)
@@ -218,34 +211,39 @@ class TestPrAucWithTies:
 
         assert {r.pr_auc for r in results} == {results[0].pr_auc}
         assert {r.precision_at_50_recall for r in results} == {results[0].precision_at_50_recall}
-        assert results[0].pr_auc == pytest.approx(0.5244, abs=5e-5)
+        assert results[0].pr_auc == pytest.approx(average_precision_score(labels, probs), abs=1e-12)
+        assert results[0].pr_auc == pytest.approx(0.5979, abs=5e-5)
 
     def test_a_tie_within_one_class_changes_nothing(self) -> None:
         """
         Three positives ranked above seven negatives, tied among themselves or not.
 
-        Points (1/3, 1), (2/3, 1), (1, 1), (1, 0.3) from the start (0, 0.3):
-        (0.3 + 1) / 2 / 3 + 2/3 = 0.88333.
+        Every threshold that adds recall has precision 1, so average precision is 1
+        (2.5.0's trapezoid from (0, 0.3): 0.88333).
         """
         labels = np.array([1, 1, 1] + [0] * 7)
         untied = compute_pr_auc(np.array([0.9, 0.8, 0.7] + [0.1] * 7), labels)
         tied = compute_pr_auc(np.array([0.9, 0.9, 0.9] + [0.1] * 7), labels)
 
-        assert untied.pr_auc == pytest.approx(0.65 / 3 + 2 / 3, abs=1e-12)
+        assert untied.pr_auc == pytest.approx(1.0, abs=1e-12)
         assert tied.pr_auc == untied.pr_auc
 
-    def test_untied_probabilities_keep_their_2_4_1_value(self) -> None:
-        """Without ties the curve has the points it had."""
+    def test_equals_average_precision_with_and_without_ties(self) -> None:
+        """300 cases of 2 to 59 rows, from untied probabilities to two distinct values."""
         rng = np.random.default_rng(SEED)
-        for _ in range(200):
-            n = int(rng.integers(5, 60))
-            probs = rng.permutation(np.linspace(0.01, 0.99, n))
-            labels = (rng.random(n) < 0.4).astype(float)
+        checked = 0
+        for _ in range(300):
+            n = int(rng.integers(2, 60))
+            levels = int(rng.choice([2, 5, 20, 1000]))
+            probs = rng.integers(0, levels, size=n) / (levels - 1)
+            labels = (rng.random(n) < rng.uniform(0.1, 0.9)).astype(float)
             if labels.sum() in (0, n):
                 continue
             assert compute_pr_auc(probs, labels).pr_auc == pytest.approx(
-                _pr_auc_2_4_1(probs, labels), abs=1e-12
+                average_precision_score(labels, probs), abs=1e-12
             )
+            checked += 1
+        assert checked > 250
 
     def test_labels_must_be_binary(self) -> None:
         with pytest.raises(ValueError, match="actual_binary must contain only 0 and 1"):
@@ -428,12 +426,3 @@ class TestDirectionAccuracyRanksHigherIsBetter:
 
         assert "Best model: **better**" in text
         assert text.index("| better |") < text.index("| worse |")
-
-
-def test_reference_helpers_agree_with_numpy() -> None:
-    """The hand-written trapezoid of ``_pr_auc_2_4_1`` is numpy's."""
-    xs = np.array([0.0, 0.5, 1.0])
-    ys = np.array([0.5, 1.0, 2 / 3])
-    trapezoid = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # type: ignore[attr-defined]
-
-    assert_allclose(np.sum(np.diff(xs) * (ys[1:] + ys[:-1]) / 2.0), trapezoid(ys, xs))

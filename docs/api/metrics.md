@@ -417,7 +417,7 @@ Result from PR-AUC computation.
 ```python
 @dataclass
 class PRAUCResult:
-    pr_auc: float                  # Area under PR curve
+    pr_auc: float                  # Area under PR curve, as average precision
     baseline: float                # Random classifier PR-AUC
     precision_at_50_recall: float  # Precision at 50% recall
     n_positive: int                # Positive samples
@@ -479,7 +479,15 @@ print(f"Skill: {result.skill_score:.3f}")
 
 ### `compute_pr_auc()`
 
-Compute Area Under Precision-Recall Curve.
+Compute the area under the precision–recall curve as average precision, the number that
+`sklearn.metrics.average_precision_score` returns.
+
+```{versionchanged} 2.6.0
+The area was the trapezoidal integral of a curve starting from the point (recall 0, precision =
+baseline). It was lower than average precision in general: on one case of 40 rows with 9 distinct
+probabilities, 0.5244 against 0.5979
+([#130](https://github.com/brandon-behring/temporalcv/issues/130)).
+```
 
 ```python
 def compute_pr_auc(
@@ -500,24 +508,17 @@ def compute_pr_auc(
 **Notes**:
 - Preferred over ROC-AUC for imbalanced classification
 - Baseline equals positive class rate (random classifier)
-- The curve has one point per observation, taken in order of decreasing probability.
-  Observations with equal probabilities are selected by the same threshold and enter together:
-  a run of ties with `k` positives adds `k` points, with the run's false positives spread evenly
-  over them. The result does not depend on the order of the rows.
-- The area is the **trapezoidal integral** of precision over recall, starting from the point
-  (recall 0, precision = baseline).
-- `precision_at_50_recall` is the precision at the point whose recall is closest to 0.5.
-- This differs from sklearn's `average_precision_score`, which sums precision times the step in
-  recall and has no starting point. The two agree when every probability is the same (both
-  return the baseline). A perfect ranking scores 1.0 there and
-  1 − (1 − baseline) / (2 × number of positives) here.
+- Each distinct probability is a threshold that selects every observation at or above it. The
+  area is the sum, over the thresholds, of the recall that the positives at the threshold add
+  times the precision of everything it selects, with no interpolation between thresholds:
+  **average precision**, equal to `sklearn.metrics.average_precision_score`. Tied
+  probabilities form one threshold, so the result does not depend on the order of the rows. A
+  perfect ranking scores 1.0; probabilities that are all equal score the baseline.
+- `precision_at_50_recall` is read from a finer curve, unchanged since 2.5.0: each true
+  positive adds a point, a run of ties with `k` positives adds `k` points with the run's false
+  positives spread evenly over them, and the value is the precision at the point whose recall is
+  closest to 0.5.
 - Labels other than 0 and 1 raise `ValueError`.
-
-> **sklearn compatibility**: For sklearn-equivalent results, use:
-> ```python
-> from sklearn.metrics import average_precision_score
-> ap = average_precision_score(actual_binary, pred_probs)
-> ```
 
 **Example**:
 
@@ -525,7 +526,7 @@ def compute_pr_auc(
 from temporalcv.metrics.event import compute_pr_auc
 
 probs = np.array([0.9, 0.8, 0.3, 0.1, 0.7])
-actuals = np.array([1, 1, 0, 0, 1])
+actuals = np.array([1, 0, 1, 0, 1])
 
 result = compute_pr_auc(probs, actuals)
 print(f"PR-AUC: {result.pr_auc:.3f}")
@@ -643,7 +644,7 @@ result = compute_direction_brier(p_up, actual_up, n_classes=2)
 |---------|----------------|
 | = baseline | Random classifier |
 | > baseline | Some skill |
-| = 1 − (1 − baseline) / (2 × positives) | Perfect separation (below 1.0: the curve starts at the baseline) |
+| = 1 | Perfect separation |
 
 ---
 

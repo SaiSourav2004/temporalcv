@@ -143,7 +143,8 @@ class PRAUCResult:
     Attributes
     ----------
     pr_auc : float
-        Area under precision-recall curve
+        Area under the precision-recall curve, as average precision (equal to
+        ``sklearn.metrics.average_precision_score``; see ``compute_pr_auc``)
     baseline : float
         Baseline PR-AUC (positive class rate)
     precision_at_50_recall : float
@@ -460,10 +461,12 @@ def compute_pr_auc(
     actual_binary: ArrayLike,
 ) -> PRAUCResult:
     """
-    Compute Area Under Precision-Recall Curve.
+    Compute the area under the precision-recall curve as average precision.
 
     PR-AUC is preferred over ROC-AUC for imbalanced classification,
-    which is common in direction prediction (moves are rare).
+    which is common in direction prediction (moves are rare). The area is
+    average precision, the number ``sklearn.metrics.average_precision_score``
+    returns.
 
     Parameters
     ----------
@@ -491,37 +494,41 @@ def compute_pr_auc(
 
     Baseline PR-AUC equals the positive class rate (random classifier).
 
-    **How the curve is built and integrated.** The observations are taken in
-    order of decreasing probability, and each adds a point (recall, precision).
-    Observations with equal probabilities are all selected by the same
-    threshold, so they enter together: a run of tied probabilities with k
-    positives adds k points, one per true positive, with the run's false
-    positives spread evenly over them; a run with no positives adds one point.
-    The result therefore does not depend on the order of the rows. The area is
-    the trapezoidal integral of precision over recall, starting from the point
-    (recall 0, precision = baseline). ``precision_at_50_recall`` is the
-    precision at the point whose recall is closest to 0.5; of two equally close
-    points, the one with the lower recall.
+    **Average precision.** Each distinct probability is a threshold that
+    selects every observation at or above it. The area is the sum, over these
+    thresholds, of the recall that the positives at the threshold add times
+    the precision of everything the threshold selects:
+    ``sum_t (R_t - R_{t-1}) * P_t``, with no interpolation between thresholds.
+    It equals ``sklearn.metrics.average_precision_score(actual_binary,
+    pred_probs)``. Tied probabilities form one threshold, so the result does
+    not depend on the order of the rows. A perfect ranking scores 1.0, and
+    probabilities that are all equal score the baseline.
 
-    **Difference from sklearn.metrics.average_precision_score**:
-    scikit-learn has one point per distinct probability and sums the
-    precision at each point times the step in recall, with no starting point.
-    The two agree when every probability is the same (both return the
-    baseline). In general they differ: a perfect ranking scores 1.0 there and
-    less than 1.0 here, because of the starting point. For scikit-learn's
-    number, use:
+    ``precision_at_50_recall`` is read from a finer curve, unchanged since
+    2.5.0: the observations are taken in order of decreasing probability and
+    each true positive adds a point (recall, precision); a run of tied
+    probabilities with k positives adds k points, with the run's false
+    positives spread evenly over them, and a run with no positives adds one
+    point. It is the precision at the point whose recall is closest to 0.5; of
+    two equally close points, the one with the lower recall.
 
-        from sklearn.metrics import average_precision_score
-        ap = average_precision_score(actual_binary, pred_probs)
+    .. versionchanged:: 2.6.0
+       The area was the trapezoidal integral of that finer curve, starting from
+       the point (recall 0, precision = baseline). It was lower than average
+       precision in general: on one case of 40 rows with 9 distinct
+       probabilities, 0.5244 against 0.5979 (#130).
 
     Examples
     --------
     >>> import numpy as np
     >>> probs = np.array([0.9, 0.8, 0.3, 0.1, 0.7])
-    >>> actuals = np.array([1, 1, 0, 0, 1])
+    >>> actuals = np.array([1, 0, 1, 0, 1])
     >>> result = compute_pr_auc(probs, actuals)
     >>> f"PR-AUC: {result.pr_auc:.3f} (baseline: {result.baseline:.3f})"
-    'PR-AUC: 0.933 (baseline: 0.600)'
+    'PR-AUC: 0.806 (baseline: 0.600)'
+    >>> from sklearn.metrics import average_precision_score
+    >>> bool(np.isclose(result.pr_auc, average_precision_score(actuals, probs)))
+    True
 
     See Also
     --------
@@ -603,18 +610,11 @@ def compute_pr_auc(
     # Baseline is positive class rate (random classifier precision)
     baseline = n_positive / (n_positive + n_negative)
 
-    # Compute AUC using trapezoidal rule
-    # Add (0, baseline) point - at 0% recall, precision is the baseline rate
-    # NOT (0, 1) which would overestimate PR-AUC
-    recall_extended = np.concatenate([[0], recall])
-    precision_extended = np.concatenate([[baseline], precision])
-
-    # Use trapezoidal integration (recall is ascending, so positive result).
-    # np.trapezoid (NumPy >= 2.0) replaced np.trapz; fall back for NumPy 1.x,
-    # which the package still supports (numpy>=1.21) and which the [compare]
-    # extra can pin on some platforms.
-    trapezoid = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # type: ignore[attr-defined]
-    pr_auc = float(trapezoid(precision_extended, recall_extended))
+    # Average precision: each threshold, one per run, adds the recall of its
+    # positives times the precision of everything selected at or above it.
+    tp_through = np.cumsum(run_pos)
+    precision_through = tp_through / (tp_through + np.cumsum(run_neg))
+    pr_auc = float(np.sum(run_pos * precision_through) / n_positive)
 
     # Precision at the threshold whose recall is closest to 50%
     recall_50_idx = np.argmin(np.abs(recall - 0.5))
