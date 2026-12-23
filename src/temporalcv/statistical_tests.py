@@ -713,13 +713,18 @@ def _largest_magnitude(errors: np.ndarray, name: str) -> float:
 
 
 def _each_uncertainty(
-    errors_1: np.ndarray, errors_2: np.ndarray, loss: str, exponent: int
+    errors_1: np.ndarray,
+    errors_2: np.ndarray,
+    loss: str,
+    exponent: int,
+    exact: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     The uncertainty of each value of the differential, in the unit ``2 ** exponent``.
 
-    Zero where ``|e1| = |e2|``. The errors are divided by a power of two near the largest
-    error of the other periods first, so that their squares neither overflow nor vanish.
+    Zero where the loss difference is exact: by default where ``|e1| = |e2|``, or where
+    ``exact`` says. The errors are divided by a power of two near the largest error of the
+    other periods first, so that their squares neither overflow nor vanish.
 
     Examples
     --------
@@ -730,7 +735,7 @@ def _each_uncertainty(
     """
     eps = float(np.finfo(float).eps)
     first, second = np.abs(errors_1), np.abs(errors_2)
-    equal = first == second
+    equal = first == second if exact is None else exact
     any_equal = bool(equal.any())
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         if loss == "squared":
@@ -1100,11 +1105,12 @@ def _centred(d: np.ndarray) -> _Centring:
     shift = (n + 2) * eps * (math.sqrt(sum_of_squares / n) + abs(second))
     mean = first + second
     mean_error = shift + eps * abs(mean)  # the mean subtracted, and the sum of its parts
-    if sum_of_squares == 0.0:
+    if sum_of_squares == 0.0 and not centred.any():
         mean = float(d[0])  # every value is the mean
         mean_error = eps * abs(mean)
-    elif abs(mean) <= 1e4 * shift:
-        # One sum, exactly rounded, in whatever order the values come
+    elif sum_of_squares == 0.0 or abs(mean) <= 1e4 * shift:
+        # One sum, exactly rounded, in whatever order the values come: where they cancel,
+        # and where the squares of the centred values fall below the floats
         values = itertools.chain.from_iterable(
             d[i : i + 65536].tolist() for i in range(0, n, 65536)
         )
@@ -1265,6 +1271,11 @@ def _exact_long_run_sums(d: np.ndarray, h: int) -> tuple[Fraction, Fraction]:
 
     Every float is a whole number over a power of two. With one common denominator the
     values are integers, and so are ``n * (d_i - mean)`` and the sums of their products.
+    Both sums take time in proportion to ``n``, from the running totals ``P`` of the
+    centred values ``c``: with unit weights, ``sum_s c_s (P[s + h] - P[s - h + 1])``; with
+    Bartlett weights, the sum of the squares of the sums of ``h`` consecutive values (the
+    series padded with zeros at both ends) over ``h``, since two values ``k < h`` apart
+    lie together in ``h - k`` such windows.
 
     Parameters
     ----------
@@ -1293,12 +1304,16 @@ def _exact_long_run_sums(d: np.ndarray, h: int) -> tuple[Fraction, Fraction]:
     denominator = max(den for _, den in ratios)
     values = [num * (denominator // den) for num, den in ratios]
     n, total = len(values), sum(values)
-    centred = np.array([n * v - total for v in values], dtype=object)
-    sums = [int((centred[k:] * centred[: n - k]).sum()) for k in range(h)]
+    centred = [n * v - total for v in values]
+    running = [0, *itertools.accumulate(centred)]
+    unit_sum = sum(
+        c * (running[min(n, s + h)] - running[max(0, s - h + 1)]) for s, c in enumerate(centred)
+    )
+    window_squares = sum(
+        (running[min(n, t + h)] - running[max(0, t)]) ** 2 for t in range(1 - h, n)
+    )
     scale = (n * denominator) ** 2
-    unit = Fraction(sums[0] + 2 * sum(sums[1:]), scale)
-    bartlett = Fraction(h * sums[0] + 2 * sum((h - k) * sums[k] for k in range(1, h)), h * scale)
-    return unit, bartlett
+    return Fraction(unit_sum, scale), Fraction(window_squares, h * scale)
 
 
 # An accepted sum must be known to this relative accuracy; otherwise it is computed exactly.
@@ -1405,7 +1420,8 @@ def _dm_variance_of_mean(
         The estimated variance of ``mean(d)``. Zero when ``d`` is constant, or varies
         by no more than its precision.
     used_bartlett_weights : bool
-        Whether the estimate with unit weights was not positive in the sense above.
+        Whether the estimate with unit weights was not positive in the sense above, so
+        that Bartlett weights replaced them. Always ``False`` with ``bartlett_only``.
 
     Examples
     --------
@@ -1505,9 +1521,10 @@ def _harvey_factor(n: int, h: int) -> float:
     --------
     >>> _harvey_factor(100, 4) == math.sqrt((100 + 1 - 8 + 12 / 100) / 100)
     True
-    >>> _harvey_factor(10**9, 10**9 - 1) > 0.0
+    >>> _harvey_factor(10**9, 10**9 - 1) == math.sqrt(2) / 10**9
     True
     """
+    n, h = int(n), int(h)  # whole numbers in Python, so that the product cannot wrap around
     return math.sqrt((n - h) * (n - h + 1)) / n
 
 
@@ -3884,7 +3901,15 @@ def _cw_adjusted_differential(
     The value of period ``t`` is ``e_u**2 - e_r**2 - g**2``, where ``g = yhat_r - yhat_u`` is
     the gap between the two forecasts. Where ``|e_u| = |e_r|`` the first part is exactly
     zero, and where the forecasts are equal so is the second: such parts are set to zero
-    and do not choose the scale. The other errors and gaps are divided by one power of two
+    and do not choose the scale. Errors of the same actual values satisfy
+    ``e_u - e_r = g``, and the two equalities are taken as exact only where they agree
+    with it. Two equal errors of the same sign with unequal forecasts were rounded to one
+    float, and two equal forecasts with unequal errors were too (from values finer than a
+    double, such as integers beyond ``2**53``): those keep the uncertainty of their last
+    place, and their errors choose the scale. Two errors of the same size and opposite
+    signs are exact either way: their gap is then twice their size, and what rounding can
+    leave in their first part, at most ``2 eps e**2``, lies within the uncertainty that the
+    second part, ``g**2``, carries. The other errors and gaps are divided by one power of two
     near the largest of them before any square, so that no square overflows. A square
     loses digits to underflow only for a value more than about ``2**510`` times smaller
     than that largest one, and vanishes beyond ``2**537``. ``e_u**2 - e_r**2`` is formed as
@@ -3897,10 +3922,11 @@ def _cw_adjusted_differential(
     rounding of the square for ``g**2``, where ``delta`` bounds the error of ``g`` (the
     precision of both forecasts and the rounding of their difference); the rounding of the
     subtraction; and ``2**-1070`` in the unit of the squares, for products that fall below
-    the normal floats. As in ``dm_test``, a part that is zero by construction has no
-    uncertainty: a change of units moves two errors of the same size, or two equal
-    forecasts, alike, and the part stays zero. An uncertainty beyond the floats is
-    infinite, and the differential then cannot be told from zero.
+    the normal floats, except in a period with exactly equal forecasts. As in
+    ``dm_test``, a part that is zero by construction has no uncertainty: a change of units
+    moves two errors of the same size, or two equal forecasts, alike, and the part stays
+    zero. An uncertainty beyond the floats is infinite, and the differential then cannot be
+    told from zero.
 
     Parameters
     ----------
@@ -3914,9 +3940,10 @@ def _cw_adjusted_differential(
     differential : _Differential
         The values of the adjusted differential, their exponent and their precision.
     mean_unadjusted : float
-        The mean of ``e_u**2 - e_r**2`` in the unit of the losses; infinite beyond the floats.
+        The mean of ``e_u**2 - e_r**2`` in the unit of the losses (``_cw_part_means``);
+        infinite beyond the floats.
     mean_adjustment : float
-        The mean of ``g**2`` in the unit of the losses; infinite beyond the floats.
+        The mean of ``g**2`` in the unit of the losses, as ``mean_unadjusted``.
 
     Raises
     ------
@@ -3957,9 +3984,13 @@ def _cw_adjusted_differential(
             "Divide the errors and the forecasts by the same factor."
         )
     n = gap.size
-    equal_errors = size_u == size_r
-    any_equal_errors = bool(equal_errors.any())
     equal_forecasts = gap == 0.0  # a difference of two floats is zero only when they are equal
+    same_errors = errors_unrestricted == errors_restricted
+    # Exact where they agree with e_u - e_r = g (see above)
+    equal_errors = (size_u == size_r) & (equal_forecasts | ~same_errors)
+    any_equal_errors = bool(equal_errors.any())
+    exact_forecasts = equal_forecasts & same_errors
+    any_exact_forecasts = bool(exact_forecasts.any())
     largest = np.maximum(size_u, size_r)
     if any_equal_errors:
         np.copyto(largest, 0.0, where=equal_errors)
@@ -3969,6 +4000,9 @@ def _cw_adjusted_differential(
         zeros = np.zeros(n)
         return _Differential(zeros, 0, 0.0, 0.0, lambda: zeros), 0.0, 0.0
     unit = math.frexp(top)[1]  # 2**(unit - 1) <= top < 2**unit
+    mean_unadjusted, mean_adjustment = _cw_part_means(
+        errors_unrestricted, errors_restricted, gap, largest, equal_errors
+    )
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         e_u, e_r, g = errors_unrestricted.copy(), errors_restricted.copy(), gap
         for x in (e_u, e_r, g):
@@ -3978,10 +4012,6 @@ def _cw_adjusted_differential(
             np.copyto(unadjusted, 0.0, where=equal_errors)  # also where the scaling overflowed
         adjustment = g * g  # below 1
         adjusted = unadjusted - adjustment
-    # The means of the two parts, accurate where the values cancel (_centred); the change of
-    # unit rounds once more, to 0 or to infinity beyond the floats
-    mean_unadjusted = _ldexp_rounded(_centred(unadjusted).mean, 2 * unit)
-    mean_adjustment = _ldexp_rounded(_centred(adjustment).mean, 2 * unit)
     top_adjusted = float(np.max(np.abs(adjusted)))
     if top_adjusted == 0.0:
         zeros = np.zeros(n)
@@ -4000,16 +4030,19 @@ def _cw_adjusted_differential(
         delta += eps * (forecast_u + forecast_r)
         size_g = np.abs(g)
         delta += (0.5 * eps) * size_g
-        # In the unit of the squares: (|g| + delta)**2 - g**2 and the rounding of the square,
-        # none where the forecasts are equal; the rounding of the subtraction, where neither
-        # part is zero; and products that fall below 2**-1022
+        # In the unit of the squares: (|g| + delta)**2 - g**2 and the rounding of the square;
+        # the rounding of the subtraction, where neither part is zero; and products that fall
+        # below 2**-1022. None where the forecasts are exactly equal: their errors are then
+        # equal and exact too, and the period is zero by construction
         extra = (2.0 * size_g + delta) * delta + (0.5 * eps) * size_g * size_g
-        if equal_forecasts.any():
-            np.copyto(extra, 0.0, where=equal_forecasts)  # also where delta overflowed
         inexact = (unadjusted != 0.0) & (adjustment != 0.0)
         extra += (0.5 * eps) * np.abs(adjusted) * inexact + 2.0**-1070
+        if any_exact_forecasts:
+            np.copyto(extra, 0.0, where=exact_forecasts)  # also where delta overflowed
         _times_power_of_two(extra, -scale)
-        each = _each_uncertainty(errors_unrestricted, errors_restricted, "squared", exponent)
+        each = _each_uncertainty(
+            errors_unrestricted, errors_restricted, "squared", exponent, exact=equal_errors
+        )
         each += extra
         each_sum, each_max = float(each.sum()), float(each.max())
         values = adjusted
@@ -4019,6 +4052,83 @@ def _cw_adjusted_differential(
         mean_unadjusted,
         mean_adjustment,
     )
+
+
+def _cw_part_means(
+    errors_unrestricted: np.ndarray,
+    errors_restricted: np.ndarray,
+    gap: np.ndarray,
+    largest: np.ndarray,
+    exact: np.ndarray,
+) -> tuple[float, float]:
+    """
+    The means of ``e_u**2 - e_r**2`` and of ``g**2``, each formed in a unit of its own.
+
+    Formed in the unit of the adjusted differential, one part can fall below the floats
+    where the other sets that unit. In a unit of its own what falls below is less than
+    ``2**-1022`` of the largest value of the part; for the first part it is also below the
+    uncertainty of the largest errors whose part is not exact. ``largest`` is
+    ``max(|e_u|, |e_r|)``, set to zero where ``exact``: there the first part is zero by
+    construction.
+
+    Examples
+    --------
+    Errors of ``2**400`` and ``-2**400`` beside errors of ``2**-300`` and 0. In the unit of
+    the gap ``2**401``, the second ``e_u**2`` would be ``2**-1404``, below the floats:
+
+    >>> import numpy as np
+    >>> e_u, e_r = np.tile([2.0**400, 2.0**-300], 20), np.tile([-(2.0**400), 0.0], 20)
+    >>> exact = np.tile([True, False], 20)
+    >>> largest = np.where(exact, 0.0, np.maximum(np.abs(e_u), np.abs(e_r)))
+    >>> _cw_part_means(e_u, e_r, e_u - e_r, largest, exact) == (2.0**-601, 2.0**801)
+    True
+    """
+    mean_unadjusted = mean_adjustment = 0.0
+    top_error = float(largest.max(initial=0.0))
+    if top_error > 0.0:
+        unit = math.frexp(top_error)[1]
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            e_u, e_r = errors_unrestricted.copy(), errors_restricted.copy()
+            _times_power_of_two(e_u, -unit)
+            _times_power_of_two(e_r, -unit)
+            unadjusted = (e_u - e_r) * (e_u + e_r)
+            np.copyto(unadjusted, 0.0, where=exact)  # also where the scaling overflowed
+        mean_unadjusted = _mean_times_power_of_two(unadjusted, 2 * unit)
+    top_gap = float(np.abs(gap).max(initial=0.0))
+    if top_gap > 0.0:
+        unit = math.frexp(top_gap)[1]
+        g = gap.copy()
+        with np.errstate(under="ignore"):
+            _times_power_of_two(g, -unit)
+            mean_adjustment = _mean_times_power_of_two(g * g, 2 * unit)
+    return mean_unadjusted, mean_adjustment
+
+
+def _mean_times_power_of_two(values: np.ndarray, k: int) -> float:
+    """
+    The mean of ``values``, times ``2**k``, rounded once more by the change of unit.
+
+    The values are first divided by the power of two that brings the largest to between
+    1/2 and 1, so that the mean is found in normal floats whatever their scale. It is
+    found as ``_centred`` finds it: within about ``n * eps`` of the spread of the values,
+    and exactly rounded, in any order, where they cancel. Beyond the floats the result is
+    0 or infinite.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> values = np.tile([-(2.0**-604), 0.0], 20)
+    >>> _mean_times_power_of_two(values, 604), _mean_times_power_of_two(values[::-1], 604)
+    (-0.5, -0.5)
+    """
+    largest = float(np.abs(values).max(initial=0.0))
+    if largest == 0.0:
+        return 0.0
+    power = math.frexp(largest)[1]
+    scaled = values.copy()
+    with np.errstate(over="ignore", under="ignore"):
+        _times_power_of_two(scaled, -power)
+    return _ldexp_rounded(_centred(scaled).mean, power + k)
 
 
 def _ldexp_rounded(value: float, k: int) -> float:
@@ -4104,20 +4214,24 @@ def cw_test(
         Multiply the statistic by the small-sample factor of Harvey, Leybourne and
         Newbold (1997) at ``h > 1``. Only applies when ``variance_method="hac"``.
     variance_method : {"hac", "self_normalized", "clark_west"}, default="hac"
-        The variance of the mean adjusted differential:
+        The variance of the mean adjusted differential, from the centred values ``c``:
 
-        - "hac": that of :func:`dm_test`. The autocovariances up to lag ``h - 1``,
-          each with weight one and divisor ``n``; at ``h = 1`` the sum of squares
-          over ``n``. At ``h > 1`` the estimate can be non-positive; Bartlett weights
-          ``1 - k/h`` are then used, with a warning. Normal critical values, after the
-          factor of Harvey et al. at ``h > 1``.
-        - "self_normalized": bandwidth-free and always positive [T1], with the
-          non-standard critical values of Lobato (2001). It ignores ``h``.
+        - "hac": that of :func:`dm_test`. The long-run variance is the sum of the
+          autocovariances up to lag ``h - 1``, each with weight one and divisor ``n``,
+          and the variance of the mean is that over ``n``: at ``h = 1``,
+          ``sum(c**2) / n**2``. At ``h > 1`` the estimate can be non-positive; Bartlett
+          weights ``1 - k/h`` are then used, with a warning. Normal critical values,
+          after the factor of Harvey et al. at ``h > 1``.
+        - "self_normalized": bandwidth-free and always positive [T1], with the critical values of the self-normalized statistic: two-sided from Lobato
+          (2001), one-sided and in the far tail from recorded simulations, the p-value
+          interpolated between them, as in :func:`dm_test`. It
+          ignores ``h``.
         - "clark_west": the estimator of Clark and West (2007), for replicating their
           results, with normal critical values. At ``h > 1``, Newey and West (1987)
           with ``L = floor(1.5 h)`` lags (at most ``n - 1``), lag ``j`` weighted
-          ``1 - j/(L + 1)``, which cannot give a negative estimate. At ``h = 1`` the
-          sum of squares over ``n - 1``: the statistic is then the t-statistic of a
+          ``1 - j/(L + 1)``, which cannot give a negative estimate; the variance of the
+          mean is ``long_run_covariance(d, bandwidth=L)[0, 0] / n``. At ``h = 1``,
+          ``sum(c**2) / (n (n - 1))``: the statistic is then the t-statistic of a
           regression of the adjusted differential on a constant (their section 2).
           It rejects more often than its level where there are few forecasts (see
           Notes).

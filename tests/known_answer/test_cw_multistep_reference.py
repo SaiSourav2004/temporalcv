@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from decimal import Decimal, localcontext
 from fractions import Fraction
 
 import numpy as np
@@ -19,7 +20,13 @@ from hypothesis import strategies as st
 from scipy import stats
 
 from temporalcv import long_run_covariance
-from temporalcv.statistical_tests import cw_test, dm_test
+from temporalcv.statistical_tests import (
+    _dm_variance_of_mean,
+    _exact_long_run_sums,
+    _harvey_factor,
+    cw_test,
+    dm_test,
+)
 
 METHODS = ("hac", "self_normalized", "clark_west")
 
@@ -55,6 +62,8 @@ def exact_statistic(values: list[Fraction], lags: int, *, divisor_n_minus_1: boo
     ``mean / sqrt(V / n)`` in exact arithmetic, rounded once at the end: ``V`` is Newey and
     West's ``gamma_0 + 2 * sum_j (1 - j / (lags + 1)) gamma_j``, each ``gamma_j`` the sum of
     products of the centred series over ``n``, or over ``n - 1`` when ``divisor_n_minus_1``.
+    The square of the statistic is formed first, so that the scale of the values cancels
+    before anything is rounded.
     """
     n = len(values)
     mean = sum(values, Fraction(0)) / n
@@ -64,7 +73,8 @@ def exact_statistic(values: list[Fraction], lags: int, *, divisor_n_minus_1: boo
         ((1 - Fraction(j, lags + 1)) * sums[j] for j in range(1, lags + 1)), Fraction(0)
     )
     variance_of_mean = weighted / (n * (n - 1) if divisor_n_minus_1 else n * n)
-    return float(mean) / math.sqrt(float(variance_of_mean))
+    size = math.sqrt(float(mean * mean / variance_of_mean))
+    return -size if mean < 0 else size
 
 
 class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
@@ -234,7 +244,7 @@ class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
         assert result.pvalue == 1.0
 
     def test_a_long_double_beyond_the_floats_is_refused_under_any_error_setting(self) -> None:
-        if np.finfo(np.longdouble).max < np.longdouble(10.0) ** 400:
+        if np.finfo(np.longdouble).maxexp < 1330:  # 1e400 is about 2**1329
             pytest.skip("np.longdouble holds no value of 1e400 on this platform")
         huge = np.full(40, np.longdouble(10.0) ** 400)
         inputs = consistent_inputs(40, seed=9)
@@ -310,7 +320,7 @@ class TestTheVarianceAtAHorizonAboveOne:
         result = cw_test(*inputs, h=h, alternative="less")
 
         assert result.statistic == pytest.approx(expected, rel=1e-10)
-        assert result.pvalue == pytest.approx(stats.norm.cdf(expected), rel=1e-10)
+        assert result.pvalue == pytest.approx(stats.norm.cdf(expected), rel=1e-10, abs=0)
 
     def test_a_long_run_variance_that_is_not_positive_falls_back_on_bartlett(self) -> None:
         """
@@ -345,7 +355,7 @@ class TestTheVarianceAtAHorizonAboveOne:
 
         assert result.statistic == pytest.approx(expected, rel=1e-12)
         assert result.statistic == pytest.approx(d.mean() / math.sqrt(omega / d.size), rel=1e-10)
-        assert result.pvalue == pytest.approx(2 * stats.norm.sf(abs(expected)), rel=1e-10)
+        assert result.pvalue == pytest.approx(2 * stats.norm.sf(abs(expected)), rel=1e-10, abs=0)
         assert result.harvey_adjusted is False
 
     def test_at_one_step_hac_divides_the_sum_of_squares_by_n(self) -> None:
@@ -407,7 +417,7 @@ class TestTheClarkWestVarianceIsNeverNegative:
     ) -> None:
         """
         Weights ``1 - j/5.5`` cut off after lag 4 give a negative sum for both series
-        (``40 - 2 * (20 / 1.375 + 19 / 3.667) = -34/11`` for the first), and the test then
+        (``40 - 2 * (20 * 9/11 + 19 * 3/11) = -34/11`` for the first), and the test then
         reported a zero variance. Newey and West's ``1 - j/5`` give ``0.4`` for the first.
         """
         inputs = (e_u, e_r, -e_u, -e_r) if e_r.any() else (e_u, e_r, e_r, e_r)
@@ -443,3 +453,223 @@ class TestTheClarkWestVarianceIsNeverNegative:
         else:
             assert not zero_variance
             assert result.statistic == pytest.approx(exact_statistic(d, lags), rel=1e-9)
+
+
+class TestEqualValuesAreExactOnlyWhereTheInputsAgree:
+    """
+    Errors of the same actual values satisfy ``e_u - e_r = yhat_r - yhat_u``. Two equal
+    errors, or two equal forecasts, are exact only where that agrees; otherwise rounding
+    made them equal. The second review of #194 found a significant statistic in each case
+    below, of the wrong sign in the first two.
+    """
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_errors_rounded_to_one_float(self, method: str) -> None:
+        """
+        Actual values of ``2**300`` and forecasts of 0 and of 1 or 2 times ``2**-300``: both
+        errors round to ``2**300``. The exact adjusted differential is ``2 e_r g``, about 3
+        in mean; taking the equal errors as exact left ``-g**2``, a statistic of -10.5
+        (p = 5.6e-26). Release 2.5.0 returned nan, as now.
+        """
+        actual = np.full(40, 2.0**300)
+        f_u = np.zeros(40)
+        f_r = np.tile([1.0, 2.0], 20) * 2.0**-300
+
+        with pytest.warns(UserWarning, match="CW test variance is zero"):
+            result = cw_test(actual - f_u, actual - f_r, f_u, f_r, variance_method=method)
+
+        assert math.isnan(result.statistic)
+        assert result.pvalue == 1.0
+
+    def test_python_integers_finer_than_a_double(self) -> None:
+        """
+        Errors computed exactly from actual values of ``2**600`` round to one float. The
+        exact adjusted mean is ``3 * 2**600``; the statistic was -9.13 (p = 3.5e-20).
+        """
+        big = 2**600
+        forecasts = [-1, -2] * 15
+
+        with pytest.warns(UserWarning, match="CW test variance is zero"):
+            result = cw_test([big - f for f in forecasts], [big] * 30, forecasts, [0] * 30)
+
+        assert math.isnan(result.statistic)
+
+    def test_integer_forecasts_rounded_to_one_float(self) -> None:
+        """
+        Forecasts of ``2**54 - 1`` and ``2**54 + 1`` round to one double. The exact adjusted
+        differential is -4 and 4 in turn; with the forecasts taken as equal it was 0 and 4,
+        a statistic of 6.32 (p = 2.5e-10), as in release 2.5.0.
+        """
+        actual = np.tile(np.array([2**54, 0], dtype=np.int64), 20)
+        e_u = np.tile(np.array([1, 3], dtype=np.int64), 20)
+        e_r = np.tile(np.array([-1, 1], dtype=np.int64), 20)
+        assert exact_adjusted(e_u, e_r, actual - e_u, actual - e_r) == [-4, 4] * 20
+
+        with pytest.warns(UserWarning, match="CW test variance is zero"):
+            result = cw_test(e_u, e_r, actual - e_u, actual - e_r)
+
+        assert math.isnan(result.statistic)
+
+    def test_integer_forecasts_of_two_to_the_sixty(self) -> None:
+        """The exact adjusted differential is 0; release 2.5.0 returned 9.13 (p = 3.5e-20)."""
+        actual = np.full(30, 2**60, dtype=np.int64)
+        f_u = actual - np.tile(np.array([1, 2], dtype=np.int64), 15)
+
+        with pytest.warns(UserWarning, match="CW test variance is zero"):
+            result = cw_test(actual - f_u, actual - actual, f_u, actual, alternative="greater")
+
+        assert math.isnan(result.statistic)
+        assert result.pvalue == 1.0
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_an_infinite_uncertainty_gives_no_statistic(self, method: str) -> None:
+        """
+        In the first period ``e_u**2 - e_r**2`` and ``g**2`` are both 1 and cancel; the
+        others are ``2**-1040``. The uncertainty of the first, in the unit of the others,
+        is beyond the floats: the differential cannot be told from zero.
+        """
+        e_u = np.zeros(30)
+        e_u[0], e_u[1] = 1.0, 2.0**-520
+        e_r = np.zeros(30)
+        e_r[2] = 2.0**-520
+        f_r = np.zeros(30)
+        f_r[0] = 1.0
+
+        with pytest.warns(UserWarning, match="CW test variance is zero"):
+            result = cw_test(e_u, e_r, np.zeros(30), f_r, variance_method=method)
+
+        assert math.isnan(result.statistic)
+
+
+class TestTheMeansOfTheParts:
+    """``mean_loss_diff`` and ``adjustment_magnitude`` are summed exactly, in any order."""
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_do_not_depend_on_the_order_of_the_periods(self, reverse: bool) -> None:
+        """
+        Errors of ``2**300`` of the same size in both models, beside errors of 0 and 1: the
+        mean of ``e_u**2 - e_r**2`` is -0.5, and of 29/30 in the second case. The first fix
+        of #194 found 0 or -1, and 0 or 1, by the order of the periods: the squares of the
+        centred values fell below the floats, and the values were taken as constant.
+        """
+        cases = [
+            (np.tile([2.0**300, 0.0], 20), np.tile([-(2.0**300), 1.0], 20), -0.5),
+            (np.r_[2.0**300, np.ones(29)], np.r_[-(2.0**300), np.zeros(29)], 29 / 30),
+        ]
+        for e_u, e_r, expected in cases:
+            if reverse:
+                e_u, e_r = e_u[::-1].copy(), e_r[::-1].copy()
+
+            result = cw_test(e_u, e_r, -e_u, -e_r)
+
+            assert result.mean_loss_diff == pytest.approx(expected, rel=1e-15, abs=0)
+
+    def test_a_tiny_adjustment_under_any_error_setting(self) -> None:
+        """
+        One gap of ``2**-509`` beside an error of 1: the mean adjustment is ``2**-1018 / 30``,
+        a normal float. The first fix of #194 reported 0, and release 2.5.0 raised
+        ``FloatingPointError`` under ``np.errstate(under="raise")``.
+        """
+        e_u = np.zeros(30)
+        e_u[0] = 1.0
+        f_r = np.zeros(30)
+        f_r[-1] = 2.0**-509
+
+        with np.errstate(under="raise"):
+            result = cw_test(e_u, np.zeros(30), np.zeros(30), f_r)
+
+        assert result.adjustment_magnitude == pytest.approx(2.0**-1018 / 30, rel=1e-15, abs=0)
+
+    def test_each_part_is_formed_in_a_unit_of_its_own(self) -> None:
+        """
+        Errors rounded to ``2**300`` set the unit of the differential, and in that unit the
+        squares of gaps of ``2**-300`` and ``2**-299`` fall below the floats: their mean,
+        ``2.5 * 2**-600``, was reported as 0 while this fix was under review. Exact errors of
+        ``2**400`` and ``-2**400``, whose gap sets the unit, beside errors of ``2**-300``: the
+        mean of ``e_u**2 - e_r**2`` is ``2**-601``.
+        """
+        actual = np.full(40, 2.0**300)
+        f_r = np.tile([1.0, 2.0], 20) * 2.0**-300
+        with pytest.warns(UserWarning, match="CW test variance is zero"):
+            rounded = cw_test(actual, actual - f_r, np.zeros(40), f_r)
+
+        e_u = np.tile([2.0**400, 2.0**-300], 20)
+        e_r = np.tile([-(2.0**400), 0.0], 20)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            exact = cw_test(e_u, e_r, -e_u, -e_r)
+
+        assert rounded.adjustment_magnitude == pytest.approx(2.5 * 2.0**-600, rel=1e-15, abs=0)
+        assert exact.mean_loss_diff == 2.0**-601
+        assert exact.adjustment_magnitude == 2.0**801
+        assert exact.statistic == pytest.approx(-math.sqrt(40), rel=1e-12)
+
+    @pytest.mark.parametrize(("power", "expected"), [(520, math.inf), (-540, 0.0)])
+    def test_means_beyond_the_floats_are_infinite_or_zero(
+        self, power: int, expected: float
+    ) -> None:
+        """
+        Errors of ``2**power`` and half that in turn: the adjusted differential is 0 and
+        ``-2**(2 power - 1)``, whose statistic is that of ``[0, -1] * 20`` under "hac",
+        ``-sqrt(40)``, while the means of the two parts lie beyond the floats.
+        """
+        e_u = np.tile([2.0**power, 0.0], 20)
+        e_r = np.tile([0.0, 2.0 ** (power - 1)], 20)
+
+        result = cw_test(e_u, e_r, -e_u, -e_r)
+
+        assert result.statistic == pytest.approx(-math.sqrt(40), rel=1e-12)
+        assert result.mean_loss_diff == expected
+        assert result.adjustment_magnitude == expected
+
+
+class TestTheVarianceHelpers:
+    """The exact sums, the factor of Harvey, Leybourne and Newbold, and every lag at once."""
+
+    @settings(max_examples=80, deadline=None)
+    @given(
+        pairs=st.lists(
+            st.tuples(st.integers(-(2**20), 2**20), st.integers(-60, 60)),
+            min_size=2,
+            max_size=40,
+        ),
+        data=st.data(),
+    )
+    def test_exact_long_run_sums_equal_the_sums_of_products(
+        self, pairs: list[tuple[int, int]], data: st.DataObject
+    ) -> None:
+        d = np.array([math.ldexp(m, k) for m, k in pairs])
+        h = data.draw(st.integers(1, d.size))
+        values = [Fraction(v) for v in d.tolist()]
+        mean = sum(values, Fraction(0)) / len(values)
+        c = [v - mean for v in values]
+        sums = [sum((c[t] * c[t + k] for t in range(len(c) - k)), Fraction(0)) for k in range(h)]
+        unit = sums[0] + 2 * sum(sums[1:], Fraction(0))
+        bartlett = sums[0] + 2 * sum(
+            (Fraction(h - k, h) * sums[k] for k in range(1, h)), Fraction(0)
+        )
+
+        assert _exact_long_run_sums(d, h) == (unit, bartlett)
+
+    @pytest.mark.parametrize(("n", "h"), [(10**9, 10**9 - 1), (10**9, 2), (100, 4), (2**40, 3)])
+    def test_harvey_factor_to_the_last_place(self, n: int, h: int) -> None:
+        with localcontext() as context:
+            context.prec = 50
+            exact = Decimal((n - h) * (n - h + 1)).sqrt() / n
+
+        assert _harvey_factor(n, h) == pytest.approx(float(exact), rel=2.0**-51, abs=0)
+
+    def test_harvey_factor_of_a_numpy_integer_horizon(self) -> None:
+        """``(n - h)(n - h + 1)`` in 32-bit integers would wrap around at this ``n``."""
+        assert _harvey_factor(100_000, np.int32(4)) == _harvey_factor(100_000, 4)
+
+    @pytest.mark.parametrize("h", [1, 8])
+    def test_bartlett_only_at_one_lag_and_at_every_lag(self, h: int) -> None:
+        d = np.array([0.5, -0.25, 0.75, 0.125, -1.0, 0.375, 0.25, -0.5])
+        n = d.size
+        bartlett = _exact_long_run_sums(d, h)[1]
+
+        variance, used_bartlett_weights = _dm_variance_of_mean(d, h, bartlett_only=True)
+
+        assert variance == pytest.approx(float(bartlett / (n * n)), rel=1e-12, abs=0)
+        assert used_bartlett_weights is False

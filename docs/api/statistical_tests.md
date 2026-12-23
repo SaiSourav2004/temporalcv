@@ -570,7 +570,7 @@ def cw_test(
 | `loss` | `str` | `"squared"` | Loss function. Only `"squared"` is supported: the Clark–West adjustment is derived for squared error, and `"absolute"` raises `ValueError` |
 | `alternative` | `str` | `"two-sided"` | Alternative hypothesis |
 | `harvey_correction` | `bool` | `True` | The factor of Harvey, Leybourne and Newbold (1997) at `h > 1`, with `variance_method="hac"` only |
-| `variance_method` | `str` | `"hac"` | `"hac"`: the variance of `dm_test`. `"self_normalized"`: bandwidth-free, with the critical values of Lobato (2001). `"clark_west"`: the estimator of Clark and West (2007), for replicating their results (below) |
+| `variance_method` | `str` | `"hac"` | `"hac"`: the variance of `dm_test`. `"self_normalized"`: bandwidth-free, with the critical values of the self-normalized statistic, as in `dm_test` (two-sided from Lobato 2001, one-sided and in the far tail from recorded simulations, the p-value interpolated). `"clark_west"`: the estimator of Clark and West (2007), for replicating their results (below) |
 
 **Returns**: `CWTestResult`
 
@@ -582,13 +582,13 @@ d*_t = d_t - (ŷ_restricted - ŷ_unrestricted)²
 
 The term `(ŷ_r - ŷ_u)²` captures the noise cost of estimating extra parameters with true value zero.
 
-**The variance**:
+**The variance of the mean adjusted differential** (`c` its centred values):
 
 | `variance_method` | `h = 1` | `h > 1` | Small-sample factor | Critical values |
 |---|---|---|---|---|
-| `"hac"` (default) | sum of squares over `n` | autocovariances up to lag `h − 1`, weight one, divisor `n`, as in `dm_test`; Bartlett weights `1 − k/h`, with a warning, if that sum is not positive | at `h > 1`, unless `harvey_correction=False` | normal |
-| `"clark_west"` | sum of squares over `n − 1`: the t-statistic of a regression on a constant (Clark and West 2007, section 2) | Newey and West (1987) with `L = ⌊1.5h⌋` lags (at most `n − 1`), lag `j` weighted `1 − j/(L + 1)` (section 5): `long_run_covariance(d, bandwidth=L)[0, 0] / n` | none | normal |
-| `"self_normalized"` | self-normalizer | self-normalizer | none | Lobato (2001) |
+| `"hac"` (default) | `Σc² / n²` | autocovariances up to lag `h − 1`, weight one, divisor `n`, as in `dm_test`, their sum over `n`; Bartlett weights `1 − k/h`, with a warning, if that sum is not positive | at `h > 1`, unless `harvey_correction=False` | normal |
+| `"clark_west"` | `Σc² / (n(n − 1))`: the t-statistic of a regression on a constant (Clark and West 2007, section 2) | Newey and West (1987) with `L = ⌊1.5h⌋` lags (at most `n − 1`), lag `j` weighted `1 − j/(L + 1)` (section 5): `long_run_covariance(d, bandwidth=L)[0, 0] / n` | none | normal |
+| `"self_normalized"` | self-normalizer | self-normalizer | none | that of the self-normalized statistic, as in `dm_test` |
 
 Rejection rates when the hypothesis holds, one-sided at 5%, on the design of [#175](https://github.com/brandon-behring/temporalcv/issues/175) (2,000 samples; script and outputs in `docs/audits/evidence_2.6.0/cw_test/`):
 

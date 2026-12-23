@@ -30,8 +30,8 @@ Variances of the mean of the adjusted differential f (n = number of forecasts):
             positive), and the factor of Harvey, Leybourne and Newbold (1997)
   NW+HLN    NW 1.5h with that factor
 All: one-sided normal critical values; rejection when the statistic exceeds z(1 - level). A draw
-whose statistic or p-value is not finite counts as no rejection, and the number of such draws is
-printed under each table.
+whose statistic is not finite counts as no rejection (``cw_test`` then reports p = 1), and the
+number of such draws is printed under each table.
 """
 
 from __future__ import annotations
@@ -50,13 +50,17 @@ from temporalcv.statistical_tests import cw_test
 LEVELS = (0.10, 0.05)
 VARIANTS = ("cw_test", "cw_test clark_west", "NW 1.5h", "NW S=1.5h", "unit+HLN", "NW+HLN")
 
+# A sample: design, h, P, cw_test's (p-value, statistic), the statistics of the variants, and
+# the (p-value, statistic) of variance_method="clark_west" (nan where it does not exist)
+Row = tuple[str, int, int, tuple[float, float], dict[str, float], tuple[float, float]]
+
 
 def _has_clark_west() -> bool:
     """Whether the ``cw_test`` on PYTHONPATH accepts ``variance_method="clark_west"``."""
     values = np.tile([1.0, 2.0, 0.5], 12)
     try:
         cw_test(values, values[::-1], values, values[::-1], variance_method="clark_west")
-    except ValueError as error:
+    except (TypeError, ValueError) as error:  # an unknown value, or no such parameter
         if "variance_method" in str(error):
             return False
         raise
@@ -105,18 +109,20 @@ def _variants(f: np.ndarray, h: int) -> dict[str, float]:
 
 
 def _cw(actual, f_u, f_r, h):
-    """``cw_test``'s p-values (default and "clark_west") and the statistics of the variants."""
+    """``cw_test``'s (p-value, statistic), default and "clark_west", and the variants."""
     e_u, e_r = actual - f_u, actual - f_r
     f = e_r**2 - (e_u**2 - (f_r - f_u) ** 2)  # positive when the larger model is better
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        p = cw_test(e_u, e_r, f_u, f_r, h=h, alternative="less").pvalue
-        p_cw = math.nan
+        result = cw_test(e_u, e_r, f_u, f_r, h=h, alternative="less")
+        default = (result.pvalue, result.statistic)
+        clark_west = (math.nan, math.nan)
         if HAS_CLARK_WEST:
-            p_cw = cw_test(
+            result = cw_test(
                 e_u, e_r, f_u, f_r, h=h, alternative="less", variance_method="clark_west"
-            ).pvalue
-    return p, _variants(f, h), p_cw
+            )
+            clark_west = (result.pvalue, result.statistic)
+    return default, _variants(f, h), clark_west
 
 
 def design_a(task):
@@ -193,28 +199,25 @@ def design_b(task):
     return ("B", h, P) + _cw(actual, f_u, f_r, h)
 
 
-def _rate(rows, variant: str, level: float, critical: float) -> tuple[float, int]:
-    """The rejection rate of one variant at one level, and the number of draws not finite."""
-    if variant == "cw_test":
-        values = [r[3] for r in rows]
-    elif variant == "cw_test clark_west":
-        values = [r[5] for r in rows]
-    else:
-        values = [r[4][variant] for r in rows]
-    finite = [v for v in values if math.isfinite(v)]
+def _rate(rows: list[Row], variant: str, level: float, critical: float) -> tuple[float, int]:
+    """The rejection rate of one variant at one level, and the number of statistics not finite."""
     if variant.startswith("cw_test"):
-        rejected = sum(v < level for v in finite)
-    else:
-        rejected = sum(v > critical for v in finite)
+        results = [r[3] if variant == "cw_test" else r[5] for r in rows]
+        p_values = [p for p, statistic in results if math.isfinite(statistic)]
+        rejected = sum(p < level for p in p_values)
+        return rejected / len(results), len(results) - len(p_values)
+    values = [r[4][variant] for r in rows]
+    finite = [v for v in values if math.isfinite(v)]
+    rejected = sum(v > critical for v in finite)
     return rejected / len(values), len(values) - len(finite)
 
 
-def _workers() -> int:
-    """The number of cores this process may run on (all of them where the system cannot tell)."""
+def _workers() -> int | None:
+    """The cores this process may run on; None, the executor's default, where it cannot tell."""
     try:
         return len(os.sched_getaffinity(0))
-    except AttributeError:  # not Linux
-        return os.cpu_count() or 1
+    except (AttributeError, OSError):  # not Linux, or the affinity cannot be read
+        return None
 
 
 def main() -> None:

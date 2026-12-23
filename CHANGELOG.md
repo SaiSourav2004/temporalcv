@@ -63,10 +63,11 @@ For the three tests delegated to arch, the scripts and their outputs are in
   default stays `"auto"`, `floor(n ** (1/3))`, until a major version.
 
 - **`cw_test(variance_method="clark_west")`**, the variance that Clark and West (2007) used, for
-  replicating their results ([#175](https://github.com/brandon-behring/temporalcv/issues/175)). At `h = 1` the sum of squares over `n - 1`, which
-  makes the statistic the t-statistic of a regression on a constant (their section 2). At `h > 1`
-  Newey and West (1987) with `L = floor(1.5h)` lags (at most `n - 1`), lag `j` weighted
-  `1 - j/(L + 1)`, without the small-sample factor: `long_run_covariance(d, bandwidth=L)` over `n`.
+  replicating their results ([#175](https://github.com/brandon-behring/temporalcv/issues/175)). At `h = 1` the variance of the mean is the sum of squares over
+  `n (n - 1)`, which makes the statistic the t-statistic of a regression on a constant (their
+  section 2). At `h > 1` Newey and West (1987) with `L = floor(1.5h)` lags (at most `n - 1`), lag
+  `j` weighted `1 - j/(L + 1)`, without the small-sample factor:
+  `long_run_covariance(d, bandwidth=L)[0, 0] / n`.
   At an odd horizon `1.5h` is not a whole number, and the integer part keeps the estimate from going
   negative. On their DGP 2 (80 observations in each regression, `h = 4`, 10,000 samples) it rejects
   at nominal 0.10 in 0.150, 0.110, 0.103 and 0.096 of samples with P = 40, 80, 120 and 160 (37, 77,
@@ -306,9 +307,16 @@ For the three tests delegated to arch, the scripts and their outputs are in
   - Errors of `1 + k * eps` against zeros, whose squared losses differ only in their last digits,
     gave 4.91e15 with p = 0 (HAC, in either order) and the self-normalized statistic 1.04e16,
     6.15e15 in reverse order. They are now taken as equal, as `dm_test` takes them.
+  - Integer forecasts beyond `2**53` that round to one double while the errors show that they
+    differ (forecasts of `2**54 - 1` and `2**54 + 1`, errors of 1 and -1): 2.5.0 took them as
+    equal and returned 6.32 with p = 2.5e-10, where the exact adjusted differential is -4 and 4 in
+    turn. Two equal forecasts are now exact only where the errors are equal too, and two equal
+    errors of the same sign only where the forecasts are, since errors of the same actual values
+    satisfy `e_u - e_r = yhat_r - yhat_u`. Otherwise they keep the uncertainty of their last
+    place, and here the test warns and returns `nan`.
   - An infinite error or forecast raises `ValueError` (2.5.0 returned `nan` with p = 1), and so
-    does a gap between the forecasts beyond the largest float, or a value of more precision than
-    double beyond it, under any error setting (2.5.0 raised `FloatingPointError` under
+    does a gap between the forecasts beyond the largest float, or a long double whose conversion
+    to double overflows, under any error setting (2.5.0 raised `FloatingPointError` under
     `np.errstate(over="raise")`). The warning of a zero variance now
     reads "CW test variance is zero, or too small to be told from zero at the precision of the
     errors and forecasts".
