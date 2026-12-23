@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from sklearn.linear_model import Ridge
 
-from temporalcv._validation import check_option_or, fresh_copy
+from temporalcv._validation import InvalidOptionError, check_option_or, fresh_copy
 
 
 class _Counting:
@@ -81,3 +81,23 @@ class TestCheckOptionOr:
         check_option_or("regimes", np.array(["A"]), ("auto",), "an array")
         with pytest.raises(ValueError, match="regimes must be 'auto' or an array"):
             check_option_or("regimes", "automatic", ("auto",), "an array")
+
+    def test_the_error_is_a_value_error_unless_the_caller_asks(self) -> None:
+        """Only a caller that raised TypeError through 2.5.0 asks for one that is both."""
+        with pytest.raises(ValueError) as plain:
+            check_option_or("penalty", "bogus", ("bic", "aic"), "a number", (float,))
+        assert type(plain.value) is ValueError
+
+        with pytest.raises(TypeError) as both:
+            check_option_or(
+                "block_length", 5.5, ("auto",), "an integer", (int,), error=InvalidOptionError
+            )
+        assert isinstance(both.value, ValueError)
+
+    def test_bool_and_durations_pass_where_named(self) -> None:
+        """They are refused as numbers, not where the caller names their type."""
+        check_option_or("flag", True, ("auto",), "a bool", (bool,))
+        check_option_or("lag", np.timedelta64(4, "ns"), ("auto",), "a duration", (np.timedelta64,))
+        for value in (True, np.timedelta64(4, "ns")):
+            with pytest.raises(ValueError, match="or an integer"):
+                check_option_or("block_size", value, ("auto",), "an integer", (int, np.integer))
