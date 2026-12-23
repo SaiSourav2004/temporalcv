@@ -11,6 +11,8 @@ Tests validation gate framework including:
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -880,6 +882,58 @@ class TestBootstrapCIIntegration:
         assert result.details["ci_lower"] < result.details["ci_upper"]
         assert result.details["ci_alpha"] == 0.05
         assert result.details["n_bootstrap"] == 50
+
+    def test_politis_white_block_length_is_passed_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The option reaches bootstrap_ci_mae, which takes the length of the absolute errors."""
+        import temporalcv.inference.block_bootstrap_ci as bbci
+
+        real = bbci.bootstrap_ci_mae
+        seen: list[tuple[np.ndarray, object]] = []
+
+        def spy(errors: np.ndarray, **kwargs: Any) -> Any:
+            seen.append((np.array(errors, dtype=float), kwargs["block_length"]))
+            return real(errors, **kwargs)
+
+        monkeypatch.setattr(bbci, "bootstrap_ci_mae", spy)
+        result = gate_synthetic_ar1(
+            MockModel("lag1"),
+            phi=0.9,
+            sigma=1.0,
+            n_samples=200,
+            random_state=42,
+            bootstrap_ci=True,
+            n_bootstrap=20,
+            bootstrap_block_length="politis_white",
+        )
+
+        [(errors, block_length)] = seen
+        assert block_length == "politis_white"
+        assert result.details["bootstrap_block_length"] == bbci._politis_white_block_length(
+            np.abs(errors)
+        )
+
+    @pytest.mark.parametrize("gate", ["gate_signal_verification", "predictive_signal_test"])
+    def test_politis_white_in_the_shuffled_target_gates(
+        self, gate: str, simple_data: tuple[np.ndarray, np.ndarray]
+    ) -> None:
+        """Both shuffled-target gates accept the option and report the length they used."""
+        import temporalcv.gates as gates_module
+
+        X, y = simple_data
+        result = getattr(gates_module, gate)(
+            MockModel("mean"),
+            X,
+            y,
+            n_shuffles=3,
+            method="effect_size",
+            random_state=42,
+            bootstrap_ci=True,
+            n_bootstrap=20,
+            bootstrap_block_length="politis_white",
+        )
+
+        length = result.details["bootstrap_block_length"]
+        assert isinstance(length, int) and length >= 1
 
     def test_synthetic_ar1_ci_disabled_by_default(self) -> None:
         """CI should not be computed by default for synthetic AR1."""

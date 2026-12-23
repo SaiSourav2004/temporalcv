@@ -536,7 +536,7 @@ def _shuffled_target_test(
     bootstrap_ci: bool,
     n_bootstrap: int,
     bootstrap_alpha: float,
-    bootstrap_block_length: int | str,
+    bootstrap_block_length: int | Literal["auto", "politis_white"],
     stacklevel: int,
 ) -> SignalTestResult:
     """Run the shuffled-target test; ``stacklevel`` points warnings at the public caller."""
@@ -563,7 +563,11 @@ def _shuffled_target_test(
     check_option("permutation", permutation, ("iid", "block"))
     check_option_or("block_size", block_size, ("auto",), "an integer", _INTEGER)
     check_option_or(
-        "bootstrap_block_length", bootstrap_block_length, ("auto",), "an integer", _INTEGER
+        "bootstrap_block_length",
+        bootstrap_block_length,
+        ("auto", "politis_white"),
+        "an integer",
+        _INTEGER,
     )
 
     # Set default n_shuffles based on method
@@ -597,7 +601,7 @@ def _shuffled_target_test(
     # Compute block size for block permutation
     if permutation == "block":
         if block_size == "auto":
-            # Kunsch (1989) recommendation: n^(1/3)
+            # The order n^(1/3) of the block bootstrap (Kunsch 1989), with the constant 1
             computed_block_size = max(1, int(round(n ** (1 / 3))))
         else:
             computed_block_size = int(block_size)
@@ -757,7 +761,7 @@ def gate_signal_verification(
     bootstrap_ci: bool = False,
     n_bootstrap: int = 100,
     bootstrap_alpha: float = 0.05,
-    bootstrap_block_length: int | Literal["auto"] = "auto",
+    bootstrap_block_length: int | Literal["auto", "politis_white"] = "auto",
 ) -> GateResult:
     """
     Signal verification test: confirm model has predictive power.
@@ -806,10 +810,11 @@ def gate_signal_verification(
         Permutation strategy for null hypothesis:
 
         - "iid": Standard random permutation
-        - "block": Block permutation that preserves local autocorrelation
-          [T1] Per Kunsch (1989), Politis & Romano (1994)
+        - "block": Block permutation that preserves local autocorrelation, as the
+          blocks of the block bootstrap do [T1] (Kunsch 1989, Politis & Romano 1994)
     block_size : int or "auto", default="auto"
-        Block size for block permutation. "auto" uses n^(1/3) per Kunsch (1989).
+        Block size for block permutation. "auto" is ``n ** (1/3)`` rounded: the order of
+        the block bootstrap's length (Kunsch 1989), with the constant 1, a convention [T3].
         Ignored if permutation="iid".
     random_state : int, optional
         Random seed for reproducibility
@@ -833,8 +838,12 @@ def gate_signal_verification(
         Number of bootstrap replications for CI.
     bootstrap_alpha : float, default=0.05
         Significance level for CI (1 - alpha CI).
-    bootstrap_block_length : int or "auto", default="auto"
-        Block length for bootstrap. "auto" uses n^(1/3) per Kunsch (1989).
+    bootstrap_block_length : int, "auto" or "politis_white", default="auto"
+        Block length for bootstrap, as in ``bootstrap_ci_mae``. "auto" is
+        ``floor(n ** (1/3))``: the order of the optimal length (Kunsch 1989), with the
+        constant 1, a convention [T3] that is too short for persistent errors.
+        "politis_white" estimates the length from the absolute errors (Politis & White
+        2004).
 
     Returns
     -------
@@ -986,7 +995,7 @@ def predictive_signal_test(
     bootstrap_ci: bool = False,
     n_bootstrap: int = 100,
     bootstrap_alpha: float = 0.05,
-    bootstrap_block_length: int | Literal["auto"] = "auto",
+    bootstrap_block_length: int | Literal["auto", "politis_white"] = "auto",
 ) -> SignalTestResult:
     """
     Shuffled-target signal test: does the model predict better than on a shuffled target?
@@ -1042,8 +1051,9 @@ def predictive_signal_test(
         Bootstrap replications for that interval.
     bootstrap_alpha : float, default=0.05
         One minus its confidence level.
-    bootstrap_block_length : int or "auto", default="auto"
-        Its block length; ``"auto"`` is ``n ** (1/3)``.
+    bootstrap_block_length : int, "auto" or "politis_white", default="auto"
+        Its block length; ``"auto"`` is ``floor(n ** (1/3))``, and ``"politis_white"``
+        estimates it from the absolute errors (``bootstrap_ci_mae``).
 
     Returns
     -------
@@ -1137,7 +1147,7 @@ def gate_synthetic_ar1(
     bootstrap_ci: bool = False,
     n_bootstrap: int = 100,
     bootstrap_alpha: float = 0.05,
-    bootstrap_block_length: int | Literal["auto"] = "auto",
+    bootstrap_block_length: int | Literal["auto", "politis_white"] = "auto",
 ) -> GateResult:
     """
     Synthetic AR(1) test: theoretical bound verification.
@@ -1176,8 +1186,12 @@ def gate_synthetic_ar1(
         Number of bootstrap replications for CI.
     bootstrap_alpha : float, default=0.05
         Significance level for CI (1 - alpha CI).
-    bootstrap_block_length : int or "auto", default="auto"
-        Block length for bootstrap. "auto" uses n^(1/3) per Kunsch (1989).
+    bootstrap_block_length : int, "auto" or "politis_white", default="auto"
+        Block length for bootstrap, as in ``bootstrap_ci_mae``. "auto" is
+        ``floor(n ** (1/3))``: the order of the optimal length (Kunsch 1989), with the
+        constant 1, a convention [T3] that is too short for persistent errors.
+        "politis_white" estimates the length from the absolute errors (Politis & White
+        2004).
 
     Returns
     -------
@@ -1209,7 +1223,11 @@ def gate_synthetic_ar1(
 
     # Validate phi for stationarity
     check_option_or(
-        "bootstrap_block_length", bootstrap_block_length, ("auto",), "an integer", _INTEGER
+        "bootstrap_block_length",
+        bootstrap_block_length,
+        ("auto", "politis_white"),
+        "an integer",
+        _INTEGER,
     )
     if not (-1 < phi < 1):
         raise ValueError(
