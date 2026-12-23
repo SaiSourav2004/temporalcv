@@ -3,31 +3,41 @@
 Run with PYTHONPATH pointing at the temporalcv source whose ``cw_test`` fills the column
 "cw_test"; the other columns are computed here from the adjusted loss differential.
 
+    python cw_size.py SAMPLES_A SAMPLES_B
+
+The outputs beside this script were made with 2,000 samples per cell of design A and 10,000 per
+cell of design B, the paper's number.
+
 Designs:
   A. The design of #175: y white noise; the target is the sum of its next h values; the restricted
      forecast is 0; the unrestricted forecast is a rolling regression (window 120) of the target
      on a constant and an AR(1) predictor (0.9) independent of y. h in {1, 4, 8}; P in {100, 400}
-     forecasts; 2,000 samples per cell.
+     forecasts.
   B. Clark and West (2007), DGP 2 of section 6.1 (pseudo-macro, size: the z coefficients are 0),
-     rolling regressions with R = 80, horizon 4, P in {40, 80, 120, 160}, P - h + 1 forecasts;
-     4,000 samples per cell (the paper: 10,000). Their Table 6, panel A.3, reports MSPE-adjusted
-     sizes 0.156, 0.118, 0.106, 0.105 at nominal 0.10 for the four P.
+     rolling regressions with R = 80, horizon 4, P in {40, 80, 120, 160}, so P - h + 1 = 37, 77,
+     117 and 157 forecasts. Their Table 6, panel A.3, reports MSPE-adjusted sizes 0.156, 0.118,
+     0.106, 0.105 at nominal 0.10 for the four P.
 
 Variances of the mean of the adjusted differential f (n = number of forecasts):
   cw_test   the function on PYTHONPATH, alternative="less" (the larger model more accurate)
   cw_test clark_west  the same with variance_method="clark_west" (2.6.0 on; "n/a" before)
-  NW 1.5h   Newey-West, bandwidth m = 1.5h, weights 1 - j/(m + 1), divisor n; the sample variance
-            at h = 1 (the paper's section 5)
-  NW S=1.5h the Bartlett kernel read with Andrews' bandwidth S = 1.5h: weights 1 - j/S, j < S
+  NW 1.5h   the paper's section 5: Newey-West with L = floor(1.5h) lags (at most n - 1), weights
+            1 - j/(L + 1), divisor n; at h = 1 the sum of squares over n - 1 (section 2, the
+            t-statistic of a regression on a constant)
+  NW S=1.5h the Bartlett kernel read with Andrews' bandwidth S = 1.5h: weights 1 - j/S, j < S;
+            at h = 1 as NW 1.5h
   unit+HLN  dm_test's variance: unit weights to lag h - 1, divisor n (Bartlett 1 - j/h if not
             positive), and the factor of Harvey, Leybourne and Newbold (1997)
   NW+HLN    NW 1.5h with that factor
-All: one-sided normal critical values; rejection when the statistic exceeds z(1 - level).
+All: one-sided normal critical values; rejection when the statistic exceeds z(1 - level). A draw
+whose statistic or p-value is not finite counts as no rejection, and the number of such draws is
+printed under each table.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import sys
 import warnings
 from concurrent.futures import ProcessPoolExecutor
@@ -41,54 +51,76 @@ LEVELS = (0.10, 0.05)
 VARIANTS = ("cw_test", "cw_test clark_west", "NW 1.5h", "NW S=1.5h", "unit+HLN", "NW+HLN")
 
 
+def _has_clark_west() -> bool:
+    """Whether the ``cw_test`` on PYTHONPATH accepts ``variance_method="clark_west"``."""
+    values = np.tile([1.0, 2.0, 0.5], 12)
+    try:
+        cw_test(values, values[::-1], values, values[::-1], variance_method="clark_west")
+    except ValueError as error:
+        if "variance_method" in str(error):
+            return False
+        raise
+    return True
+
+
+HAS_CLARK_WEST = _has_clark_west()
+
+
 def _autocov(c: np.ndarray, lags: int) -> np.ndarray:
+    """Sums of products of the centred series ``c`` over n, for lags 0 to ``lags``."""
     n = len(c)
     return np.array([c[k:] @ c[: n - k] / n for k in range(lags + 1)])
 
 
+def _statistic(mean: float, variance_of_mean: float) -> float:
+    """``mean / sqrt(variance_of_mean)``, or nan where the variance is not positive."""
+    return mean / math.sqrt(variance_of_mean) if variance_of_mean > 0 else math.nan
+
+
 def _variants(f: np.ndarray, h: int) -> dict[str, float]:
-    """One-sided statistics (large favours the larger model), except cw_test's p-value."""
+    """One-sided statistics of the variants computed here (large favours the larger model)."""
     n = len(f)
     mean = f.mean()
     c = f - mean
-    out: dict[str, float] = {}
-    hln = math.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n) if h > 1 else 1.0
+    hln = math.sqrt((n - h) * (n - h + 1)) / n if h > 1 else 1.0
     if h == 1:
-        nw = nw_s = c @ c / n
+        nw = nw_s = c @ c / (n - 1)  # the sum of squares over n - 1
     else:
-        m = 1.5 * h
-        g = _autocov(c, int(math.floor(m)))
-        nw = g[0] + 2 * sum((1 - j / (m + 1)) * g[j] for j in range(1, len(g)))
-        g_s = _autocov(c, int(math.ceil(m)) - 1)
-        nw_s = g_s[0] + 2 * sum((1 - j / m) * g_s[j] for j in range(1, len(g_s)))
+        lags = min(math.floor(1.5 * h), n - 1)
+        g = _autocov(c, lags)
+        nw = g[0] + 2 * sum((1 - j / (lags + 1)) * g[j] for j in range(1, lags + 1))
+        s = 1.5 * h
+        g_s = _autocov(c, min(math.ceil(s) - 1, n - 1))
+        nw_s = g_s[0] + 2 * sum((1 - j / s) * g_s[j] for j in range(1, len(g_s)))
     g_u = _autocov(c, h - 1)
     unit = g_u[0] + 2 * g_u[1:].sum()
     if unit <= 0:
         unit = g_u[0] + 2 * sum((1 - j / h) * g_u[j] for j in range(1, h))
-    out["NW 1.5h"] = mean / math.sqrt(nw / n)
-    out["NW S=1.5h"] = mean / math.sqrt(nw_s / n)
-    out["unit+HLN"] = mean / math.sqrt(unit / n) * hln
-    out["NW+HLN"] = mean / math.sqrt(nw / n) * hln
-    return out
+    return {
+        "NW 1.5h": _statistic(mean, nw / n),
+        "NW S=1.5h": _statistic(mean, nw_s / n),
+        "unit+HLN": _statistic(mean, unit / n) * hln,
+        "NW+HLN": _statistic(mean, nw / n) * hln,
+    }
 
 
 def _cw(actual, f_u, f_r, h):
+    """``cw_test``'s p-values (default and "clark_west") and the statistics of the variants."""
     e_u, e_r = actual - f_u, actual - f_r
     f = e_r**2 - (e_u**2 - (f_r - f_u) ** 2)  # positive when the larger model is better
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         p = cw_test(e_u, e_r, f_u, f_r, h=h, alternative="less").pvalue
-        try:
+        p_cw = math.nan
+        if HAS_CLARK_WEST:
             p_cw = cw_test(
                 e_u, e_r, f_u, f_r, h=h, alternative="less", variance_method="clark_west"
             ).pvalue
-        except ValueError:  # a release without the option
-            p_cw = math.nan
-    stat = _variants(f, h)
-    return p, stat, p_cw
+    return p, _variants(f, h), p_cw
 
 
 def design_a(task):
+    """One sample of design A: ``("A", h, P, p, statistics, p_clark_west)``."""
     h, P, seed = task
     R = 120
     rng = np.random.default_rng([h, P, seed])
@@ -126,6 +158,7 @@ def _dgp2(rng, T):
 
 
 def design_b(task):
+    """One sample of design B: ``("B", h, P, p, statistics, p_clark_west)``."""
     h, P, seed = task
     R = 80
     rng = np.random.default_rng([2, h, P, seed])
@@ -160,35 +193,59 @@ def design_b(task):
     return ("B", h, P) + _cw(actual, f_u, f_r, h)
 
 
+def _rate(rows, variant: str, level: float, critical: float) -> tuple[float, int]:
+    """The rejection rate of one variant at one level, and the number of draws not finite."""
+    if variant == "cw_test":
+        values = [r[3] for r in rows]
+    elif variant == "cw_test clark_west":
+        values = [r[5] for r in rows]
+    else:
+        values = [r[4][variant] for r in rows]
+    finite = [v for v in values if math.isfinite(v)]
+    if variant.startswith("cw_test"):
+        rejected = sum(v < level for v in finite)
+    else:
+        rejected = sum(v > critical for v in finite)
+    return rejected / len(values), len(values) - len(finite)
+
+
+def _workers() -> int:
+    """The number of cores this process may run on (all of them where the system cannot tell)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # not Linux
+        return os.cpu_count() or 1
+
+
 def main() -> None:
+    """Print the rejection rates of each design, and the draws whose statistic is not finite."""
     reps_a, reps_b = int(sys.argv[1]), int(sys.argv[2])
     tasks_a = [(h, P, s) for h in (1, 4, 8) for P in (100, 400) for s in range(reps_a)]
     tasks_b = [(4, P, s) for P in (40, 80, 120, 160) for s in range(reps_b)]
-    with ProcessPoolExecutor() as pool:
+    with ProcessPoolExecutor(max_workers=_workers()) as pool:
         out = list(pool.map(design_a, tasks_a, chunksize=20))
         out += list(pool.map(design_b, tasks_b, chunksize=20))
     z = {lv: stats.norm.ppf(1 - lv) for lv in LEVELS}
     header = " | ".join(f"{v} {int(lv * 100)}%" for v in VARIANTS for lv in LEVELS)
+    ran = [v for v in VARIANTS if HAS_CLARK_WEST or v != "cw_test clark_west"]
     for name, reps in (("A", reps_a), ("B", reps_b)):
         print(f"design {name}, {reps} samples per cell; one-sided rejection rates")
         print(f"h | P | {header}")
         cells = sorted({(r[1], r[2]) for r in out if r[0] == name})
+        not_finite = dict.fromkeys(VARIANTS, 0)
         for h, P in cells:
             rows = [r for r in out if r[0] == name and r[1] == h and r[2] == P]
             vals = []
             for v in VARIANTS:
-                for lv in LEVELS:
-                    if v == "cw_test":
-                        rate = np.mean([r[3] < lv for r in rows])
-                    elif v == "cw_test clark_west":
-                        rate = np.mean([r[5] < lv for r in rows])
-                        if any(math.isnan(r[5]) for r in rows):
-                            vals.append("n/a")
-                            continue
-                    else:
-                        rate = np.mean([r[4][v] > z[lv] for r in rows])
-                    vals.append(f"{rate:.3f}")
+                if v == "cw_test clark_west" and not HAS_CLARK_WEST:
+                    vals += ["n/a"] * len(LEVELS)
+                    continue
+                rates = [_rate(rows, v, lv, z[lv]) for lv in LEVELS]
+                vals += [f"{rate:.3f}" for rate, _ in rates]
+                not_finite[v] += rates[0][1]  # the same draws at every level
             print(f"{h} | {P} | " + " | ".join(vals))
+        counts = [f"{v} {k}" for v, k in not_finite.items() if v in ran]
+        print("draws not finite: " + ", ".join(counts))
         print()
 
 

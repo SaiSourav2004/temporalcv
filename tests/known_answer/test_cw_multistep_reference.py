@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import math
 import warnings
+from fractions import Fraction
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from scipy import stats
 
+from temporalcv import long_run_covariance
 from temporalcv.statistical_tests import cw_test, dm_test
 
 METHODS = ("hac", "self_normalized", "clark_west")
@@ -40,13 +44,37 @@ def autocovariances(d: np.ndarray, lags: int) -> np.ndarray:
     return np.array([c[k:] @ c[: n - k] / n for k in range(lags + 1)])
 
 
+def exact_adjusted(*inputs: np.ndarray) -> list[Fraction]:
+    """``e_u**2 - e_r**2 - (f_r - f_u)**2`` of each period, in exact arithmetic."""
+    e_u, e_r, f_u, f_r = ([Fraction(v) for v in x.tolist()] for x in inputs)
+    return [a * a - b * b - (r - u) ** 2 for a, b, u, r in zip(e_u, e_r, f_u, f_r)]
+
+
+def exact_statistic(values: list[Fraction], lags: int, *, divisor_n_minus_1: bool = False) -> float:
+    """
+    ``mean / sqrt(V / n)`` in exact arithmetic, rounded once at the end: ``V`` is Newey and
+    West's ``gamma_0 + 2 * sum_j (1 - j / (lags + 1)) gamma_j``, each ``gamma_j`` the sum of
+    products of the centred series over ``n``, or over ``n - 1`` when ``divisor_n_minus_1``.
+    """
+    n = len(values)
+    mean = sum(values, Fraction(0)) / n
+    c = [v - mean for v in values]
+    sums = [sum((c[t] * c[t + j] for t in range(n - j)), Fraction(0)) for j in range(lags + 1)]
+    weighted = sums[0] + 2 * sum(
+        ((1 - Fraction(j, lags + 1)) * sums[j] for j in range(1, lags + 1)), Fraction(0)
+    )
+    variance_of_mean = weighted / (n * (n - 1) if divisor_n_minus_1 else n * n)
+    return float(mean) / math.sqrt(float(variance_of_mean))
+
+
 class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
     """#179: the errors and forecasts are divided by a power of two before any square."""
 
     @pytest.mark.parametrize("restricted", [0.3, 0.7, 1.1])
-    @pytest.mark.parametrize("method", ["hac", "self_normalized"])
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("h", [1, 3])
     def test_a_constant_adjusted_differential_has_no_variance(
-        self, restricted: float, method: str
+        self, restricted: float, method: str, h: int
     ) -> None:
         """
         Unrestricted errors of 0, restricted errors of ``restricted``, and each model's
@@ -56,13 +84,16 @@ class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
         """
         e_r = np.full(30, restricted)
         with pytest.warns(UserWarning, match="CW test variance is zero"):
-            result = cw_test(np.zeros(30), e_r, np.zeros(30), -e_r, variance_method=method)
+            result = cw_test(np.zeros(30), e_r, np.zeros(30), -e_r, h=h, variance_method=method)
 
         assert math.isnan(result.statistic)
         assert result.pvalue == 1.0
 
     @pytest.mark.parametrize("method", METHODS)
-    def test_small_errors_give_the_statistic_of_their_rescaled_copy(self, method: str) -> None:
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_small_errors_give_the_statistic_of_their_rescaled_copy(
+        self, method: str, h: int
+    ) -> None:
         """
         Restricted errors of 1e-100 and 2e-100 in turn: squares near 1e-200, whose
         variance is below the floats. Release 2.5.0 returned nan with a warning of zero
@@ -70,17 +101,22 @@ class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
         """
         small = np.tile([1e-100, 2e-100], 20)
         zeros = np.zeros(40)
-        reference = cw_test(zeros, small * 1e100, zeros, -small * 1e100, variance_method=method)
+        reference = cw_test(
+            zeros, small * 1e100, zeros, -small * 1e100, h=h, variance_method=method
+        )
 
         with np.errstate(under="raise"), warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = cw_test(zeros, small, zeros, -small, variance_method=method)
+            result = cw_test(zeros, small, zeros, -small, h=h, variance_method=method)
 
         assert result.statistic == pytest.approx(reference.statistic, rel=1e-12)
-        assert result.mean_loss_diff_adjusted == pytest.approx(-5e-200, rel=1e-12)
+        assert result.mean_loss_diff_adjusted == pytest.approx(-5e-200, rel=1e-12, abs=0.0)
+        assert result.mean_loss_diff == pytest.approx(-2.5e-200, rel=1e-12, abs=0.0)
+        assert result.adjustment_magnitude == pytest.approx(2.5e-200, rel=1e-12, abs=0.0)
 
     @pytest.mark.parametrize("method", METHODS)
-    def test_errors_whose_squares_are_subnormal(self, method: str) -> None:
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_errors_whose_squares_are_subnormal(self, method: str, h: int) -> None:
         """
         With ``a = 2**-538``, unrestricted errors ``[0, 2a] * 20`` and restricted errors
         ``a``: the adjusted differential is ``-2a**2`` and ``2a**2`` in turn, of mean zero.
@@ -92,13 +128,14 @@ class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = cw_test(e_u, e_r, -e_u, -e_r, variance_method=method)
+            result = cw_test(e_u, e_r, -e_u, -e_r, h=h, variance_method=method)
 
         assert result.statistic == 0.0
         assert result.pvalue == 1.0
 
     @pytest.mark.parametrize("method", METHODS)
-    def test_large_errors_keep_their_means(self, method: str) -> None:
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_large_errors_keep_their_means(self, method: str, h: int) -> None:
         """
         Restricted errors ``[1, 2] * 20`` times ``2**510``: their squares are floats, their
         sums are not. Release 2.5.0 returned the statistic nan and the means -inf.
@@ -107,8 +144,8 @@ class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
         big = small * 2.0**510
         zeros = np.zeros(40)
 
-        result = cw_test(zeros, big, zeros, -big, variance_method=method)
-        reference = cw_test(zeros, small, zeros, -small, variance_method=method)
+        result = cw_test(zeros, big, zeros, -big, h=h, variance_method=method)
+        reference = cw_test(zeros, small, zeros, -small, h=h, variance_method=method)
 
         assert result.statistic == reference.statistic
         assert result.mean_loss_diff == -2.5 * 2.0**1020
@@ -116,7 +153,7 @@ class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
         assert result.mean_loss_diff_adjusted == -5.0 * 2.0**1020
 
     @pytest.mark.parametrize("method", METHODS)
-    @pytest.mark.parametrize("h", [1, 4])
+    @pytest.mark.parametrize("h", [1, 3, 4])
     def test_a_power_of_two_changes_no_bit(self, method: str, h: int) -> None:
         """
         Release 2.5.0 lost the squares at ``2**-600`` (nan) and overflowed at ``2**520``.
@@ -131,6 +168,95 @@ class TestTheAdjustedDifferentialIsFormedInAUnitOfItsOwn:
             assert result.pvalue == base.pvalue, power
             if power in (-30, 7, 400):  # the means are floats in that unit
                 assert result.mean_loss_diff == math.ldexp(base.mean_loss_diff, 2 * power)
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_a_large_error_both_models_share_does_not_choose_the_unit(self, method: str) -> None:
+        """
+        Errors of ``2**500`` in both models, with equal forecasts, in every other period,
+        and the restricted model off by ``2**-50`` in the others: the adjusted differential
+        is 0 and ``-2**-99`` in turn, whatever the shared error. Its statistic is that of
+        ``[0, -1] * 20``, ``-sqrt(40)`` under "hac". A unit chosen from the shared error
+        would lose the small values to underflow (statistic ``nan``).
+        """
+        e_u = np.tile([2.0**500, 0.0], 20)
+        e_r = np.tile([2.0**500, 2.0**-50], 20)
+        reference = cw_test(
+            np.zeros(40),
+            np.tile([0.0, 1.0], 20),
+            np.zeros(40),
+            np.zeros(40),
+            variance_method=method,
+        )
+
+        result = cw_test(e_u, e_r, -e_u, -e_r, variance_method=method)
+
+        assert result.statistic == pytest.approx(reference.statistic, rel=1e-12)
+        if method == "hac":
+            assert result.statistic == pytest.approx(-math.sqrt(40), rel=1e-12)
+        assert result.mean_loss_diff_adjusted == pytest.approx(-(2.0**-100), rel=1e-12, abs=0.0)
+
+    @pytest.mark.parametrize("size", [2.0**51, 1e170, 2.0**562])
+    def test_equal_forecasts_add_no_uncertainty(self, size: float) -> None:
+        """
+        Forecasts of ``size`` in both models wherever both errors are 0, and a restricted
+        error of 1 in the other periods: the adjusted differential is 0 and -2 in turn,
+        with statistic ``-sqrt(40)``. The two equal forecasts move alike under a change
+        of units, so their gap stays exactly zero, as two equal errors do in ``dm_test``.
+        Counting one unit in the last place of each forecast as uncertain would make the
+        differential indistinguishable from zero (``nan``) at ``2**51`` and ``1e170``, and
+        overflow the sum of the uncertainties at ``2**562``.
+        """
+        e_r = np.tile([0.0, 1.0], 20)
+        f_u = np.tile([size, 0.0], 20)
+
+        with np.errstate(over="raise"), warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = cw_test(np.zeros(40), e_r, f_u, f_u - e_r)
+
+        assert result.statistic == pytest.approx(-math.sqrt(40), rel=1e-12)
+
+    def test_forecasts_one_unit_in_the_last_place_apart_give_no_statistic(self) -> None:
+        """
+        Forecasts of 1e170 in both models, the restricted one a unit in its last place
+        higher in every other period, and equal errors: the adjusted differential is
+        ``-g**2`` there and 0 elsewhere. Each forecast is known to its last place, so the
+        gap could as well be 0 or twice as large: the differential cannot be told from a
+        constant. Release 2.5.0 returned ``-sqrt(40)``, p = 2.5e-10.
+        """
+        f_u = np.full(40, 1e170)
+        f_r = np.tile([1e170, np.nextafter(1e170, np.inf)], 20)
+        errors = np.ones(40)
+
+        with pytest.warns(UserWarning, match="CW test variance is zero"):
+            result = cw_test(errors, errors, f_u, f_r)
+
+        assert math.isnan(result.statistic)
+        assert result.pvalue == 1.0
+
+    def test_a_long_double_beyond_the_floats_is_refused_under_any_error_setting(self) -> None:
+        if np.finfo(np.longdouble).max < np.longdouble(10.0) ** 400:
+            pytest.skip("np.longdouble holds no value of 1e400 on this platform")
+        huge = np.full(40, np.longdouble(10.0) ** 400)
+        inputs = consistent_inputs(40, seed=9)
+
+        with (
+            np.errstate(over="raise"),
+            pytest.raises(ValueError, match="errors_unrestricted must be finite"),
+        ):
+            cw_test(huge, *inputs[1:])
+
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("h", [1, 3])
+    def test_the_inputs_are_left_as_they_were(self, method: str, h: int) -> None:
+        """The arrays are scaled in place inside the function: copies, never the caller's."""
+        inputs = consistent_inputs(40, seed=12)
+        inputs = (inputs[0] * 2.0**600, *inputs[1:])  # a unit far from 1
+        before = [x.copy() for x in inputs]
+
+        cw_test(*inputs, h=h, variance_method=method)
+
+        for x, y in zip(inputs, before):
+            np.testing.assert_array_equal(x, y)
 
     def test_values_that_are_not_finite_are_refused(self) -> None:
         e_u, e_r, f_u, f_r = consistent_inputs(40, seed=2)
@@ -200,35 +326,49 @@ class TestTheVarianceAtAHorizonAboveOne:
 
         assert result.statistic == pytest.approx(expected, rel=1e-12)
 
-    @pytest.mark.parametrize("h", [3, 4])
-    def test_clark_west_is_newey_west_with_bandwidth_one_and_a_half_h(self, h: int) -> None:
+    @pytest.mark.parametrize("h", [2, 3, 4, 5])
+    def test_clark_west_is_newey_west_with_the_integer_part_of_one_and_a_half_h_lags(
+        self, h: int
+    ) -> None:
         """
-        Lag ``j <= m = 1.5 h`` weighted ``1 - j/(m + 1)``: at ``h = 3``, four lags over
-        5.5; at ``h = 4``, six lags over 7. No small-sample factor.
+        ``L = floor(1.5 h)`` lags, lag ``j`` weighted ``1 - j/(L + 1)``: at ``h = 3``, four
+        lags over 5; at ``h = 4``, six lags over 7. No small-sample factor. The same
+        estimate as ``long_run_covariance`` with the Bartlett kernel and bandwidth ``L``.
         """
         inputs = consistent_inputs(100, seed=6)
+        lags = math.floor(1.5 * h)
+        expected = exact_statistic(exact_adjusted(*inputs), lags)
         d = adjusted(*inputs)
-        n = d.size
-        m = 1.5 * h
-        gamma = autocovariances(d, math.floor(m))
-        weights = 1 - np.arange(1, gamma.size) / (m + 1)
-        expected = d.mean() / math.sqrt((gamma[0] + 2 * weights @ gamma[1:]) / n)
+        omega = long_run_covariance(d, bandwidth=lags, kernel="bartlett")[0, 0]
 
         result = cw_test(*inputs, h=h, variance_method="clark_west", harvey_correction=True)
 
-        assert result.statistic == pytest.approx(expected, rel=1e-10)
+        assert result.statistic == pytest.approx(expected, rel=1e-12)
+        assert result.statistic == pytest.approx(d.mean() / math.sqrt(omega / d.size), rel=1e-10)
         assert result.pvalue == pytest.approx(2 * stats.norm.sf(abs(expected)), rel=1e-10)
         assert result.harvey_adjusted is False
 
-    def test_at_one_step_all_but_the_self_normalizer_use_the_sample_variance(self) -> None:
+    def test_at_one_step_hac_divides_the_sum_of_squares_by_n(self) -> None:
+        inputs = consistent_inputs(80, seed=7)
+        expected = exact_statistic(exact_adjusted(*inputs), 0)
+
+        result = cw_test(*inputs, variance_method="hac")
+
+        assert result.statistic == pytest.approx(expected, rel=1e-12)
+
+    def test_at_one_step_clark_west_is_the_t_statistic_of_a_regression_on_a_constant(
+        self,
+    ) -> None:
+        """Their section 2: the sum of squares over ``n - 1``, the OLS standard error."""
         inputs = consistent_inputs(80, seed=7)
         d = adjusted(*inputs)
-        expected = d.mean() / math.sqrt(np.mean((d - d.mean()) ** 2) / d.size)
+        ols = stats.ttest_1samp(d, 0.0).statistic  # mean / (s / sqrt(n)), s with n - 1
+        expected = exact_statistic(exact_adjusted(*inputs), 0, divisor_n_minus_1=True)
 
-        for method in ("hac", "clark_west"):
-            assert cw_test(*inputs, variance_method=method).statistic == pytest.approx(
-                expected, rel=1e-12
-            )
+        result = cw_test(*inputs, variance_method="clark_west")
+
+        assert result.statistic == pytest.approx(expected, rel=1e-12)
+        assert result.statistic == pytest.approx(ols, rel=1e-10)
 
     def test_the_lag_warning_counts_the_lags_of_each_method(self) -> None:
         """At n = 40, ``h = 8`` needs 7 lags under "hac" and 12 under "clark_west"."""
@@ -236,5 +376,70 @@ class TestTheVarianceAtAHorizonAboveOne:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             cw_test(*inputs, h=8)  # 7 <= 40 / 4
-        with pytest.warns(UserWarning, match="needs 12 autocovariances"):
+        with pytest.warns(UserWarning, match="needs 12 autocovariances, more than"):
             cw_test(*inputs, h=8, variance_method="clark_west")
+
+    def test_clark_west_uses_at_most_the_lags_the_data_have(self) -> None:
+        """At n = 30, ``h = 25`` asks for 37 lags; the data have 29."""
+        inputs = consistent_inputs(30, seed=10)
+        expected = exact_statistic(exact_adjusted(*inputs), 29)
+
+        with pytest.warns(UserWarning, match=r"needs 37 autocovariances \(the data have 29\)"):
+            result = cw_test(*inputs, h=25, variance_method="clark_west")
+
+        assert result.statistic == pytest.approx(expected, rel=1e-12)
+
+
+class TestTheClarkWestVarianceIsNeverNegative:
+    """Newey and West's weights ``1 - j/(L + 1)`` with a whole number of lags ``L``."""
+
+    @pytest.mark.parametrize(
+        ("e_u", "e_r", "expected_lags"),
+        [
+            # d = 2u - 2 = [-2, 0, -1, -1, -1] * 20: sums of products 40, -20, 0, 0, -19
+            (np.tile([0.0, 1.0, 0.5, 0.5, 0.5], 20), np.ones(100), 4),
+            # d = [1, 1, 0, 0, 0] * 12
+            (np.tile([1.0, 1.0, 0.0, 0.0, 0.0], 12), np.zeros(60), 4),
+        ],
+    )
+    def test_periodic_series_at_h_3(
+        self, e_u: np.ndarray, e_r: np.ndarray, expected_lags: int
+    ) -> None:
+        """
+        Weights ``1 - j/5.5`` cut off after lag 4 give a negative sum for both series
+        (``40 - 2 * (20 / 1.375 + 19 / 3.667) = -34/11`` for the first), and the test then
+        reported a zero variance. Newey and West's ``1 - j/5`` give ``0.4`` for the first.
+        """
+        inputs = (e_u, e_r, -e_u, -e_r) if e_r.any() else (e_u, e_r, e_r, e_r)
+        expected = exact_statistic(exact_adjusted(*inputs), expected_lags)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = cw_test(*inputs, h=3, variance_method="clark_west")
+
+        assert result.statistic == pytest.approx(expected, rel=1e-12)
+
+    @settings(max_examples=60, deadline=None)
+    @given(
+        values=st.lists(
+            st.tuples(*(st.integers(-6, 6) for _ in range(4))), min_size=30, max_size=48
+        ),
+        h=st.integers(2, 9),
+    )
+    def test_any_series_that_varies_has_the_exact_statistic(
+        self, values: list[tuple[int, int, int, int]], h: int
+    ) -> None:
+        e_u, e_r, f_u, f_r = (np.array(column, dtype=float) for column in zip(*values))
+        d = exact_adjusted(e_u, e_r, f_u, f_r)
+        lags = min(math.floor(1.5 * h), len(d) - 1)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = cw_test(e_u, e_r, f_u, f_r, h=h, variance_method="clark_west")
+
+        zero_variance = [w for w in caught if "variance is zero" in str(w.message)]
+        if len(set(d)) == 1:
+            assert zero_variance and math.isnan(result.statistic)
+        else:
+            assert not zero_variance
+            assert result.statistic == pytest.approx(exact_statistic(d, lags), rel=1e-9)

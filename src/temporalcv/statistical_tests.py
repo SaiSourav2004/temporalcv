@@ -731,26 +731,34 @@ def _each_uncertainty(
     eps = float(np.finfo(float).eps)
     first, second = np.abs(errors_1), np.abs(errors_2)
     equal = first == second
+    any_equal = bool(equal.any())
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         if loss == "squared":
             largest = np.maximum(first, second)
-            np.copyto(largest, 0.0, where=equal)
+            if any_equal:
+                np.copyto(largest, 0.0, where=equal)
             unit = math.frexp(float(largest.max(initial=0.0)))[1]
             excess_1, excess_2 = _subnormal_excess(first, unit), _subnormal_excess(second, unit)
             last = math.ldexp(1.0, -1074 - unit)  # 2**-1074 in the unit 2**unit
-            first, second = np.ldexp(first, -unit), np.ldexp(second, -unit)
+            _times_power_of_two(first, -unit)
+            _times_power_of_two(second, -unit)
             size = 6.0 * eps * (first * first + second * second)
             # An error known to d = eps |e| + x, x <= q, has a square known to
             # 2 d |e| + d**2 = 2 eps e**2 + (eps e)**2 + x (2 |e| + 2 eps |e| + x)
             size += excess_1 * ((2.0 + 2.0 * eps) * first + last)
             size += excess_2 * ((2.0 + 2.0 * eps) * second + last)
-            uncertainty = np.ldexp(size, 2 * unit - exponent)
+            _times_power_of_two(size, 2 * unit - exponent)
+            uncertainty = size
         else:
+            excess = _subnormal_excess(first, exponent) + _subnormal_excess(second, exponent)
             # 2 * eps = 2**-51, applied with the change of unit so that nothing overflows
             # or vanishes before the sum
-            uncertainty = np.ldexp(first, -exponent - 51) + np.ldexp(second, -exponent - 51)
-            uncertainty += _subnormal_excess(first, exponent) + _subnormal_excess(second, exponent)
-        np.copyto(uncertainty, 0.0, where=equal)  # also where the scaling overflowed
+            _times_power_of_two(first, -exponent - 51)
+            _times_power_of_two(second, -exponent - 51)
+            uncertainty = first + second
+            uncertainty += excess
+        if any_equal:
+            np.copyto(uncertainty, 0.0, where=equal)  # also where the scaling overflowed
     return np.asarray(uncertainty)
 
 
@@ -770,9 +778,12 @@ def _subnormal_excess(sizes: np.ndarray, unit: int) -> np.ndarray:
     >>> (_subnormal_excess(sizes, -1074)).tolist()  # in units of 2**-1074
     [1.0, 0.5, 0.0, 0.0]
     """
+    small = sizes < 2.0**-1022
+    if not small.any():  # the common case, without the arithmetic below
+        return np.zeros(sizes.shape)
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         excess = np.ldexp(1.0 - np.ldexp(sizes, 1022), -1074 - unit)
-    return np.where(sizes < 2.0**-1022, excess, 0.0)
+    return np.where(small, excess, 0.0)
 
 
 def _quick_squared_differential(
@@ -1345,6 +1356,7 @@ def _dm_variance_of_mean(
     h: int,
     differential: _Differential | None = None,
     centring: _Centring | None = None,
+    bartlett_only: bool = False,
 ) -> tuple[float, bool]:
     """
     Variance of the mean of ``d`` for a comparison of ``h``-step forecasts.
@@ -1373,7 +1385,7 @@ def _dm_variance_of_mean(
     Parameters
     ----------
     d : np.ndarray
-        The loss differential, one-dimensional and finite, with more than ``h`` values,
+        The loss differential, one-dimensional and finite, with at least ``h`` values,
         in a unit in which its squares neither overflow nor vanish.
     h : int
         The forecast horizon, at least 1.
@@ -1382,6 +1394,10 @@ def _dm_variance_of_mean(
         itself.
     centring : _Centring, optional
         ``_centred(d)``, if the caller has it.
+    bartlett_only : bool, default False
+        Use the Bartlett weights ``1 - k / h`` from the start, without unit weights: the
+        estimator of Newey and West (1987) with ``h - 1`` lags. The second returned value
+        is then ``False``.
 
     Returns
     -------
@@ -1402,6 +1418,8 @@ def _dm_variance_of_mean(
     >>> alternating = np.array([1.0, -1.0, 1.0, -1.0])  # gamma_1 = -3/4: 1 - 6/4 < 0
     >>> _dm_variance_of_mean(alternating, 2)  # Bartlett: (1 - 3/4) over 4
     (0.0625, True)
+    >>> _dm_variance_of_mean(alternating, 2, bartlett_only=True)
+    (0.0625, False)
 
     The sums of products of ``[3, 2, -5, 0]`` are 38, -4 and -15, and 38 - 8 - 30 is
     exactly zero: the Bartlett weights give 38 - 2 * (2/3) * 4 - 2 * (1/3) * 15, over 16.
@@ -1461,16 +1479,36 @@ def _dm_variance_of_mean(
             return None
         return _above_the_precision(value, threshold(bartlett), rounding, exact)
 
-    chosen = positive(float(sums[0] + 2.0 * sums[1:].sum()), False, lambda: exact_sums()[0])
-    if chosen is not None:
-        return chosen / (n * n), False
-    if h == 1:
-        return 0.0, False  # the variation of d is within its precision
+    if not bartlett_only:
+        unit_weighted = float(sums[0] + 2.0 * sums[1:].sum())
+        chosen = positive(unit_weighted, False, lambda: exact_sums()[0])
+        if chosen is not None:
+            return chosen / (n * n), False
+        if h == 1:
+            return 0.0, False  # the variation of d is within its precision
     bartlett = float(sums[0] + 2.0 * ((1.0 - np.arange(1, h) / h) * sums[1:]).sum())
     chosen = positive(bartlett, True, lambda: exact_sums()[1])
     if chosen is not None:
-        return chosen / (n * n), True
+        return chosen / (n * n), not bartlett_only
     return 0.0, False  # even the Bartlett estimate is within the precision of d
+
+
+def _harvey_factor(n: int, h: int) -> float:
+    """
+    The factor of Harvey, Leybourne and Newbold (1997) for ``n`` forecasts at horizon ``h``.
+
+    ``sqrt((n + 1 - 2h + h(h - 1)/n) / n)``, computed as ``sqrt((n - h)(n - h + 1)) / n``,
+    which is the same number: the product is a whole number, so nothing cancels when ``h``
+    is close to ``n``.
+
+    Examples
+    --------
+    >>> _harvey_factor(100, 4) == math.sqrt((100 + 1 - 8 + 12 / 100) / 100)
+    True
+    >>> _harvey_factor(10**9, 10**9 - 1) > 0.0
+    True
+    """
+    return math.sqrt((n - h) * (n - h + 1)) / n
 
 
 def compute_hac_variance(
@@ -2138,7 +2176,7 @@ def dm_test(
 
     # Harvey et al. (1997) small-sample adjustment
     if harvey_correction:
-        adjustment = math.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
+        adjustment = _harvey_factor(n, h)
         dm_stat = dm_stat * adjustment
 
     # Compute p-value
@@ -3844,12 +3882,14 @@ def _cw_adjusted_differential(
     The adjusted loss differential of Clark and West, divided by a power of two.
 
     The value of period ``t`` is ``e_u**2 - e_r**2 - g**2``, where ``g = yhat_r - yhat_u`` is
-    the gap between the two forecasts. The errors and the gap are divided by one power of two
-    near the largest of them before any square, so that the squares neither overflow nor
-    lose digits to underflow, except those of values more than ``2**1021`` times smaller
-    than the largest. ``e_u**2 - e_r**2`` is formed as ``(e_u - e_r) * (e_u + e_r)``, as
-    ``dm_test`` forms it. The result is divided by the power of two that brings its largest
-    value to between 1/2 and 1.
+    the gap between the two forecasts. Where ``|e_u| = |e_r|`` the first part is exactly
+    zero, and where the forecasts are equal so is the second: such parts are set to zero
+    and do not choose the scale. The other errors and gaps are divided by one power of two
+    near the largest of them before any square, so that no square overflows. A square
+    loses digits to underflow only for a value more than about ``2**510`` times smaller
+    than that largest one, and vanishes beyond ``2**537``. ``e_u**2 - e_r**2`` is formed as
+    ``(e_u - e_r) * (e_u + e_r)``, as ``dm_test`` forms it. The result is divided by the
+    power of two that brings its largest value to between 1/2 and 1.
 
     The uncertainty of a value bounds how far it moves when each error and each forecast
     moves by one unit in its last place, together with the rounding of the arithmetic:
@@ -3857,7 +3897,10 @@ def _cw_adjusted_differential(
     rounding of the square for ``g**2``, where ``delta`` bounds the error of ``g`` (the
     precision of both forecasts and the rounding of their difference); the rounding of the
     subtraction; and ``2**-1070`` in the unit of the squares, for products that fall below
-    the normal floats.
+    the normal floats. As in ``dm_test``, a part that is zero by construction has no
+    uncertainty: a change of units moves two errors of the same size, or two equal
+    forecasts, alike, and the part stays zero. An uncertainty beyond the floats is
+    infinite, and the differential then cannot be told from zero.
 
     Parameters
     ----------
@@ -3892,11 +3935,18 @@ def _cw_adjusted_differential(
     ([-0.5, 0.5], 2)
     >>> mean_unadjusted, mean_adjustment  # the means of -1, 3 and of 1, 1
     (1.0, 1.0)
+
+    A large error that both models share, with equal forecasts, does not choose the scale:
+
+    >>> big = np.array([2.0**500, 0.0])
+    >>> differential, _, _ = _cw_adjusted_differential(big, big + [0.0, 2.0**-50], -big, -big)
+    >>> differential.values.tolist(), differential.exponent  # -2**-100: -0.5 * 2**-99
+    ([0.0, -0.5], -99)
     """
-    top = max(
-        _largest_magnitude(errors_unrestricted, "errors_unrestricted"),
-        _largest_magnitude(errors_restricted, "errors_restricted"),
-    )
+    size_u = np.abs(errors_unrestricted)
+    size_r = np.abs(errors_restricted)
+    _largest_magnitude(size_u, "errors_unrestricted")
+    _largest_magnitude(size_r, "errors_restricted")
     _largest_magnitude(predictions_unrestricted, "predictions_unrestricted")
     _largest_magnitude(predictions_restricted, "predictions_restricted")
     with np.errstate(over="ignore"):
@@ -3907,97 +3957,100 @@ def _cw_adjusted_differential(
             "Divide the errors and the forecasts by the same factor."
         )
     n = gap.size
-    top = max(top, float(np.max(np.abs(gap), initial=0.0)))
-    if top == 0.0:
+    equal_errors = size_u == size_r
+    any_equal_errors = bool(equal_errors.any())
+    equal_forecasts = gap == 0.0  # a difference of two floats is zero only when they are equal
+    largest = np.maximum(size_u, size_r)
+    if any_equal_errors:
+        np.copyto(largest, 0.0, where=equal_errors)
+    size_g = np.abs(gap)
+    top = max(float(largest.max(initial=0.0)), float(size_g.max(initial=0.0)))
+    if top == 0.0:  # every value is zero by construction
         zeros = np.zeros(n)
         return _Differential(zeros, 0, 0.0, 0.0, lambda: zeros), 0.0, 0.0
     unit = math.frexp(top)[1]  # 2**(unit - 1) <= top < 2**unit
-    with np.errstate(over="ignore", under="ignore"):
-        e_u = np.ldexp(errors_unrestricted, -unit)
-        e_r = np.ldexp(errors_restricted, -unit)
-        g = np.ldexp(gap, -unit)
-        unadjusted = (e_u - e_r) * (e_u + e_r)  # below 4 in size
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        e_u, e_r, g = errors_unrestricted.copy(), errors_restricted.copy(), gap
+        for x in (e_u, e_r, g):
+            _times_power_of_two(x, -unit)
+        unadjusted = (e_u - e_r) * (e_u + e_r)  # below 4 in size where |e_u| != |e_r|
+        if any_equal_errors:
+            np.copyto(unadjusted, 0.0, where=equal_errors)  # also where the scaling overflowed
         adjustment = g * g  # below 1
         adjusted = unadjusted - adjustment
-        # fsum adds without rounding and rounds once; the change of unit rounds once more,
-        # to 0 or to infinity beyond the floats
-        mean_unadjusted = float(np.ldexp(math.fsum(unadjusted) / n, 2 * unit))
-        mean_adjustment = float(np.ldexp(math.fsum(adjustment) / n, 2 * unit))
-    largest = float(np.max(np.abs(adjusted)))
-    if largest == 0.0:
+    # The means of the two parts, accurate where the values cancel (_centred); the change of
+    # unit rounds once more, to 0 or to infinity beyond the floats
+    mean_unadjusted = _ldexp_rounded(_centred(unadjusted).mean, 2 * unit)
+    mean_adjustment = _ldexp_rounded(_centred(adjustment).mean, 2 * unit)
+    top_adjusted = float(np.max(np.abs(adjusted)))
+    if top_adjusted == 0.0:
         zeros = np.zeros(n)
         return _Differential(zeros, 0, 0.0, 0.0, lambda: zeros), mean_unadjusted, mean_adjustment
-    scale = math.frexp(largest)[1]
+    scale = math.frexp(top_adjusted)[1]
     exponent = 2 * unit + scale  # the values are the adjusted differential over 2**exponent
     eps = float(np.finfo(float).eps)
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        values = np.ldexp(adjusted, -scale)
         # The error of g, in the unit 2**unit: each forecast known to one unit in its last
         # place (more than eps times its size below 2**-1022), and the rounding of the gap
-        size_u, size_r = np.abs(predictions_unrestricted), np.abs(predictions_restricted)
-        delta = eps * (np.ldexp(size_u, -unit) + np.ldexp(size_r, -unit))
-        delta += _subnormal_excess(size_u, unit) + _subnormal_excess(size_r, unit)
+        forecast_u = np.abs(predictions_unrestricted)
+        forecast_r = np.abs(predictions_restricted)
+        delta = _subnormal_excess(forecast_u, unit) + _subnormal_excess(forecast_r, unit)
+        _times_power_of_two(forecast_u, -unit)
+        _times_power_of_two(forecast_r, -unit)
+        delta += eps * (forecast_u + forecast_r)
         size_g = np.abs(g)
-        delta += 0.5 * eps * size_g
-        # In the unit of the squares: (|g| + delta)**2 - g**2, the rounding of the square and
-        # of the subtraction (exact where either term is zero), and products that fall
-        # below 2**-1022
+        delta += (0.5 * eps) * size_g
+        # In the unit of the squares: (|g| + delta)**2 - g**2 and the rounding of the square,
+        # none where the forecasts are equal; the rounding of the subtraction, where neither
+        # part is zero; and products that fall below 2**-1022
+        extra = (2.0 * size_g + delta) * delta + (0.5 * eps) * size_g * size_g
+        if equal_forecasts.any():
+            np.copyto(extra, 0.0, where=equal_forecasts)  # also where delta overflowed
         inexact = (unadjusted != 0.0) & (adjustment != 0.0)
-        extra = (2.0 * size_g + delta) * delta + 0.5 * eps * size_g * size_g
-        extra += np.where(inexact, 0.5 * eps * np.abs(adjusted), 0.0) + 2.0**-1070
+        extra += (0.5 * eps) * np.abs(adjusted) * inexact + 2.0**-1070
+        _times_power_of_two(extra, -scale)
         each = _each_uncertainty(errors_unrestricted, errors_restricted, "squared", exponent)
-        each = each + np.ldexp(extra, -scale)
+        each += extra
+        each_sum, each_max = float(each.sum()), float(each.max())
+        values = adjusted
+        _times_power_of_two(values, -scale)
     return (
-        _Differential(values, exponent, float(each.sum()), float(each.max()), lambda: each),
+        _Differential(values, exponent, each_sum, each_max, lambda: each),
         mean_unadjusted,
         mean_adjustment,
     )
 
 
-def _clark_west_variance_of_mean(centring: _Centring, h: int) -> float:
+def _ldexp_rounded(value: float, k: int) -> float:
     """
-    Variance of the mean as Clark and West (2007, section 5) estimate it at ``h > 1``.
-
-    Newey and West (1987) with the bandwidth ``m = 1.5 h``: the autocovariance of lag
-    ``j <= m``, its sum of products divided by ``n``, has the weight ``1 - j / (m + 1)``,
-    the convention of :func:`temporalcv.long_run_covariance`. These weights cannot give a
-    negative estimate in exact arithmetic; a sum within its rounding of zero is returned as
-    zero.
-
-    Parameters
-    ----------
-    centring : _Centring
-        The series centred in two passes (``_centred``).
-    h : int
-        The forecast horizon, above 1.
-
-    Returns
-    -------
-    float
-        The estimated variance of the mean, or 0.0.
+    ``value * 2**k``, rounded once: to 0 or to infinity beyond the floats.
 
     Examples
     --------
-    >>> import numpy as np
-    >>> centring = _centred(np.array([1.0, 3.0, 2.0, 6.0]))  # centred: -2, 0, -1, 3
-    >>> # h = 2: m = 3; sums of products 14, -3, 2, -6; weights 3/4, 1/2, 1/4
-    >>> _clark_west_variance_of_mean(centring, 2)  # (14 - 4.5 + 2 - 3) / 16
-    0.53125
+    >>> _ldexp_rounded(0.75, 2), _ldexp_rounded(1.0, 2000), _ldexp_rounded(1.0, -2000)
+    (3.0, inf, 0.0)
     """
-    c = centring.values
-    n = c.size
-    m = _CLARK_WEST_BANDWIDTH_PER_STEP * h
-    lags = min(math.floor(m), n - 1)
-    total = centring.sum_of_squares
-    for j in range(1, lags + 1):
-        weight = 1.0 - j / (m + 1.0)
-        total += 2.0 * weight * float(np.einsum("i,i->", c[j:], c[: n - j]))
-    # Each sum of products is at most the sum of squares in size and is computed to within
-    # n * eps of it; the weighted sum adds 2 * lags of them.
-    eps = float(np.finfo(float).eps)
-    if total <= (2 * lags + 1) * (n + 2) * eps * centring.sum_of_squares:
-        return 0.0
-    return total / (n * n)
+    with np.errstate(over="ignore", under="ignore"):
+        return float(np.ldexp(value, k))
+
+
+def _clark_west_lags(h: int, n: int) -> int:
+    """
+    The number of lags of the variance of Clark and West (2007) at ``h > 1``.
+
+    They used Newey and West (1987) "with a bandwidth of 1.5τ". Newey and West's estimator
+    takes a whole number of lags ``L`` and weights lag ``j`` by ``1 - j / (L + 1)``, which
+    cannot give a negative estimate. At an odd horizon ``1.5 h`` is not a whole number,
+    and ``L`` is its integer part: weights ``1 - j / (1.5 h + 1)`` cut off below the lag
+    where they reach zero can give a negative estimate. ``L`` is at most ``n - 1``, the
+    largest lag the data have.
+
+    Examples
+    --------
+    >>> _clark_west_lags(4, 100), _clark_west_lags(3, 100), _clark_west_lags(30, 40)
+    (6, 4, 39)
+    """
+    return min(math.floor(_CLARK_WEST_BANDWIDTH_PER_STEP * h), n - 1)
 
 
 def cw_test(
@@ -4035,8 +4088,9 @@ def cw_test(
     predictions_restricted : array-like
         Point forecasts from restricted model.
     h : int, default=1
-        Forecast horizon, a whole number below the number of observations. It sets the
-        lags of the variance and the small-sample factor.
+        Forecast horizon, a whole number below the number of observations, checked under
+        every variance method. It sets the lags of the "hac" and "clark_west" variances
+        and, under "hac", the small-sample factor; "self_normalized" does not use it.
     loss : {"squared"}, default="squared"
         Loss function for computing the loss differential d_t. Only squared
         error is supported: the Clark-West adjustment is derived for it.
@@ -4053,16 +4107,20 @@ def cw_test(
         The variance of the mean adjusted differential:
 
         - "hac": that of :func:`dm_test`. The autocovariances up to lag ``h - 1``,
-          each with weight one and divisor ``n``; at ``h = 1`` the sample variance.
-          At ``h > 1`` the estimate can be non-positive; Bartlett weights ``1 - k/h``
-          are then used, with a warning.
-        - "self_normalized": bandwidth-free and always positive [T1], with
-          non-standard critical values. It ignores ``h``.
-        - "clark_west": the estimator of Clark and West (2007, section 5), for
-          replicating their results: at ``h > 1``, Newey and West (1987) with the
-          bandwidth ``m = 1.5 h``, lag ``j <= m`` weighted ``1 - j/(m + 1)``; at
-          ``h = 1`` the sample variance. It rejects more often than its level where
-          there are few forecasts (see Notes).
+          each with weight one and divisor ``n``; at ``h = 1`` the sum of squares
+          over ``n``. At ``h > 1`` the estimate can be non-positive; Bartlett weights
+          ``1 - k/h`` are then used, with a warning. Normal critical values, after the
+          factor of Harvey et al. at ``h > 1``.
+        - "self_normalized": bandwidth-free and always positive [T1], with the
+          non-standard critical values of Lobato (2001). It ignores ``h``.
+        - "clark_west": the estimator of Clark and West (2007), for replicating their
+          results, with normal critical values. At ``h > 1``, Newey and West (1987)
+          with ``L = floor(1.5 h)`` lags (at most ``n - 1``), lag ``j`` weighted
+          ``1 - j/(L + 1)``, which cannot give a negative estimate. At ``h = 1`` the
+          sum of squares over ``n - 1``: the statistic is then the t-statistic of a
+          regression of the adjusted differential on a constant (their section 2).
+          It rejects more often than its level where there are few forecasts (see
+          Notes).
 
     Returns
     -------
@@ -4109,29 +4167,40 @@ def cw_test(
     - The adjustment_magnitude shows how much noise was removed
 
     **The variance at h > 1.** The errors of ``h``-step forecasts are correlated up to
-    lag ``h - 1``. By default the variance is that of :func:`dm_test`, multiplied by
-    the factor of Harvey, Leybourne and Newbold (1997), with normal critical values.
+    lag ``h - 1``. By default the variance is that of :func:`dm_test`, and the statistic
+    is multiplied by the factor of Harvey, Leybourne and Newbold (1997), with normal
+    critical values.
     Through 2.5.0 the autocovariances had Bartlett's weights ``1 - k/h`` and divisors
     ``n - k``. On the design of issue #175 (the larger model's extra predictor is
     irrelevant; 2,000 samples), the one-sided test at 5% then rejected in 0.080 and
     0.073 of samples at h = 4 (100 and 400 forecasts) and in 0.068 and 0.065 at h = 8;
     with the default it rejects in 0.049, 0.042, 0.049 and 0.036.
 
-    Clark and West (2007, section 5) used the sample variance at h = 1 and, "for
-    multistep predictions of horizon τ, … Newey and West (1987) with a bandwidth of
-    1.5τ", with normal critical values. ``variance_method="clark_west"`` computes it,
-    reading the bandwidth as the number of lags ``m`` weighted ``1 - j/(m + 1)``; the
-    weights ``1 - j/m`` give the same sizes within 0.006 on both designs below. On
-    their DGP 2 (80 observations in each regression, h = 4, 10,000 samples) it rejects
-    at nominal 0.10 in 0.150, 0.110, 0.103 and 0.096 of samples for 40, 80, 120 and 160
-    forecasts, where their Table 6 reports 0.156, 0.118, 0.106 and 0.105. On #175's
+    Those rates are for the design of #175. With few forecasts the default also
+    rejects too often: on DGP 2 of Clark and West (below) with P = 40 (37 forecasts),
+    in 0.072 of samples at 5% and 0.123 at 10%.
+
+    Clark and West (2007) "test for equal MSPE by regressing f̂ on a constant and
+    using the resulting t-statistic" (section 2): at h = 1 the sum of squares over
+    ``n - 1``. "For multistep predictions of horizon τ, we used Newey and West (1987)
+    with a bandwidth of 1.5τ" (section 5), with normal critical values.
+    ``variance_method="clark_west"`` computes both, reading the bandwidth as Newey and
+    West's number of lags, ``L = floor(1.5 h)``, lag ``j`` weighted ``1 - j/(L + 1)``.
+    At the even horizons of their Table 6, ``L = 1.5 h``; at an odd horizon the integer
+    part keeps the estimate from going negative. The weights ``1 - j/(1.5 h)`` give
+    the same sizes within 0.006 on both designs below. On their DGP 2 (80 observations
+    in each regression, h = 4, 10,000 samples) it rejects at nominal 0.10 in 0.150,
+    0.110, 0.103 and 0.096 of samples for P = 40, 80, 120 and 160 (37, 77, 117 and 157
+    forecasts), where their Table 6 reports 0.156, 0.118, 0.106 and 0.105. On #175's
     design it rejects at 5% in 0.075, 0.059, 0.078 and 0.059 of samples. The script is
     ``docs/audits/evidence_2.6.0/cw_test/cw_size.py``.
 
     Multiplying every error and forecast by a power of two changes no bit of the
-    statistic: they are divided by a power of two before any square. The exception
-    is values below ``2**-1022`` (subnormal floats) before or after the
-    multiplication, which are known only to ``2**-1074``.
+    statistic: they are divided by a power of two before any square. The exceptions
+    are values below ``2**-1022`` (subnormal floats) before or after the
+    multiplication, which are known only to ``2**-1074``, and values or gaps between
+    the forecasts that the multiplication carries beyond the largest float, which
+    raise ``ValueError``.
 
     References
     ----------
@@ -4183,9 +4252,10 @@ def cw_test(
         )
     _check_option("loss", loss, ("squared",))
 
-    # A float of more precision than double can fall below 2**-1022 when converted: that
-    # rounding is part of the arithmetic, under any error setting of the caller.
-    with np.errstate(under="ignore"):
+    # A float of more precision than double can fall below 2**-1022, or beyond the largest
+    # double, when converted: that rounding is part of the arithmetic, under any error
+    # setting of the caller, and an infinity is refused below.
+    with np.errstate(over="ignore", under="ignore"):
         errors_unrestricted = as_vector(
             errors_unrestricted, "errors_unrestricted", allow_empty=True, allow_nan=True
         )
@@ -4258,7 +4328,7 @@ def cw_test(
     scaled_mean = centring.mean
     mean_d_adjusted = differential.in_loss_units(scaled_mean)
 
-    # The factor of Harvey et al. (1997) corrects the "hac" variance at h > 1.
+    # The factor of Harvey et al. (1997) multiplies the "hac" statistic at h > 1.
     harvey_applied = harvey_correction and h > 1 and variance_method == "hac"
     multistep_clark_west = variance_method == "clark_west" and h > 1
 
@@ -4267,19 +4337,31 @@ def cw_test(
         varies = _dm_variance_of_mean(d, 1, differential, centring)[0] > 0.0
         variance = _self_normalizer(centring.values) if varies else 0.0
     else:
-        lags = math.floor(_CLARK_WEST_BANDWIDTH_PER_STEP * h) if multistep_clark_west else h - 1
+        if multistep_clark_west:
+            wanted = math.floor(_CLARK_WEST_BANDWIDTH_PER_STEP * h)
+            lags = _clark_west_lags(h, n)
+        else:
+            wanted = lags = h - 1
         if lags > n / 4:
+            available = "" if lags == wanted else f" (the data have {lags})"
             warnings.warn(
-                f"CW test: the variance needs {lags} autocovariances, more than n/4 "
-                f"({n / 4:g}) for n={n}. Each of them then rests on few observations, and "
+                f"CW test: the variance needs {wanted} autocovariances{available}, more than "
+                f"n/4 ({n / 4:g}) for n={n}. Each of them then rests on few observations, and "
                 "the test can reject a true hypothesis far more often than its level. "
                 "Consider a larger sample or a shorter horizon.",
                 UserWarning,
                 stacklevel=2,
             )
         if multistep_clark_west:
-            varies = _dm_variance_of_mean(d, 1, differential, centring)[0] > 0.0
-            variance = _clark_west_variance_of_mean(centring, h) if varies else 0.0
+            # Newey and West with L lags: Bartlett weights 1 - j / (L + 1), with the
+            # precision verdict of dm_test's variance
+            variance = _dm_variance_of_mean(
+                d, lags + 1, differential, centring, bartlett_only=True
+            )[0]
+        elif variance_method == "clark_west":
+            # h = 1: the t-statistic of a regression on a constant (Clark and West, section
+            # 2), whose variance of the mean divides the sum of squares by n (n - 1)
+            variance = _dm_variance_of_mean(d, 1, differential, centring)[0] * n / (n - 1)
         else:
             variance, used_bartlett_weights = _dm_variance_of_mean(d, h, differential, centring)
             if used_bartlett_weights:
@@ -4292,7 +4374,7 @@ def cw_test(
                     stacklevel=2,
                 )
 
-    if variance <= 0.0:
+    if not variance > 0.0:  # also NaN
         warnings.warn(
             "CW test variance is zero, or too small to be told from zero at the precision of "
             "the errors and forecasts. This occurs when the adjusted loss differential is "
@@ -4308,7 +4390,7 @@ def cw_test(
     else:
         statistic = scaled_mean / math.sqrt(variance)
         if harvey_applied:
-            statistic *= math.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
+            statistic *= _harvey_factor(n, h)
         # Under H0 the statistic is asymptotically N(0, 1). "less": the unrestricted model
         # is better (mean_d_adjusted < 0); "greater": the restricted model is better.
         pvalue = _tail_pvalue(statistic, alternative, stats.norm)

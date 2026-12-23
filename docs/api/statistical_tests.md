@@ -566,11 +566,11 @@ def cw_test(
 | `errors_restricted` | `np.ndarray` | required | Errors from restricted model (nested) |
 | `predictions_unrestricted` | `np.ndarray` | required | Forecasts from unrestricted model |
 | `predictions_restricted` | `np.ndarray` | required | Forecasts from restricted model |
-| `h` | `int` | `1` | Forecast horizon, a whole number from 1 to `n − 1`. It sets the lags of the variance and the small-sample factor |
+| `h` | `int` | `1` | Forecast horizon, a whole number from 1 to `n − 1`, checked under every variance method. It sets the lags of the `"hac"` and `"clark_west"` variances and, under `"hac"`, the small-sample factor |
 | `loss` | `str` | `"squared"` | Loss function. Only `"squared"` is supported: the Clark–West adjustment is derived for squared error, and `"absolute"` raises `ValueError` |
 | `alternative` | `str` | `"two-sided"` | Alternative hypothesis |
 | `harvey_correction` | `bool` | `True` | The factor of Harvey, Leybourne and Newbold (1997) at `h > 1`, with `variance_method="hac"` only |
-| `variance_method` | `str` | `"hac"` | `"hac"`: the variance of `dm_test`. `"self_normalized"`: bandwidth-free, with its own critical values. `"clark_west"`: the estimator of Clark and West (2007), for replicating their results (below) |
+| `variance_method` | `str` | `"hac"` | `"hac"`: the variance of `dm_test`. `"self_normalized"`: bandwidth-free, with the critical values of Lobato (2001). `"clark_west"`: the estimator of Clark and West (2007), for replicating their results (below) |
 
 **Returns**: `CWTestResult`
 
@@ -584,11 +584,11 @@ The term `(ŷ_r - ŷ_u)²` captures the noise cost of estimating extra parameter
 
 **The variance**:
 
-| `variance_method` | `h = 1` | `h > 1` | Small-sample factor |
-|---|---|---|---|
-| `"hac"` (default) | sample variance | autocovariances up to lag `h − 1`, weight one, divisor `n`, as in `dm_test`; Bartlett weights `1 − k/h`, with a warning, if that sum is not positive | at `h > 1`, unless `harvey_correction=False` |
-| `"clark_west"` | sample variance | Newey and West (1987) with the bandwidth `m = 1.5h`: lag `j ≤ m` weighted `1 − j/(m + 1)` (Clark and West 2007, section 5) | none |
-| `"self_normalized"` | self-normalizer | self-normalizer | none |
+| `variance_method` | `h = 1` | `h > 1` | Small-sample factor | Critical values |
+|---|---|---|---|---|
+| `"hac"` (default) | sum of squares over `n` | autocovariances up to lag `h − 1`, weight one, divisor `n`, as in `dm_test`; Bartlett weights `1 − k/h`, with a warning, if that sum is not positive | at `h > 1`, unless `harvey_correction=False` | normal |
+| `"clark_west"` | sum of squares over `n − 1`: the t-statistic of a regression on a constant (Clark and West 2007, section 2) | Newey and West (1987) with `L = ⌊1.5h⌋` lags (at most `n − 1`), lag `j` weighted `1 − j/(L + 1)` (section 5): `long_run_covariance(d, bandwidth=L)[0, 0] / n` | none | normal |
+| `"self_normalized"` | self-normalizer | self-normalizer | none | Lobato (2001) |
 
 Rejection rates when the hypothesis holds, one-sided at 5%, on the design of [#175](https://github.com/brandon-behring/temporalcv/issues/175) (2,000 samples; script and outputs in `docs/audits/evidence_2.6.0/cw_test/`):
 
@@ -600,9 +600,13 @@ Rejection rates when the hypothesis holds, one-sided at 5%, on the design of [#1
 | 8 | 400 | 0.065 | 0.036 | 0.059 |
 
 On the DGP 2 of Clark and West (80 observations in each regression, `h = 4`, 10,000 samples),
-`"clark_west"` rejects at nominal 0.10 in 0.150, 0.110, 0.103 and 0.096 of samples with 40, 80,
-120 and 160 forecasts, where their Table 6 reports 0.156, 0.118, 0.106 and 0.105. Reading their
-bandwidth as weights `1 − j/m` instead changes no rate by more than 0.006.
+`"clark_west"` rejects at nominal 0.10 in 0.150, 0.110, 0.103 and 0.096 of samples with P = 40, 80,
+120 and 160 (37, 77, 117 and 157 forecasts), where their Table 6 reports 0.156, 0.118, 0.106 and
+0.105. Their bandwidth `1.5h` is read as Newey and West's number of lags, a whole number: at the
+even horizons of their tables `L = 1.5h`, and at an odd horizon the integer part keeps the
+estimate from going negative. Reading it as weights `1 − j/(1.5h)` instead changes no rate by
+more than 0.006. With few forecasts the default rejects too often as well: on DGP 2 with P = 40,
+in 0.072 of samples at 5% and 0.123 at 10%.
 
 **Changed in 2.6.0** ([#175](https://github.com/brandon-behring/temporalcv/issues/175), [#179](https://github.com/brandon-behring/temporalcv/issues/179)): the default variance at `h > 1` is that of `dm_test`;
 2.5.0 weighted the autocovariances `1 − k/h` with divisors `n − k`. The errors and forecasts are
@@ -636,7 +640,7 @@ print(f"DM p-value: {dm_result.pvalue:.4f} (may be biased for nested models)")
 print(f"CW p-value: {result.pvalue:.4f} (corrected)")
 ```
 
-**Key Insight**: With equal forecasts the adjustment is zero, and the statistic is that of `dm_test`: with `harvey_correction=False` at `h = 1`, and with the factor at `h > 1`. Its p-values come from the normal distribution, those of `dm_test` from Student's t when `harvey_correction` is true. For nested models with extra parameters, CW removes the bias that makes the unrestricted model appear worse.
+**Key Insight**: With equal forecasts the adjustment is zero, and under `"hac"` the statistic is that of `dm_test`: of `dm_test(..., harvey_correction=False)` at `h = 1`, and with the factor at `h > 1`. The p-values of `cw_test` come from the normal distribution under `"hac"` and `"clark_west"` and from Lobato's (2001) under `"self_normalized"`; those of `dm_test` come from Student's t when `harvey_correction` is true. For nested models with extra parameters, CW removes the bias that makes the unrestricted model appear worse.
 
 **Reference**: Clark, T.E. & West, K.D. (2007). *Approximately normal tests for equal predictive accuracy in nested models*. Journal of Econometrics 138(1), 291-311.
 

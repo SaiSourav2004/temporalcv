@@ -1053,6 +1053,34 @@ class TestTheMeanIsRemovedInTwoPasses:
                 assert math.isnan(reference.statistic)
                 assert math.isnan(result.statistic) and result.pvalue == 1.0
 
+    def test_a_clark_west_statistic_beyond_the_precision_in_both_orders(self) -> None:
+        """
+        Errors of 1 + k * 2**-48 have squared losses of exactly 1 + k * 2**-47, which differ
+        by more than their precision. The self-normalized statistic is that of exact
+        arithmetic on those losses, in both orders, as ``dm_test``'s is.
+        """
+        k = [4, 5, 7, 9, 0, 1, 8, 9, 2, 3, 8, 4, 2, 8, 2, 4, 6, 5, 0, 0]
+        k += [8, 7, 8, 5, 8, 3, 4, 7, 1, 3, 1, 4, 9, 1, 3, 4, 9, 2, 5, 2]
+        errors = 1.0 + np.array(k) * 2.0**-48
+        # (1 + k a)**2 rounds to 1 + 2k a for a = 2**-48: k**2 a**2 is below half its last place
+        assert (errors**2).tolist() == [1.0 + j * 2.0**-47 for j in k]
+        values = [Fraction(x) for x in (errors**2).tolist()]
+        mean = sum(values, Fraction(0)) / 40
+        partial, total = Fraction(0), Fraction(0)
+        for x in values:
+            partial += x - mean
+            total += partial * partial  # the partial sums of the reversed series are the same
+        expected = math.sqrt(40) * float(mean) / math.sqrt(float(total / 40**2))
+        zeros = np.zeros(40)
+
+        for series in (errors, errors[::-1]):
+            result = statistical_tests.cw_test(
+                series, zeros, zeros, zeros, variance_method="self_normalized"
+            )
+            reference = statistical_tests.dm_test(series, zeros, variance_method="self_normalized")
+            assert result.statistic == pytest.approx(expected, rel=1e-12)
+            assert reference.statistic == pytest.approx(expected, rel=1e-12)
+
     def test_the_public_self_normalizer(self) -> None:
         """
         Less its mean, [1, 1 + 9 * eps] * 2 is 4.5 * eps * [-1, 1, -1, 1]: partial sums of
