@@ -46,7 +46,12 @@ from temporalcv.benchmarks.monash import load_m3, load_m4
 from temporalcv.compare import NaiveAdapter, run_benchmark_suite, run_comparison
 from temporalcv.compare.adapters import StatsforecastAdapter
 from temporalcv.diagnostics import compute_dm_influence, gap_sensitivity_analysis
-from temporalcv.inference import wild_cluster_bootstrap
+from temporalcv.inference import (
+    bootstrap_ci_mae,
+    bootstrap_ci_mean,
+    moving_block_bootstrap,
+    wild_cluster_bootstrap,
+)
 
 BOGUS = "two_sided"  # the misspelling of the issue; not a member of any option list
 
@@ -269,6 +274,19 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
             random_state=0,
         )
     ),
+    (
+        "temporalcv.inference.block_bootstrap_ci",
+        "moving_block_bootstrap",
+        "block_length",
+    ): lambda v: moving_block_bootstrap(
+        _Y, np.mean, n_bootstrap=20, block_length=v, random_state=0
+    ),
+    ("temporalcv.inference.block_bootstrap_ci", "bootstrap_ci_mean", "block_length"): lambda v: (
+        bootstrap_ci_mean(_Y, n_bootstrap=20, block_length=v, random_state=0)
+    ),
+    ("temporalcv.inference.block_bootstrap_ci", "bootstrap_ci_mae", "block_length"): lambda v: (
+        bootstrap_ci_mae(_E1, n_bootstrap=20, block_length=v, random_state=0)
+    ),
     ("temporalcv.gates", "run_gates_stratified", "regimes"): lambda v: gates.run_gates_stratified(
         [], _Y, _Y - _E1, regimes=v
     ),
@@ -326,6 +344,9 @@ ALSO_ACCEPTS: dict[tuple[str, str, str], tuple[object, ...]] = {
     ("temporalcv.gates", "predictive_signal_test", "block_size"): (1,),
     ("temporalcv.gates", "predictive_signal_test", "bootstrap_block_length"): (1,),
     ("temporalcv.gates", "gate_synthetic_ar1", "bootstrap_block_length"): (1,),
+    ("temporalcv.inference.block_bootstrap_ci", "moving_block_bootstrap", "block_length"): (1,),
+    ("temporalcv.inference.block_bootstrap_ci", "bootstrap_ci_mean", "block_length"): (1,),
+    ("temporalcv.inference.block_bootstrap_ci", "bootstrap_ci_mae", "block_length"): (1,),
     ("temporalcv.gates", "run_gates_stratified", "regimes"): (None,),
     ("temporalcv.changepoint", "detect_changepoints", "penalty"): (1,),
     ("temporalcv.changepoint", "detect_changepoints_pelt", "penalty"): (1,),
