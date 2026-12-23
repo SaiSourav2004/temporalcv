@@ -11,9 +11,9 @@ This is one of the most overlooked aspects of forecast evaluation:
    forecast horizon. A model beating persistence at h=1 may be indistinguishable
    at h=12.
 
-2. **Optimal Horizon**: The "predictability horizon" is where a model's
-   statistically significant advantage disappears. Beyond this, use a simpler
-   baseline.
+2. **Each Horizon Its Own Errors**: The errors of forecasts made h periods
+   ahead are a different series for each h. A comparison across horizons tests
+   each horizon on its own errors.
 
 3. **Model Selection**: Different models may be optimal at different horizons.
    Complex models often win short-term, simpler models win long-term.
@@ -23,9 +23,10 @@ using Diebold-Mariano tests with horizon-specific HAC adjustment.
 
 Key Concepts
 ------------
-- compare_horizons(): Two-model comparison across multiple horizons
+- Direct forecasting: one model per horizon, trained on features known at the origin
+- compare_horizons(): Two-model comparison, a DM test at each horizon
 - compare_models_horizons(): Multi-model comparison at each horizon
-- Predictability horizon: Where model advantage becomes insignificant
+- First horizon not significant: where the test first does not reject
 - Degradation patterns: "degrading", "consistent", "irregular"
 """
 
@@ -63,6 +64,8 @@ def generate_multi_horizon_data(
     - Strong autocorrelation (AR component) → short-term predictable
     - Moving average component → smoothed shocks
     - Weekly seasonality → pattern at h=7
+    - Coefficients 0.8 and 0.15 that sum to less than 1 → stationary (with 0.3, as
+      before 2.6.0, the series grew without bound)
 
     This structure creates horizon-dependent predictability:
     - h=1: High predictability (AR dominates)
@@ -107,7 +110,7 @@ def generate_multi_horizon_data(
 
         # Seasonal component
         if t >= seasonality:
-            seasonal_term = 0.3 * y[t - seasonality]
+            seasonal_term = 0.15 * y[t - seasonality]
         else:
             seasonal_term = 0
 
@@ -167,39 +170,47 @@ print("\n" + "=" * 70)
 print("PART 3: GENERATE MULTI-STEP FORECASTS")
 print("=" * 70)
 
-# Split data
-train_size = int(len(df) * 0.7)
-df_train = df.iloc[:train_size]
-df_test = df.iloc[train_size:]
+# Direct forecasting: for each horizon h, a model of y[t] from what is known at
+# the origin t - h, the value there and 1, 2 and 6 periods before it.
+LAGS = (0, 1, 2, 6)
+horizons = (1, 2, 4, 7, 12)
 
-X_train = df_train[["y_lag1", "y_lag2", "y_lag3", "y_lag7"]].values
-y_train = df_train["y"].values
-X_test = df_test[["y_lag1", "y_lag2", "y_lag3", "y_lag7"]].values
-y_test = df_test["y"].values
 
-# Train models
-gb_model = GradientBoostingRegressor(n_estimators=50, max_depth=3, random_state=42)
-ridge_model = Ridge(alpha=1.0)
+def direct_dataset(y: np.ndarray, h: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The rows of the targets, the features known at their origins, and the targets."""
+    rows = np.arange(h + max(LAGS), len(y))
+    X = np.column_stack([y[rows - h - lag] for lag in LAGS])
+    return rows, X, y[rows]
 
-gb_model.fit(X_train, y_train)
-ridge_model.fit(X_train, y_train)
 
-# Generate predictions (direct forecasting approach)
-gb_pred = gb_model.predict(X_test)
-ridge_pred = ridge_model.predict(X_test)
+y_all = df["y"].to_numpy()
+split = int(len(y_all) * 0.7)
+errors_by_model: dict[str, dict[int, np.ndarray]] = {
+    "GradientBoosting": {},
+    "Ridge": {},
+    "Persistence": {},
+}
+for h in horizons:
+    rows, X, target = direct_dataset(y_all, h)
+    # Train on the targets before the split. Every horizon forecasts the same test
+    # periods, from max(horizons) rows after it, whose origins all lie after the last
+    # training target.
+    train, test = rows < split, rows >= split + max(horizons)
+    gb_model = GradientBoostingRegressor(n_estimators=50, max_depth=3, random_state=42)
+    gb_model.fit(X[train], target[train])
+    ridge_model = Ridge(alpha=1.0).fit(X[train], target[train])
 
-# Persistence baseline: y[t] = y[t-h]
-# For multi-horizon, we use the lagged value as the "forecast"
-persistence_pred = X_test[:, 0]  # y_lag1 column
+    errors_by_model["GradientBoosting"][h] = target[test] - gb_model.predict(X[test])
+    errors_by_model["Ridge"][h] = target[test] - ridge_model.predict(X[test])
+    # Persistence: the value at the origin
+    errors_by_model["Persistence"][h] = target[test] - X[test, 0]
 
-# Compute errors
-gb_errors = y_test - gb_pred
-ridge_errors = y_test - ridge_pred
-persistence_errors = y_test - persistence_pred
+gb_errors = errors_by_model["GradientBoosting"]
+persistence_errors = errors_by_model["Persistence"]
 
-print(f"✅ Generated forecasts for {len(y_test)} test points")
-print("   Models: GradientBoosting, Ridge, Persistence")
-print("   Horizons to test: 1, 2, 4, 7, 12")
+print(f"✅ Generated forecasts for {len(gb_errors[1])} test periods at each horizon")
+print("   Models: GradientBoosting, Ridge, Persistence (one model per horizon)")
+print(f"   Horizons: {', '.join(str(h) for h in horizons)}")
 
 # =============================================================================
 # PART 4: WRONG Approach — Report Only h=1
@@ -210,13 +221,16 @@ print("PART 4: WRONG APPROACH — REPORT ONLY h=1")
 print("=" * 70)
 
 # Single-horizon DM test
-dm_h1 = dm_test(gb_errors, persistence_errors, h=1)
+dm_h1 = dm_test(gb_errors[1], persistence_errors[1], h=1)
 
 print("\n❌ Single-horizon result (h=1 only):")
 print(f"   GB vs Persistence: DM stat = {dm_h1.statistic:.3f}, p = {dm_h1.pvalue:.4f}")
 
 if dm_h1.pvalue < 0.05:
     print("   → 'GradientBoosting significantly beats persistence!'")
+    print("   → But this is ONLY for h=1 forecasts...")
+else:
+    print("   → 'GradientBoosting is no better than persistence.'")
     print("   → But this is ONLY for h=1 forecasts...")
 
 # =============================================================================
@@ -229,27 +243,23 @@ print("=" * 70)
 
 print(
     """
-compare_horizons() runs DM tests at multiple horizons with:
+compare_horizons() takes the errors of each horizon and runs the DM test on
+them, with:
 - Horizon-specific HAC bandwidth (h-1) for MA(h-1) error structure
 - Harvey et al. (1997) small-sample correction
-- Pattern detection: "degrading", "consistent", or "irregular"
-- Predictability horizon: Where advantage becomes insignificant
+- Pattern of the p-values: "degrading", "consistent", or "irregular"
+- First horizon not significant: where the test first does not reject
 
-Known issue (#118): compare_horizons() tests the one pair of error series it is
-given at every horizon; only the bandwidth and the small-sample factor change
-with h. The errors below are one-step errors, so the table shows how the DM
-settings of each horizon read one series, not how h-step forecasts compare.
-For that, compute the errors of each horizon and call dm_test(..., h=h).
+The tests of the horizons are separate, not adjusted for their number. A
+horizon where the test does not reject shows no significant advantage; it is
+not evidence that the advantage is gone.
 """
 )
 
-# Compare GB vs Persistence across horizons
-horizons = (1, 2, 4, 7, 12)
-
+# Compare GB vs Persistence: the errors of each horizon, by horizon
 result_gb = compare_horizons(
     gb_errors,
     persistence_errors,
-    horizons=horizons,
     alternative="less",  # Test if GB has lower error
     model_1_name="GradientBoosting",
     model_2_name="Persistence",
@@ -270,6 +280,10 @@ print(f"   Degradation pattern: {result_gb.degradation_pattern}")
 if len(result_gb.significant_horizons) == 0:
     print("\n⚠️  NOTE: No significant improvement at any horizon!")
     print("   This often happens when complex models overfit on simple AR data.")
+first = result_gb.first_insignificant_horizon
+if first is not None and any(h > first for h in result_gb.significant_horizons):
+    print(f"\n   The test rejects at horizons beyond h={first}, the first where it does not:")
+    print("   that first horizon marks no end of an advantage.")
 
 # =============================================================================
 # PART 6: Multi-Model Horizon Comparison
@@ -281,24 +295,17 @@ print("=" * 70)
 
 print(
     """
-compare_models_horizons() compares multiple models at each horizon:
-- Bonferroni-corrected pairwise DM tests
+compare_models_horizons() compares multiple models at each horizon, on the
+errors of that horizon:
+- Pairwise DM tests with Holm's correction
 - Identifies best model at each horizon
 - Detects if one model consistently dominates
 """
 )
 
-# Prepare error dictionary
-errors_dict = {
-    "GradientBoosting": gb_errors,
-    "Ridge": ridge_errors,
-    "Persistence": persistence_errors,
-}
-
-# Multi-model, multi-horizon comparison
+# Multi-model, multi-horizon comparison: each model's errors, by horizon
 multi_result = compare_models_horizons(
-    errors_dict,
-    horizons=horizons,
+    errors_by_model,
     loss="squared",
     alpha=0.05,
 )
@@ -333,18 +340,16 @@ print("\n" + "=" * 70)
 print("PART 7: HORIZON-DEPENDENT PERFORMANCE METRICS")
 print("=" * 70)
 
-# Compute MAE at each "effective" horizon
-# (In practice, you'd re-train for each horizon; here we show the pattern)
-print("\n📊 Mean Squared Error by Model:")
-print("-" * 50)
-print(f"{'Model':<20} {'MSE':<15}")
-print("-" * 50)
+# The mean squared error of each model at each horizon
+print("\n📊 Mean Squared Error by Model and Horizon:")
+print("-" * 60)
+print(f"{'Model':<20}" + "".join(f"{'h=' + str(h):>8}" for h in horizons))
+print("-" * 60)
 
-for name, errors in errors_dict.items():
-    mse = np.mean(errors**2)
-    print(f"{name:<20} {mse:<15.4f}")
+for name, by_horizon in errors_by_model.items():
+    print(f"{name:<20}" + "".join(f"{np.mean(by_horizon[h] ** 2):>8.3f}" for h in horizons))
 
-print("-" * 50)
+print("-" * 60)
 
 # Show the degradation pattern more explicitly
 print("\n📉 p-values by horizon (GB vs Persistence):")
@@ -375,9 +380,9 @@ Based on multi-horizon analysis:
    - What forecast horizon does your application need?
    - Evaluate models AT THAT HORIZON, not just h=1
 
-2. USE PREDICTABILITY HORIZON FOR MODEL SELECTION
-   - Beyond the predictability horizon, switch to simpler models
-   - Complex models' advantage fades; simpler models are more robust
+2. READ THE FIRST HORIZON NOT SIGNIFICANT WITH CARE
+   - It is where the test first does not reject, not where the advantage ends
+   - Look at the losses of each horizon beside the p-values
 
 3. CONSIDER HORIZON-SPECIFIC MODELS
    - Short-term (h≤4): Complex models (GB, LSTM) may help
@@ -407,24 +412,24 @@ print(
    - Always test at your actual deployment horizon
 
 2. USE compare_horizons() FOR TWO-MODEL COMPARISON
+   - Pass the errors of each horizon: {h: errors of the h-step forecasts}
    - Horizon-specific HAC bandwidth (DM test accounts for MA(h-1))
-   - Detects predictability horizon automatically
-   - Shows degradation pattern
+   - Shows the pattern of the p-values
 
 3. USE compare_models_horizons() FOR MULTIPLE MODELS
-   - Bonferroni-corrected pairwise comparisons
+   - Pairwise comparisons with Holm's correction at each horizon
    - Identifies best model at each horizon
    - Reveals when "best model" changes with horizon
 
-4. PREDICTABILITY HORIZON IS ACTIONABLE
-   - First horizon where model is not significantly better than baseline
-   - Beyond this, prefer simpler/cheaper models
-   - Document this in model cards
+4. THE TESTS OF THE HORIZONS ARE SEPARATE
+   - Their p-values are not adjusted for the number of horizons
+   - A test that does not reject is not evidence of no advantage
+   - Report the losses of each horizon with the tests
 
-5. DEGRADATION PATTERNS INDICATE MODEL QUALITY
-   - "degrading": Normal for most models (advantage fades)
-   - "consistent": Rare but desirable (model robust across horizons)
-   - "irregular": Investigate — may indicate overfitting or data issues
+5. DEGRADATION PATTERNS DESCRIBE THE P-VALUES
+   - "degrading": p-values grow with the horizon
+   - "consistent": significant at every horizon
+   - "irregular": p-values that rise and fall; look at the losses
 """
 )
 

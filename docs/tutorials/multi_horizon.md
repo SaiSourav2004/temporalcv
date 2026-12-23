@@ -78,24 +78,22 @@ for h, metrics in results.items():
 
 On this series the skill falls from +29.78% at horizon 1 to +2.32% at horizon 20.
 
-### What `compare_horizons()` does
+### Testing each horizon: `compare_horizons()`
 
-temporalcv's `compare_horizons(errors_1, errors_2, horizons)` does not fit or evaluate a model.
-It runs `dm_test` on the two error arrays it is given, once for each `h` in `horizons`. Between
-one `h` and the next only the HAC bandwidth (`h - 1`) and the Harvey adjustment change; the
-errors are the same. It returns a `MultiHorizonResult`, with the tests in `dm_results` (a
-dictionary by `h`) and the summaries `significant_horizons`, `first_insignificant_horizon`,
-`best_horizon` and `degradation_pattern`.
+temporalcv's `compare_horizons(errors_1, errors_2)` does not fit or evaluate a model. It takes
+the errors of each horizon, `errors_1[h]` and `errors_2[h]`, and runs
+`dm_test(errors_1[h], errors_2[h], h=h)` at each, with the HAC bandwidth `h - 1` of `h`-step
+forecasts and the Harvey adjustment. It returns a `MultiHorizonResult`, with the tests in
+`dm_results` (a dictionary by `h`) and the summaries `significant_horizons`,
+`first_insignificant_horizon`, `best_horizon` and `degradation_pattern`.
 
 ```python
 from temporalcv import compare_horizons
 
-# The errors of one horizon, tested with three bandwidths
-at_h4 = results[4]
+horizons = (1, 4, 8, 12, 20)
 result = compare_horizons(
-    at_h4["model_errors"],
-    at_h4["baseline_errors"],
-    horizons=(4, 6, 8),
+    {h: results[h]["model_errors"] for h in horizons},
+    {h: results[h]["baseline_errors"] for h in horizons},
     alternative="less",  # is the model the more accurate?
 )
 
@@ -103,12 +101,16 @@ for h, dm in result.dm_results.items():
     print(f"h={h}: p={dm.pvalue:.4f}")
 ```
 
-The errors of an h-step forecast are a different series for each h, as in `results` above.
-A "degrading" pattern or a "predictability horizon" read from one pair of error arrays says
-how the test responds to its `h` argument, not how the model does at longer horizons (the
+On this series the p-values are 0.0000, 0.0010, 0.0432, 0.1510 and 0.3379: the test rejects at
+horizons 1, 4 and 8 and not at 12 or 20. The tests of the several horizons are separate tests, not
+adjusted for their number, and the test at 12 not rejecting is not evidence that the model has no
+skill there: its MAE at 12 is still 3.39% below the baseline's, a difference that 200 errors do not
+resolve.
+
+Release 2.5.0 took one pair of error arrays and tested that pair at every `h`, so that a
+"degrading" pattern could come from one series alone (the
 [2026-12-08 audit](https://github.com/brandon-behring/temporalcv/blob/main/docs/audits/2026-12-08/04_methodology_statistical_core.md),
-STAT-08). To compare across horizons, call `dm_test` with each horizon's own errors, as in
-[Statistical Significance Across Horizons](#statistical-significance-across-horizons) below.
+STAT-08). Since 2.6.0, one pair of arrays with several horizons raises.
 
 ---
 
