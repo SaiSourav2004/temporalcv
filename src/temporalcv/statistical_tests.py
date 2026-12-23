@@ -369,7 +369,7 @@ class CWTestResult:
     n : int
         Number of observations
     loss : str
-        Loss function used ("squared" or "absolute")
+        Loss function used ("squared", the only one supported)
     alternative : str
         Alternative hypothesis ("two-sided", "less", "greater")
     harvey_adjusted : bool
@@ -383,7 +383,7 @@ class CWTestResult:
     adjustment_magnitude : float
         Mean of (ŷ_restricted - ŷ_unrestricted)² — the noise removed
     variance_method : str
-        Variance estimation method ("hac" or "self_normalized")
+        Variance estimation method ("hac", "self_normalized" or "clark_west")
 
     Notes
     -----
@@ -3828,6 +3828,178 @@ def gw_test(
 # =============================================================================
 
 
+_CW_VARIANCE_METHODS = (*_VARIANCE_METHODS, "clark_west")
+# Clark and West (2007), section 5: for multistep forecasts, Newey and West (1987) with a
+# bandwidth of 1.5 times the horizon.
+_CLARK_WEST_BANDWIDTH_PER_STEP = 1.5
+
+
+def _cw_adjusted_differential(
+    errors_unrestricted: np.ndarray,
+    errors_restricted: np.ndarray,
+    predictions_unrestricted: np.ndarray,
+    predictions_restricted: np.ndarray,
+) -> tuple[_Differential, float, float]:
+    """
+    The adjusted loss differential of Clark and West, divided by a power of two.
+
+    The value of period ``t`` is ``e_u**2 - e_r**2 - g**2``, where ``g = yhat_r - yhat_u`` is
+    the gap between the two forecasts. The errors and the gap are divided by one power of two
+    near the largest of them before any square, so that the squares neither overflow nor
+    lose digits to underflow, except those of values more than ``2**1021`` times smaller
+    than the largest. ``e_u**2 - e_r**2`` is formed as ``(e_u - e_r) * (e_u + e_r)``, as
+    ``dm_test`` forms it. The result is divided by the power of two that brings its largest
+    value to between 1/2 and 1.
+
+    The uncertainty of a value bounds how far it moves when each error and each forecast
+    moves by one unit in its last place, together with the rounding of the arithmetic:
+    ``_each_uncertainty`` for ``e_u**2 - e_r**2``; ``(2 |g| + delta) * delta`` and the
+    rounding of the square for ``g**2``, where ``delta`` bounds the error of ``g`` (the
+    precision of both forecasts and the rounding of their difference); the rounding of the
+    subtraction; and ``2**-1070`` in the unit of the squares, for products that fall below
+    the normal floats.
+
+    Parameters
+    ----------
+    errors_unrestricted, errors_restricted : np.ndarray
+        Forecast errors, one-dimensional, of the same length.
+    predictions_unrestricted, predictions_restricted : np.ndarray
+        The forecasts, of the same length.
+
+    Returns
+    -------
+    differential : _Differential
+        The values of the adjusted differential, their exponent and their precision.
+    mean_unadjusted : float
+        The mean of ``e_u**2 - e_r**2`` in the unit of the losses; infinite beyond the floats.
+    mean_adjustment : float
+        The mean of ``g**2`` in the unit of the losses; infinite beyond the floats.
+
+    Raises
+    ------
+    ValueError
+        If a value is NaN or infinite, or if a gap between the forecasts exceeds the largest
+        float.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> e_u, e_r = np.array([0.0, 2.0]), np.array([1.0, 1.0])
+    >>> differential, mean_unadjusted, mean_adjustment = _cw_adjusted_differential(
+    ...     e_u, e_r, -e_u, -e_r
+    ... )
+    >>> differential.values.tolist(), differential.exponent  # -2 and 2 are -0.5 and 0.5 * 2**2
+    ([-0.5, 0.5], 2)
+    >>> mean_unadjusted, mean_adjustment  # the means of -1, 3 and of 1, 1
+    (1.0, 1.0)
+    """
+    top = max(
+        _largest_magnitude(errors_unrestricted, "errors_unrestricted"),
+        _largest_magnitude(errors_restricted, "errors_restricted"),
+    )
+    _largest_magnitude(predictions_unrestricted, "predictions_unrestricted")
+    _largest_magnitude(predictions_restricted, "predictions_restricted")
+    with np.errstate(over="ignore"):
+        gap = predictions_restricted - predictions_unrestricted
+    if not np.all(np.isfinite(gap)):
+        raise ValueError(
+            "predictions_restricted - predictions_unrestricted exceeds the largest float. "
+            "Divide the errors and the forecasts by the same factor."
+        )
+    n = gap.size
+    top = max(top, float(np.max(np.abs(gap), initial=0.0)))
+    if top == 0.0:
+        zeros = np.zeros(n)
+        return _Differential(zeros, 0, 0.0, 0.0, lambda: zeros), 0.0, 0.0
+    unit = math.frexp(top)[1]  # 2**(unit - 1) <= top < 2**unit
+    with np.errstate(over="ignore", under="ignore"):
+        e_u = np.ldexp(errors_unrestricted, -unit)
+        e_r = np.ldexp(errors_restricted, -unit)
+        g = np.ldexp(gap, -unit)
+        unadjusted = (e_u - e_r) * (e_u + e_r)  # below 4 in size
+        adjustment = g * g  # below 1
+        adjusted = unadjusted - adjustment
+        # fsum adds without rounding and rounds once; the change of unit rounds once more,
+        # to 0 or to infinity beyond the floats
+        mean_unadjusted = float(np.ldexp(math.fsum(unadjusted) / n, 2 * unit))
+        mean_adjustment = float(np.ldexp(math.fsum(adjustment) / n, 2 * unit))
+    largest = float(np.max(np.abs(adjusted)))
+    if largest == 0.0:
+        zeros = np.zeros(n)
+        return _Differential(zeros, 0, 0.0, 0.0, lambda: zeros), mean_unadjusted, mean_adjustment
+    scale = math.frexp(largest)[1]
+    exponent = 2 * unit + scale  # the values are the adjusted differential over 2**exponent
+    eps = float(np.finfo(float).eps)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        values = np.ldexp(adjusted, -scale)
+        # The error of g, in the unit 2**unit: each forecast known to one unit in its last
+        # place (more than eps times its size below 2**-1022), and the rounding of the gap
+        size_u, size_r = np.abs(predictions_unrestricted), np.abs(predictions_restricted)
+        delta = eps * (np.ldexp(size_u, -unit) + np.ldexp(size_r, -unit))
+        delta += _subnormal_excess(size_u, unit) + _subnormal_excess(size_r, unit)
+        size_g = np.abs(g)
+        delta += 0.5 * eps * size_g
+        # In the unit of the squares: (|g| + delta)**2 - g**2, the rounding of the square and
+        # of the subtraction (exact where either term is zero), and products that fall
+        # below 2**-1022
+        inexact = (unadjusted != 0.0) & (adjustment != 0.0)
+        extra = (2.0 * size_g + delta) * delta + 0.5 * eps * size_g * size_g
+        extra += np.where(inexact, 0.5 * eps * np.abs(adjusted), 0.0) + 2.0**-1070
+        each = _each_uncertainty(errors_unrestricted, errors_restricted, "squared", exponent)
+        each = each + np.ldexp(extra, -scale)
+    return (
+        _Differential(values, exponent, float(each.sum()), float(each.max()), lambda: each),
+        mean_unadjusted,
+        mean_adjustment,
+    )
+
+
+def _clark_west_variance_of_mean(centring: _Centring, h: int) -> float:
+    """
+    Variance of the mean as Clark and West (2007, section 5) estimate it at ``h > 1``.
+
+    Newey and West (1987) with the bandwidth ``m = 1.5 h``: the autocovariance of lag
+    ``j <= m``, its sum of products divided by ``n``, has the weight ``1 - j / (m + 1)``,
+    the convention of :func:`temporalcv.long_run_covariance`. These weights cannot give a
+    negative estimate in exact arithmetic; a sum within its rounding of zero is returned as
+    zero.
+
+    Parameters
+    ----------
+    centring : _Centring
+        The series centred in two passes (``_centred``).
+    h : int
+        The forecast horizon, above 1.
+
+    Returns
+    -------
+    float
+        The estimated variance of the mean, or 0.0.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> centring = _centred(np.array([1.0, 3.0, 2.0, 6.0]))  # centred: -2, 0, -1, 3
+    >>> # h = 2: m = 3; sums of products 14, -3, 2, -6; weights 3/4, 1/2, 1/4
+    >>> _clark_west_variance_of_mean(centring, 2)  # (14 - 4.5 + 2 - 3) / 16
+    0.53125
+    """
+    c = centring.values
+    n = c.size
+    m = _CLARK_WEST_BANDWIDTH_PER_STEP * h
+    lags = min(math.floor(m), n - 1)
+    total = centring.sum_of_squares
+    for j in range(1, lags + 1):
+        weight = 1.0 - j / (m + 1.0)
+        total += 2.0 * weight * float(np.einsum("i,i->", c[j:], c[: n - j]))
+    # Each sum of products is at most the sum of squares in size and is computed to within
+    # n * eps of it; the weighted sum adds 2 * lags of them.
+    eps = float(np.finfo(float).eps)
+    if total <= (2 * lags + 1) * (n + 2) * eps * centring.sum_of_squares:
+        return 0.0
+    return total / (n * n)
+
+
 def cw_test(
     errors_unrestricted: ArrayLike,
     errors_restricted: ArrayLike,
@@ -3837,7 +4009,7 @@ def cw_test(
     loss: Literal["squared"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
     harvey_correction: bool = True,
-    variance_method: Literal["hac", "self_normalized"] = "hac",
+    variance_method: Literal["hac", "self_normalized", "clark_west"] = "hac",
 ) -> CWTestResult:
     """
     Clark-West test for nested model comparison.
@@ -3863,7 +4035,8 @@ def cw_test(
     predictions_restricted : array-like
         Point forecasts from restricted model.
     h : int, default=1
-        Forecast horizon. Used for HAC bandwidth (h-1) and Harvey adjustment.
+        Forecast horizon, a whole number below the number of observations. It sets the
+        lags of the variance and the small-sample factor.
     loss : {"squared"}, default="squared"
         Loss function for computing the loss differential d_t. Only squared
         error is supported: the Clark-West adjustment is derived for it.
@@ -3874,9 +4047,22 @@ def cw_test(
         - "less": Unrestricted model is more accurate (lower loss)
         - "greater": Restricted model is more accurate
     harvey_correction : bool, default=True
-        Apply Harvey et al. (1997) small-sample adjustment.
-    variance_method : {"hac", "self_normalized"}, default="hac"
-        Variance estimation method.
+        Multiply the statistic by the small-sample factor of Harvey, Leybourne and
+        Newbold (1997) at ``h > 1``. Only applies when ``variance_method="hac"``.
+    variance_method : {"hac", "self_normalized", "clark_west"}, default="hac"
+        The variance of the mean adjusted differential:
+
+        - "hac": that of :func:`dm_test`. The autocovariances up to lag ``h - 1``,
+          each with weight one and divisor ``n``; at ``h = 1`` the sample variance.
+          At ``h > 1`` the estimate can be non-positive; Bartlett weights ``1 - k/h``
+          are then used, with a warning.
+        - "self_normalized": bandwidth-free and always positive [T1], with
+          non-standard critical values. It ignores ``h``.
+        - "clark_west": the estimator of Clark and West (2007, section 5), for
+          replicating their results: at ``h > 1``, Newey and West (1987) with the
+          bandwidth ``m = 1.5 h``, lag ``j <= m`` weighted ``1 - j/(m + 1)``; at
+          ``h = 1`` the sample variance. It rejects more often than its level where
+          there are few forecasts (see Notes).
 
     Returns
     -------
@@ -3886,8 +4072,20 @@ def cw_test(
     Raises
     ------
     ValueError
-        If an array is not one-dimensional or contains NaN, if the array
-        lengths don't match, or if n < 30.
+        If an array is not one-dimensional or holds NaN or an infinity, if the array
+        lengths don't match, if n < 30, if ``h`` is not a whole number from 1 to
+        ``n - 1``, or if a gap between the two forecasts exceeds the largest float.
+    TypeError
+        If ``h`` is not a real number, or is a boolean.
+
+    Warns
+    -----
+    UserWarning
+        If the variance needs more autocovariances than a quarter of the observations;
+        if the "hac" variance with unit weights is not positive and Bartlett weights are
+        used instead; if the variance is zero or cannot be told from zero at the
+        precision of the inputs, in which case the statistic is ``nan`` and the p-value
+        1.0.
 
     Notes
     -----
@@ -3901,11 +4099,8 @@ def cw_test(
         d*_t = d_t - (ŷ_r,t - ŷ_u,t)²
 
     where:
-    - d_t = L(e_u,t) - L(e_r,t) is the unadjusted loss differential
+    - d_t = e_u,t² - e_r,t² is the unadjusted loss differential
     - (ŷ_r - ŷ_u)² is the noise cost of estimating extra parameters
-
-    The adjustment term is always squared regardless of the loss function
-    used for the loss differential.
 
     **Interpretation**:
 
@@ -3913,11 +4108,30 @@ def cw_test(
     - If CW statistic < 0: Unrestricted model has lower adjusted loss
     - The adjustment_magnitude shows how much noise was removed
 
-    **Comparison with DM test**:
+    **The variance at h > 1.** The errors of ``h``-step forecasts are correlated up to
+    lag ``h - 1``. By default the variance is that of :func:`dm_test`, multiplied by
+    the factor of Harvey, Leybourne and Newbold (1997), with normal critical values.
+    Through 2.5.0 the autocovariances had Bartlett's weights ``1 - k/h`` and divisors
+    ``n - k``. On the design of issue #175 (the larger model's extra predictor is
+    irrelevant; 2,000 samples), the one-sided test at 5% then rejected in 0.080 and
+    0.073 of samples at h = 4 (100 and 400 forecasts) and in 0.068 and 0.065 at h = 8;
+    with the default it rejects in 0.049, 0.042, 0.049 and 0.036.
 
-    When predictions are identical (adjustment = 0), CW test equals DM test.
-    When there's genuine improvement from extra parameters, CW test will
-    show significance even when DM test is biased toward non-significance.
+    Clark and West (2007, section 5) used the sample variance at h = 1 and, "for
+    multistep predictions of horizon τ, … Newey and West (1987) with a bandwidth of
+    1.5τ", with normal critical values. ``variance_method="clark_west"`` computes it,
+    reading the bandwidth as the number of lags ``m`` weighted ``1 - j/(m + 1)``; the
+    weights ``1 - j/m`` give the same sizes within 0.006 on both designs below. On
+    their DGP 2 (80 observations in each regression, h = 4, 10,000 samples) it rejects
+    at nominal 0.10 in 0.150, 0.110, 0.103 and 0.096 of samples for 40, 80, 120 and 160
+    forecasts, where their Table 6 reports 0.156, 0.118, 0.106 and 0.105. On #175's
+    design it rejects at 5% in 0.075, 0.059, 0.078 and 0.059 of samples. The script is
+    ``docs/audits/evidence_2.6.0/cw_test/cw_size.py``.
+
+    Multiplying every error and forecast by a power of two changes no bit of the
+    statistic: they are divided by a power of two before any square. The exception
+    is values below ``2**-1022`` (subnormal floats) before or after the
+    multiplication, which are known only to ``2**-1074``.
 
     References
     ----------
@@ -3958,7 +4172,7 @@ def cw_test(
     gw_test : Conditional predictive ability test.
     """
     _check_option("alternative", alternative, _ALTERNATIVES)
-    _check_option("variance_method", variance_method, _VARIANCE_METHODS)
+    _check_option("variance_method", variance_method, _CW_VARIANCE_METHODS)
     requested_loss: str = loss  # typed Literal["squared"]; callers may still pass another string
     if isinstance(requested_loss, str) and requested_loss == "absolute":
         raise ValueError(
@@ -3969,19 +4183,21 @@ def cw_test(
         )
     _check_option("loss", loss, ("squared",))
 
-    # Convert to numpy arrays
-    errors_unrestricted = as_vector(
-        errors_unrestricted, "errors_unrestricted", allow_empty=True, allow_nan=True
-    )
-    errors_restricted = as_vector(
-        errors_restricted, "errors_restricted", allow_empty=True, allow_nan=True
-    )
-    predictions_unrestricted = as_vector(
-        predictions_unrestricted, "predictions_unrestricted", allow_empty=True, allow_nan=True
-    )
-    predictions_restricted = as_vector(
-        predictions_restricted, "predictions_restricted", allow_empty=True, allow_nan=True
-    )
+    # A float of more precision than double can fall below 2**-1022 when converted: that
+    # rounding is part of the arithmetic, under any error setting of the caller.
+    with np.errstate(under="ignore"):
+        errors_unrestricted = as_vector(
+            errors_unrestricted, "errors_unrestricted", allow_empty=True, allow_nan=True
+        )
+        errors_restricted = as_vector(
+            errors_restricted, "errors_restricted", allow_empty=True, allow_nan=True
+        )
+        predictions_unrestricted = as_vector(
+            predictions_unrestricted, "predictions_unrestricted", allow_empty=True, allow_nan=True
+        )
+        predictions_restricted = as_vector(
+            predictions_restricted, "predictions_restricted", allow_empty=True, allow_nan=True
+        )
 
     # Validate no NaN values
     if np.any(np.isnan(errors_unrestricted)):
@@ -4014,7 +4230,7 @@ def cw_test(
             f"must match errors length ({n})"
         )
 
-    # Validate horizon
+    h = _whole_number(h, "Horizon h")
     if h < 1:
         raise ValueError(f"Horizon h must be >= 1, got {h}")
 
@@ -4025,89 +4241,81 @@ def cw_test(
             f"Need n >= 30, got {n}. "
             f"Small samples may not satisfy asymptotic normality assumption."
         )
+    if h >= n:
+        raise ValueError(
+            f"Horizon h must be below the number of observations. Got h={h} with n={n}."
+        )
 
-    # Compute loss differential (unadjusted), squared-error loss
-    loss_unrestricted: np.ndarray = errors_unrestricted**2
-    loss_restricted: np.ndarray = errors_restricted**2
+    # The adjusted differential e_u**2 - e_r**2 - (yhat_r - yhat_u)**2, divided by a power
+    # of two; the statistic is a ratio and does not depend on the unit. Positive = the
+    # unrestricted model has the higher adjusted loss.
+    differential, mean_d_unadjusted, mean_adjustment = _cw_adjusted_differential(
+        errors_unrestricted, errors_restricted, predictions_unrestricted, predictions_restricted
+    )
+    d = differential.values
+    # The mean in two passes (_centred), accurate where the values cancel.
+    centring = _centred(d)
+    scaled_mean = centring.mean
+    mean_d_adjusted = differential.in_loss_units(scaled_mean)
 
-    # Unadjusted loss differential
-    # Positive = unrestricted model has higher loss (appears worse)
-    d_unadjusted = loss_unrestricted - loss_restricted
-    mean_d_unadjusted = float(np.mean(d_unadjusted))
+    # The factor of Harvey et al. (1997) corrects the "hac" variance at h > 1.
+    harvey_applied = harvey_correction and h > 1 and variance_method == "hac"
+    multistep_clark_west = variance_method == "clark_west" and h > 1
 
-    # Clark-West adjustment term: (ŷ_r - ŷ_u)²
-    pred_diff = predictions_restricted - predictions_unrestricted
-    adjustment = pred_diff**2
-    mean_adjustment = float(np.mean(adjustment))
+    if variance_method == "self_normalized":
+        # A differential that varies by no more than its precision has no variance.
+        varies = _dm_variance_of_mean(d, 1, differential, centring)[0] > 0.0
+        variance = _self_normalizer(centring.values) if varies else 0.0
+    else:
+        lags = math.floor(_CLARK_WEST_BANDWIDTH_PER_STEP * h) if multistep_clark_west else h - 1
+        if lags > n / 4:
+            warnings.warn(
+                f"CW test: the variance needs {lags} autocovariances, more than n/4 "
+                f"({n / 4:g}) for n={n}. Each of them then rests on few observations, and "
+                "the test can reject a true hypothesis far more often than its level. "
+                "Consider a larger sample or a shorter horizon.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if multistep_clark_west:
+            varies = _dm_variance_of_mean(d, 1, differential, centring)[0] > 0.0
+            variance = _clark_west_variance_of_mean(centring, h) if varies else 0.0
+        else:
+            variance, used_bartlett_weights = _dm_variance_of_mean(d, h, differential, centring)
+            if used_bartlett_weights:
+                warnings.warn(
+                    f"CW test: the long-run variance with unit weights to lag {h - 1} is not "
+                    "positive, or is too close to zero to be told from it at the precision of "
+                    "the inputs. Bartlett weights are used instead; with them the test tends "
+                    "to reject more often than its nominal level.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
-    # Adjusted loss differential
-    d_adjusted = d_unadjusted - adjustment
-    mean_d_adjusted = float(np.mean(d_adjusted))
-
-    # Compute variance of adjusted loss differential
-    if variance_method == "hac":
-        # HAC variance with bandwidth h-1 for MA(h-1) structure
-        bandwidth = max(0, h - 1)
-        variance = _dm_hac_variance(d_adjusted, bandwidth=bandwidth)
-    else:  # self_normalized
-        variance = compute_self_normalized_variance(d_adjusted)
-
-    # The Harvey et al. (1997) factor corrects the HAC variance at h > 1. It does
-    # not apply to the self-normalized statistic.
-    self_normalized = variance_method == "self_normalized"
-    harvey_applied = harvey_correction and h > 1 and not self_normalized
-
-    # Handle zero variance
-    if variance <= 0 or np.isnan(variance):
+    if variance <= 0.0:
         warnings.warn(
-            "CW test has zero or negative variance estimate. "
-            "Loss differentials may be constant. Returning pvalue=1.0.",
+            "CW test variance is zero, or too small to be told from zero at the precision of "
+            "the errors and forecasts. This occurs when the adjusted loss differential is "
+            "constant, or differs only in its last digits. Returning pvalue=1.0.",
             UserWarning,
             stacklevel=2,
         )
-        return CWTestResult(
-            statistic=float("nan"),
-            pvalue=1.0,
-            h=h,
-            n=n,
-            loss=loss,
-            alternative=alternative,
-            harvey_adjusted=harvey_applied,
-            mean_loss_diff=mean_d_unadjusted,
-            mean_loss_diff_adjusted=mean_d_adjusted,
-            adjustment_magnitude=mean_adjustment,
-            variance_method=variance_method,
-        )
-
-    # Compute test statistic
-    if self_normalized:
+        statistic, pvalue = float("nan"), 1.0
+    elif variance_method == "self_normalized":
         # sqrt(n) * mean / sqrt(V): the self-normalizer is not divided by n.
-        cw_stat = np.sqrt(n) * mean_d_adjusted / np.sqrt(variance)
+        statistic = math.sqrt(n) * scaled_mean / math.sqrt(variance)
+        pvalue = _sn_pvalue(statistic, alternative)
     else:
-        cw_stat = mean_d_adjusted / np.sqrt(variance)
-
-    if harvey_applied:
-        # Adjustment factor: sqrt((n + 1 - 2h + h(h-1)/n) / n)
-        adjustment_factor = np.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
-        cw_stat = cw_stat * adjustment_factor
-
-    cw_stat = float(cw_stat)
-
-    # Compute p-value from standard normal distribution
-    # Under H0, CW statistic is asymptotically N(0,1)
-    if variance_method == "hac":
-        # "less": the unrestricted model is better (mean_d_adjusted < 0);
-        # "greater": the restricted model is better (mean_d_adjusted > 0).
-        pvalue = _tail_pvalue(cw_stat, alternative, stats.norm)
-    else:  # self_normalized
-        # Use self-normalized critical values
-        pvalue = _sn_pvalue(cw_stat, alternative)
-
-    pvalue = float(np.clip(pvalue, 0.0, 1.0))
+        statistic = scaled_mean / math.sqrt(variance)
+        if harvey_applied:
+            statistic *= math.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
+        # Under H0 the statistic is asymptotically N(0, 1). "less": the unrestricted model
+        # is better (mean_d_adjusted < 0); "greater": the restricted model is better.
+        pvalue = _tail_pvalue(statistic, alternative, stats.norm)
 
     return CWTestResult(
-        statistic=cw_stat,
-        pvalue=pvalue,
+        statistic=float(statistic),
+        pvalue=float(np.clip(pvalue, 0.0, 1.0)),
         h=h,
         n=n,
         loss=loss,

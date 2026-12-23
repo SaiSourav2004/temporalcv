@@ -106,9 +106,9 @@ deliberately differ from dml_ts).
 `dm_test` has its own variance since 2.6.0: the autocovariances up to lag `h − 1`, each
 with weight one and divisor `n`, as in R's `forecast::dm.test`. When that sum is not
 positive, `dm_test` warns and uses Bartlett weights `1 − k/h` for that call.
-`compute_dm_influence` divides its scores by the same variance. `cw_test` still uses the
-old estimator internally: Bartlett weights, autocovariances divided by `n − j`, and, where
-no horizon fixes the lags, `4·(n/100)^(2/9)` of them (Newey and West's 1994 pilot lag, used
-directly). Its size at a horizon above 1 is the subject of
-[#175](https://github.com/brandon-behring/temporalcv/issues/175). [The comparison table](statistical_tests.md) gives the
-difference on one series.
+`compute_dm_influence` divides its scores by the same variance, and since 2.6.0 so does
+`cw_test` by default ([#175](https://github.com/brandon-behring/temporalcv/issues/175)). Its
+`variance_method="clark_west"` is Newey and West with the bandwidth `1.5h` of Clark and West
+(2007), weighted `1 − j/(m + 1)` as `long_run_covariance` weighs. [The comparison
+table](statistical_tests.md) gives the difference between `compute_hac_variance` and
+`long_run_covariance` on one series.
