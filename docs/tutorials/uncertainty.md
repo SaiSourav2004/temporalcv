@@ -102,15 +102,12 @@ for i, (pred, actual) in enumerate(zip(test_predictions, y[cal_end:])):
 
 ## Method 3: Bootstrap Uncertainty
 
-Non-parametric intervals from resampled calibration residuals:
+Intervals from the ranks of the signed calibration residuals:
 
 ```python
 from temporalcv import BootstrapUncertainty
 
-bootstrap = BootstrapUncertainty(
-    alpha=0.10,
-    random_state=42
-)
+bootstrap = BootstrapUncertainty(alpha=0.10)
 
 # Fit on calibration residuals
 bootstrap.fit(cal_predictions, cal_actuals)
@@ -122,13 +119,22 @@ print(f"Bootstrap interval width: {intervals.mean_width:.4f}")
 print(f"Coverage: {intervals.coverage(y[cal_end:]):.1%}")
 ```
 
-Each bound is a percentile of `n_bootstrap` residuals, drawn with replacement and added to
-the prediction. The default is 10,000 draws. It was 100 before 2.5.0, which made the bounds
-noisy and the intervals too narrow: pass `n_bootstrap=100` only to reproduce old results.
-The percentiles have no finite-sample correction, so coverage stays a little under the
-target (94.1% for a 95% target with 100 calibration residuals). Time grows with
-`n_bootstrap` × the number of predictions; memory does not, because at most 20,000,000
-draws (160 MB) are held at once.
+Each bound is the prediction plus one calibration residual `actual - prediction`. With `n`
+residuals sorted, the bounds are the `a`-th and `b`-th smallest, `a = (n + 1 - k) // 2` and
+`b = a + k`, where `k = ceil((n + 1)(1 - alpha))` is the rank `SplitConformalPredictor` uses.
+A new exchangeable residual falls between them, bounds included, with probability at least
+`k / (n + 1)`, the split conformal guarantee. Unlike `SplitConformalPredictor`, whose bounds
+lie at the same distance on both sides, these follow skewed or biased errors. Both bounds are
+finite from `2 / alpha - 1` residuals (19 at `alpha=0.10`). With fewer, `a` is 0 and the lower
+bound is `-inf`; below `1 / alpha - 1` residuals (9) the upper bound is `inf` as well. `fit`
+then issues a `UserWarning`, and `mean_width` is infinite.
+
+In 2.5.0 the bounds were percentiles of residuals drawn with replacement (10,000 draws by
+default; 100 before 2.5.0), with no finite-sample correction: 94.14% for a 95% target with
+100 calibration residuals over 2,000 simulated replications, where the ranks cover
+96 / 101 = 95.05% (95.13% in the same simulation). `n_bootstrap` and `random_state` no longer
+have an effect; passing either, even as `None`, issues a `FutureWarning`, and both will be
+removed in 3.0.0.
 
 ---
 
@@ -348,7 +354,7 @@ print(f"Interval score: {interval_score:.4f}")
 |--------|------|------|
 | Split Conformal | Coverage guarantee, simple | Needs separate calibration set |
 | Adaptive Conformal | Handles drift | No finite-sample guarantee |
-| Bootstrap | No distribution assumed | No finite-sample guarantee; time grows with the draws |
+| Bootstrap (`BootstrapUncertainty`) | Split conformal guarantee; follows skewed errors | Needs a calibration set; finite bounds from `2 / alpha - 1` residuals |
 | Bagging | Built-in, time-aware | May undercover |
 
 ---

@@ -253,7 +253,45 @@ For the three tests delegated to arch, the scripts and their outputs are in
   number lost its imaginary part, with only a `ComplexWarning`; a duration became a count of its
   unit, and a date a count of its unit since 1970.
 
+### Deprecated
+
+- **`BootstrapUncertainty(n_bootstrap=...)` and `BootstrapUncertainty(random_state=...)` warn with
+  `FutureWarning` and will be removed in 3.0.0** ([#129](https://github.com/brandon-behring/temporalcv/issues/129)). The bounds are ranks of the calibration
+  residuals (see Fixed), so neither argument has an effect. Any value passed warns, `None` included,
+  also positionally as 2.5.0 allowed; when not given, both are stored as `None`. `n_bootstrap` below
+  1 still raises `ValueError`. ADR 0003 is amended: the class leaves decision 3 and gains no `rng`,
+  so `random_state` becomes `rng` in 16 callables and appendix C lists 44 parameters.
+
 ### Fixed
+
+- **`BootstrapUncertainty` covers its target**
+  ([#129](https://github.com/brandon-behring/temporalcv/issues/129); audit of 2026-12-08, 16 G6, design E9a). Release
+  2.5.0 took the `alpha / 2` and `1 - alpha / 2` percentiles of residuals drawn with replacement,
+  10,000 for each prediction. Percentiles carry no finite-sample correction: with 100 calibration
+  residuals, 100 test points, i.i.d. N(0, 1) errors and a 95% target, the intervals covered 94.14%
+  over 2,000 replications. The bounds are now the prediction plus the residuals of ranks
+  `a = (n + 1 - k) // 2` and `b = a + k`, with `k = ceil((n + 1)(1 - alpha))`, the rank
+  `SplitConformalPredictor` uses: a new exchangeable residual falls between them, bounds
+  included, with probability at least `k / (n + 1)`. On the same draws they cover 95.13%
+  (`k / (n + 1)` = 95.05%); at 39 residuals 95.08% (93.45% before), and at 50 residuals for a
+  90% target 90.39% (88.36%). The script and both outputs are in
+  `docs/audits/evidence_2.6.0/bootstrap_uncertainty/`.
+  - Nearly every interval changes. The intervals no longer depend on a seed, and a call no longer
+    takes time in proportion to `n_bootstrap`; the block-wise draws of 2.5.0 are gone with them.
+  - Below `2 / alpha - 1` residuals (39 at `alpha=0.05`) a bound is infinite, as the ranks require,
+    and `fit` issues a `UserWarning`: the lower bound from 19 to 38 residuals, where the symmetric
+    bounds of `SplitConformalPredictor` are still finite, and both below 19. With 10 residuals at
+    `alpha=0.05`, 2.5.0 returned their smallest and largest, which cover 9/11 = 81.8%; the
+    interval is now `(-inf, inf)`, as `SplitConformalPredictor` gives.
+  - `fit` and `predict_interval` raise `TypeError` for complex numbers, durations and dates, and
+    `ValueError` for arrays that are not one-dimensional and for NaN or infinite values; `fit` also
+    for no residuals and for residuals that overflow. Release 2.5.0 returned NaN bounds for one NaN
+    residual among 100, kept an infinite one and returned finite bounds without a word, and
+    raised NumPy's error at `predict_interval` for none and for two-dimensional arrays.
+  - The split conformal rank is computed in double precision when `alpha` is a NumPy float16 or
+    float32, for `SplitConformalPredictor` too: in float16, `(n + 1) * (1 - alpha)` gave the rank
+    2052 for 2050 scores at `alpha=0.0001`, and `BootstrapUncertainty` a lower rank of -1.
+  - `PredictionInterval.method` is still `"bootstrap"`, and the class keeps its name.
 
 - **Sliding nested cross-validation tunes the model in each outer window**
   ([#171](https://github.com/brandon-behring/temporalcv/issues/171)).

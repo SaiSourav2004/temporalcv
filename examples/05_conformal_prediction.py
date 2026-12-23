@@ -21,7 +21,7 @@ The Challenge for Time Series:
 Methods Covered:
 1. **Split Conformal**: Simple, uses holdout calibration set
 2. **Adaptive Conformal**: Adjusts to distribution shift (Gibbs & Candes 2021)
-3. **Bootstrap**: Comparison baseline (no coverage guarantee)
+3. **BootstrapUncertainty**: Ranks of the signed residuals, for skewed or biased errors
 4. **Walk-Forward Conformal**: Temporal-aware calibration
 
 Key Insight
@@ -247,7 +247,7 @@ def demonstrate_conformal_prediction():
     conformal_quality = evaluate_interval_quality(conformal_intervals, holdout_actuals)
 
     # Method 2: Bootstrap
-    bootstrap = BootstrapUncertainty(alpha=alpha, random_state=42)  # 10,000 draws by default
+    bootstrap = BootstrapUncertainty(alpha=alpha)  # ranks of the signed residuals
     bootstrap.fit(cal_preds, cal_actuals)
     bootstrap_intervals = bootstrap.predict_interval(holdout_preds)
     bootstrap_quality = evaluate_interval_quality(bootstrap_intervals, holdout_actuals)
@@ -369,9 +369,10 @@ def demonstrate_conformal_prediction():
    - Standard (α=0.10, 90%): Typical use case
    - Aggressive (α=0.20, 80%): When uncertainty tolerance is high
 
-6. COMPARE to bootstrap baseline
-   - Bootstrap has no coverage guarantee
-   - But useful calibration check for conformal
+6. COMPARE symmetric and asymmetric intervals
+   - Both carry the split conformal guarantee when calibration and test
+     residuals are exchangeable; walk-forward refits, as here, make it approximate
+   - BootstrapUncertainty's bounds follow skewed or biased errors
     """
     )
 
@@ -388,9 +389,9 @@ def demonstrate_conformal_prediction():
     ├─────────────────────────────────────────────────────────────────────┤
     │ Stationary time series          │ Split Conformal + Walk-Forward   │
     │ Distribution shift expected     │ Adaptive Conformal               │
-    │ Comparison baseline             │ Bootstrap (no guarantee)         │
+    │ Skewed or biased errors         │ BootstrapUncertainty             │
     │ Very limited data (<100)        │ Adaptive with small gamma        │
-    │ Coverage guarantee required     │ Conformal (not bootstrap)        │
+    │ Exchangeable residuals          │ Split or BootstrapUncertainty    │
     └─────────────────────────────────────────────────────────────────────┘
     """
     )

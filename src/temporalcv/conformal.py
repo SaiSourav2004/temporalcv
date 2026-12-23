@@ -17,7 +17,9 @@ Knowledge Tiers
 [T1] Bellman conformal inference for optimal adaptation (Yang, Candès & Lei 2024, arXiv v2)
 [T1] Split conformal cutoff: the k-th smallest calibration score, with
      k = ceil((n+1)(1-α)); when k > n the interval is unbounded (Lei et al. 2018)
-[T2] Bootstrap uncertainty as complementary approach (empirical)
+[T1] BootstrapUncertainty: the residuals of ranks a and a + k among n exchangeable
+     signed residuals bound a new one with probability at least k/(n+1), the rank
+     argument of split conformal prediction (Lei et al. 2018; Vovk et al. 2005)
 [T3] Default gamma=0.1 for adaptive conformal (recommended in paper, may need tuning)
 [T3] Calibration fraction=0.3 as default split (implementation choice)
 [T3] Default n_grid=50 for Bellman DP discretization (tradeoff: finer = slower)
@@ -62,6 +64,7 @@ import logging
 import math
 import warnings
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, ClassVar, cast
 
 import numpy as np
@@ -70,11 +73,6 @@ from temporalcv._serialization import result_to_dict
 from temporalcv._typing import ArrayLike
 
 logger = logging.getLogger(__name__)
-
-# The most residual draws BootstrapUncertainty.predict_interval holds at once:
-# 20,000,000 float64 values are 160 MB. A call that needs more is served in
-# blocks of predictions.
-_BOOTSTRAP_DRAW_BUDGET = 20_000_000
 
 # Guards ceil() against floating-point error in (n + 1) * (1 - alpha): for example
 # 10 * (1 - 0.7) evaluates to 3.0000000000000004, whose ceiling is 4 and not 3.
@@ -109,7 +107,8 @@ def _split_conformal_rank(n: int, alpha: float) -> int:
     >>> _split_conformal_rank(10, 0.05)  # exceeds n = 10
     11
     """
-    return max(1, math.ceil((n + 1) * (1 - alpha) - _RANK_TOLERANCE))
+    # float(): a NumPy float16 or float32 alpha would keep the product in its own precision.
+    return max(1, math.ceil((n + 1) * (1 - float(alpha)) - _RANK_TOLERANCE))
 
 
 def _min_calibration_size(alpha: float) -> int:
@@ -123,7 +122,129 @@ def _min_calibration_size(alpha: float) -> int:
     >>> _min_calibration_size(0.05), _min_calibration_size(0.1)
     (19, 9)
     """
+    alpha = float(alpha)
     return max(1, math.ceil((1 - alpha) / alpha - _RANK_TOLERANCE))
+
+
+def _signed_conformal_ranks(n: int, alpha: float) -> tuple[int, int]:
+    """
+    Ranks of the lower and upper bound among ``n`` signed calibration residuals.
+
+    With ``k`` the split conformal rank, the interval between the ``a``-th and
+    ``b``-th smallest residuals, ``b - a = k``, covers a new exchangeable
+    residual with probability at least ``k / (n + 1) >= 1 - alpha``. The
+    ``n + 1 - k`` ranks left out are split between the tails, the lower tail
+    taking the smaller half. ``a == 0`` means no lower bound, and
+    ``b == n + 1`` no upper bound.
+
+    Parameters
+    ----------
+    n : int
+        Number of calibration residuals
+    alpha : float
+        Miscoverage rate in (0, 1)
+
+    Returns
+    -------
+    tuple[int, int]
+        The ranks ``(a, b)``, with ``0 <= a < b <= n + 1``
+
+    Examples
+    --------
+    >>> _signed_conformal_ranks(100, 0.05)  # 5 ranks left out: 2 below, 3 above
+    (2, 98)
+    >>> _signed_conformal_ranks(20, 0.05)  # 1 rank left out: no lower bound
+    (0, 20)
+    >>> _signed_conformal_ranks(10, 0.05)  # none left out: no bound
+    (0, 11)
+    """
+    k = _split_conformal_rank(n, alpha)
+    lower = (n + 1 - k) // 2
+    return lower, lower + k
+
+
+def _min_signed_calibration_size(alpha: float) -> int:
+    """
+    Smallest number of residuals for which both signed bounds are finite.
+
+    Both are finite when at least two ranks are left out, ``n + 1 - k >= 2``. With the
+    tolerance ``tol`` of ``_split_conformal_rank``, ``ceil((n + 1)(1 - alpha) - tol) <= n - 1``
+    holds exactly when ``n >= (2 - tol) / alpha - 1``, so this size and
+    ``_signed_conformal_ranks`` agree. Two finite ranks ``1 <= a < b <= n`` need at least
+    two residuals.
+
+    Parameters
+    ----------
+    alpha : float
+        Miscoverage rate in (0, 1)
+
+    Returns
+    -------
+    int
+        The smallest such number of residuals, at least 2
+
+    Examples
+    --------
+    >>> _min_signed_calibration_size(0.05), _min_signed_calibration_size(0.1)
+    (39, 19)
+    >>> _min_signed_calibration_size(0.9)  # residuals 1 and 2 of 2 bound 1/3 of new ones
+    2
+    """
+    alpha = float(alpha)
+    needed = (2 - _RANK_TOLERANCE) / alpha - 1
+    if not needed < 2.0**53:  # beyond any array; also an overflow to inf
+        return math.ceil(Fraction(2) / Fraction(alpha) - 1)
+    return max(2, math.ceil(needed))
+
+
+def _real_vector(values: ArrayLike, name: str) -> np.ndarray:
+    """
+    ``values`` as a one-dimensional array of finite floats.
+
+    Parameters
+    ----------
+    values : array-like
+        The values to check
+    name : str
+        The argument's name, for the messages
+
+    Returns
+    -------
+    np.ndarray
+        ``values`` as ``float64``
+
+    Raises
+    ------
+    TypeError
+        If ``values`` holds complex numbers, durations or dates, which a cast to float
+        would change.
+    ValueError
+        If ``values`` is not one-dimensional, or holds NaN or an infinity.
+
+    Examples
+    --------
+    >>> _real_vector([1, 2.5], "predictions")
+    array([1. , 2.5])
+    """
+    array = np.asarray(values)
+    if array.dtype.kind in "cmM":
+        raise TypeError(f"{name} must hold real numbers, got dtype {array.dtype}")
+    vector = np.asarray(array, dtype=np.float64)
+    if vector.ndim != 1:
+        raise ValueError(f"{name} must be one-dimensional, got shape {vector.shape}")
+    if not np.all(np.isfinite(vector)):
+        raise ValueError(f"{name} contains NaN or infinite values")
+    return vector
+
+
+class _Deprecated:
+    """The default of a deprecated argument, so that passing ``None`` still warns."""
+
+    def __repr__(self) -> str:
+        return "<deprecated>"
+
+
+_DEPRECATED: Any = _Deprecated()
 
 
 def _split_conformal_quantile(scores: np.ndarray, alpha: float) -> float:
@@ -1171,51 +1292,64 @@ class BellmanConformalPredictor:
 
 class BootstrapUncertainty:
     """
-    Bootstrap-based prediction intervals.
+    Prediction intervals from the ranks of signed calibration residuals.
 
-    Uses residual bootstrap to estimate prediction uncertainty.
-    Useful for comparison with conformal methods.
+    The bounds are order statistics of the calibration residuals
+    ``actual - prediction``, chosen so that a new exchangeable residual falls
+    between them with probability at least ``k / (n + 1) >= 1 - alpha``, where
+    ``k = ceil((n + 1) * (1 - alpha))``: the finite-sample guarantee of split
+    conformal prediction, with bounds that follow the residuals' asymmetry. The
+    probability is exactly ``k / (n + 1)`` when residuals cannot tie.
 
-    [T1] Efron & Tibshirani (1993) bootstrap theory
+    [T1] Lei, G'Sell, Rinaldo, Tibshirani & Wasserman (2018), the split
+    conformal guarantee; Vovk, Gammerman & Shafer (2005).
 
     Parameters
     ----------
-    n_bootstrap : int, default=10000
-        Number of residuals drawn for each prediction. Each bound is a
-        percentile of these draws, so few draws give a noisy and too narrow
-        interval: see Notes. Time grows as n_bootstrap × n_predictions;
-        memory is bounded, see Notes.
+    n_bootstrap : int, optional
+        Deprecated since 2.6.0, and without effect: no residuals are drawn.
+        Passing it, even as ``None``, issues a ``FutureWarning``; it will be removed
+        in 3.0.0. A value below 1 still raises ``ValueError``.
     alpha : float, default=0.05
         Miscoverage rate
-    random_state : int, default=42
-        Random seed for reproducibility
+    random_state : int, optional
+        Deprecated since 2.6.0, and without effect: the intervals involve no
+        randomness. Passing it, even as ``None``, issues a ``FutureWarning``; it
+        will be removed in 3.0.0.
 
     Notes
     -----
-    The default was 100 before 2.5.0. With 100 calibration residuals and 100
-    test points, i.i.d. N(0, 1), and a 95% target, the intervals covered
-    92.45% at 100 draws, 93.96% at 1,000 and 94.14% at 10,000 (2,000
-    replications, Monte Carlo standard error 0.07 points). 94.14% is also
-    what the percentiles of the residuals themselves cover, so more draws
-    cannot add coverage: the remaining 0.86 points below 95% come from the
-    method, which takes plain percentiles of the residuals with no
-    finite-sample correction. ``SplitConformalPredictor`` has that
-    correction. Pass ``n_bootstrap=100`` to reproduce intervals computed
-    with the old default.
+    With ``n`` residuals sorted, ``r_(1) <= ... <= r_(n)``, the interval
+    ``[r_(a), r_(b)]`` covers a new exchangeable residual with probability at
+    least ``(b - a) / (n + 1)``. The ``n + 1 - k`` ranks left out are split
+    between the tails, the lower tail taking the smaller half:
+    ``a = (n + 1 - k) // 2`` and ``b = a + k``. With 100 residuals and
+    ``alpha=0.05``, ``k = 96`` and the bounds are the 2nd and 98th smallest
+    residuals, which cover 96 / 101 = 95.05%. When ``a`` is 0 the lower bound
+    is ``-inf``, and when ``b`` is ``n + 1`` the upper bound is ``inf``. Both
+    bounds are finite from ``n >= 2 / alpha - 1`` (39 residuals at
+    ``alpha=0.05``); from ``1 / alpha - 1`` (19) up to that, the lower bound
+    alone is infinite, and below it both are. ``fit`` issues a ``UserWarning``
+    when a bound is infinite.
 
-    ``predict_interval`` holds at most 20,000,000 draws (160 MB) at once.
-    A call with ``n_bootstrap * n_predictions`` up to that budget draws them
-    in one array, and for a given ``n_bootstrap`` and ``random_state`` its
-    intervals are those of every earlier release. A larger call (more than
-    2,000 predictions at the default) takes the predictions in consecutive
-    blocks of ``20_000_000 // n_bootstrap``, at least one, and draws the
-    blocks in order from one generator. Its intervals are still fixed by
-    ``random_state``, but they are not the intervals one array would give,
-    because the generator's values reach the predictions in another order;
-    they cover alike. An ``n_bootstrap`` above the budget holds the draws of
-    one prediction, ``8 * n_bootstrap`` bytes. Measured at the default: 0.4
-    seconds and 80 MB for 1,000 predictions, 33 seconds and 162 MB for
-    100,000.
+    The guarantee needs exchangeable residuals, which the forecast errors of a
+    time series in general are not: errors that drift or cluster break it.
+    ``AdaptiveConformalPredictor`` adjusts its cutoff to the coverage it
+    observes and needs no exchangeability for its long-run coverage;
+    ``walk_forward_conformal`` recalibrates as time passes but keeps the
+    assumption.
+
+    .. versionchanged:: 2.6.0
+       The bounds were the ``alpha / 2`` and ``1 - alpha / 2`` percentiles of
+       residuals drawn with replacement, ``n_bootstrap`` draws per prediction.
+       With 100 calibration residuals and 100 test points, i.i.d. N(0, 1), and
+       a 95% target, they covered 94.14% at the default of 10,000 draws and
+       92.45% at 100 (2,000 replications): the draws approach the plain
+       percentiles of the residuals, which carry no finite-sample correction.
+       The ranks cover 95.05% on that design (#129). The class keeps its name
+       and ``PredictionInterval.method`` stays ``"bootstrap"``; ``n_bootstrap``
+       and ``random_state`` are stored as ``None`` when not given (they defaulted
+       to 10,000 and 42).
 
     Examples
     --------
@@ -1223,47 +1357,58 @@ class BootstrapUncertainty:
     >>> rng = np.random.default_rng(0)
     >>> cal_preds = rng.standard_normal(100)
     >>> cal_actuals = cal_preds + rng.standard_normal(100) * 0.5
-    >>> test_preds = rng.standard_normal(50)
-    >>> boot = BootstrapUncertainty(n_bootstrap=100, alpha=0.10)
-    >>> _ = boot.fit(cal_preds, cal_actuals)
-    >>> intervals = boot.predict_interval(test_preds)
-    >>> bool(intervals.mean_width > 0)
+    >>> boot = BootstrapUncertainty(alpha=0.10).fit(cal_preds, cal_actuals)
+    >>> interval = boot.predict_interval(np.array([0.0, 1.0]))
+    >>> residuals = np.sort(cal_actuals - cal_preds)
+    >>> bool(interval.lower[0] == residuals[4] and interval.upper[0] == residuals[95])
     True
-
-    Complexity: O(n_bootstrap × n_predictions)
-
-    See Also
-    --------
-    SplitConformalPredictor : Conformal method with coverage guarantees.
-    wild_cluster_bootstrap : Wild bootstrap for CV fold inference.
+    >>> bool(np.allclose(interval.upper - interval.lower, residuals[95] - residuals[4]))
+    True
     """
 
     def __init__(
         self,
-        n_bootstrap: int = 10_000,
+        n_bootstrap: int | None = _DEPRECATED,
         alpha: float = 0.05,
-        random_state: int = 42,
+        random_state: int | None = _DEPRECATED,
     ):
         """
-        Initialize bootstrap uncertainty estimator.
+        Initialize the estimator.
 
         Parameters
         ----------
-        n_bootstrap : int
-            Number of residuals drawn for each prediction (default: 10,000)
+        n_bootstrap : int, optional
+            Deprecated, without effect; see the class docstring
         alpha : float
             Miscoverage rate
-        random_state : int
-            Random seed
+        random_state : int, optional
+            Deprecated, without effect; see the class docstring
         """
-        if n_bootstrap < 1:
-            raise ValueError(f"n_bootstrap must be >= 1, got {n_bootstrap}")
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+        given_draws = n_bootstrap is not _DEPRECATED
+        if given_draws and n_bootstrap is not None and n_bootstrap < 1:
+            raise ValueError(f"n_bootstrap must be >= 1, got {n_bootstrap}")
+        if given_draws:
+            warnings.warn(
+                "n_bootstrap has no effect since temporalcv 2.6.0: the bounds are ranks of "
+                "the calibration residuals, and no residuals are drawn (#129). It will be "
+                "removed in temporalcv 3.0.0.",
+                FutureWarning,
+                stacklevel=2,
+            )
+        if random_state is not _DEPRECATED:
+            warnings.warn(
+                "random_state has no effect since temporalcv 2.6.0: the bounds are ranks of "
+                "the calibration residuals, which involve no randomness (#129). It will be "
+                "removed in temporalcv 3.0.0.",
+                FutureWarning,
+                stacklevel=2,
+            )
 
-        self.n_bootstrap = n_bootstrap
+        self.n_bootstrap = n_bootstrap if given_draws else None
         self.alpha = alpha
-        self.random_state = random_state
+        self.random_state = None if random_state is _DEPRECATED else random_state
         self.residuals_: np.ndarray | None = None
 
     def fit(
@@ -1272,7 +1417,7 @@ class BootstrapUncertainty:
         actuals: ArrayLike,
     ) -> BootstrapUncertainty:
         """
-        Fit bootstrap estimator.
+        Store the calibration residuals ``actuals - predictions``.
 
         Parameters
         ----------
@@ -1285,17 +1430,52 @@ class BootstrapUncertainty:
         -------
         BootstrapUncertainty
             Fitted estimator (self)
-        """
-        predictions = np.asarray(predictions)
-        actuals = np.asarray(actuals)
 
+        Raises
+        ------
+        TypeError
+            If an array holds complex numbers, durations or dates.
+        ValueError
+            If the arrays are not one-dimensional, have different lengths or are
+            empty, if a value is NaN or infinite, or if a residual overflows.
+
+        Warns
+        -----
+        UserWarning
+            If fewer than ``2 / alpha - 1`` residuals leave a bound infinite. The
+            estimator is fitted only after the warning, so a warning turned into an
+            error leaves it as it was.
+        """
+        predictions = _real_vector(predictions, "predictions")
+        actuals = _real_vector(actuals, "actuals")
         if len(predictions) != len(actuals):
             raise ValueError(
                 f"predictions ({len(predictions)}) and actuals ({len(actuals)}) "
                 "must have same length"
             )
+        if len(predictions) == 0:
+            raise ValueError("fit needs at least one calibration residual, got none")
+        with np.errstate(over="ignore"):
+            residuals = actuals - predictions
+        if not np.all(np.isfinite(residuals)):
+            raise ValueError(
+                "actuals - predictions overflows float64; rescale the data before fitting"
+            )
 
-        self.residuals_ = actuals - predictions
+        n_cal = len(residuals)
+        lower_rank, upper_rank = _signed_conformal_ranks(n_cal, self.alpha)
+        if lower_rank == 0:  # the upper tail never has fewer ranks than the lower one
+            unbounded = (
+                "both bounds are infinite" if upper_rank == n_cal + 1 else "the lower bound is -inf"
+            )
+            warnings.warn(
+                f"{n_cal} calibration residuals are too few for alpha={self.alpha}: "
+                f"{unbounded}. Both bounds are finite from "
+                f"{_min_signed_calibration_size(self.alpha)} residuals.",
+                UserWarning,
+                stacklevel=2,
+            )
+        self.residuals_ = residuals
         return self
 
     def predict_interval(
@@ -1303,102 +1483,47 @@ class BootstrapUncertainty:
         predictions: ArrayLike,
     ) -> PredictionInterval:
         """
-        Construct bootstrap prediction intervals.
+        Construct prediction intervals from the calibration residuals.
 
         Parameters
         ----------
         predictions : np.ndarray
-            Point predictions
+            Point predictions, one-dimensional and finite
 
         Returns
         -------
         PredictionInterval
-            Bootstrap prediction intervals
+            ``predictions`` plus the residuals of ranks ``a`` and ``b``; see the
+            class Notes
 
-        Notes
-        -----
-        The draws are held at most 20,000,000 at a time (160 MB). A call with
-        more than ``20_000_000 / n_bootstrap`` predictions is computed in
-        blocks of predictions, which changes its random draws but not what
-        the intervals cover: see the Notes of the class.
+        Raises
+        ------
+        RuntimeError
+            If the estimator is not fitted.
+        TypeError
+            If ``predictions`` holds complex numbers, durations or dates.
+        ValueError
+            If ``predictions`` is not one-dimensional, or holds NaN or an infinity.
         """
         if self.residuals_ is None:
             raise RuntimeError("Estimator not fitted. Call fit() first.")
 
-        predictions = np.asarray(predictions)
-        rng = np.random.RandomState(self.random_state)
-        n_pred = len(predictions)
-
-        if self.n_bootstrap * n_pred <= _BOOTSTRAP_DRAW_BUDGET:
-            # One block: the draws, and so the bounds, of every earlier release.
-            lower, upper = self._interval_bounds(predictions, self.residuals_, rng)
-        else:
-            # Consecutive blocks of predictions, drawn in order from the same
-            # generator, so that no more than the budget of draws is held at
-            # once (one prediction's draws, if n_bootstrap alone exceeds it).
-            block_size = max(1, _BOOTSTRAP_DRAW_BUDGET // self.n_bootstrap)
-            lower = np.empty(n_pred, dtype=np.float64)
-            upper = np.empty(n_pred, dtype=np.float64)
-            for start in range(0, n_pred, block_size):
-                block = slice(start, start + block_size)
-                lower[block], upper[block] = self._interval_bounds(
-                    predictions[block], self.residuals_, rng
-                )
+        predictions = _real_vector(predictions, "predictions")
+        n_cal = len(self.residuals_)
+        lower_rank, upper_rank = _signed_conformal_ranks(n_cal, self.alpha)
+        # Two order statistics need a partition, not a sort.
+        finite = [rank - 1 for rank in (lower_rank, upper_rank) if 1 <= rank <= n_cal]
+        ordered = np.partition(self.residuals_, finite) if finite else self.residuals_
+        lower_offset = -np.inf if lower_rank == 0 else float(ordered[lower_rank - 1])
+        upper_offset = np.inf if upper_rank == n_cal + 1 else float(ordered[upper_rank - 1])
 
         return PredictionInterval(
             point=predictions,
-            lower=lower,
-            upper=upper,
+            lower=predictions + lower_offset,
+            upper=predictions + upper_offset,
             confidence=1 - self.alpha,
             method="bootstrap",
         )
-
-    def _interval_bounds(
-        self,
-        predictions: np.ndarray,
-        residuals: np.ndarray,
-        rng: np.random.RandomState,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Draw the residuals for one block of predictions and take the percentiles.
-
-        Parameters
-        ----------
-        predictions : np.ndarray
-            Point predictions of the block, shape (n,)
-        residuals : np.ndarray
-            Calibration residuals to draw from
-        rng : np.random.RandomState
-            Generator the draws are taken from: n values for the first draw
-            of every prediction, then n for the second, and so on
-
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray]
-            (lower, upper) bounds, each of shape (n,)
-        """
-        n_pred = len(predictions)
-        bootstrap_samples = np.zeros((self.n_bootstrap, n_pred))
-
-        for i in range(self.n_bootstrap):
-            # Sample residuals with replacement
-            sampled_residuals = rng.choice(residuals, size=n_pred, replace=True)
-            bootstrap_samples[i] = predictions + sampled_residuals
-
-        # Compute quantiles
-        lower_q = self.alpha / 2
-        upper_q = 1 - self.alpha / 2
-
-        # The draws are local to this call, so the percentiles reorder them in
-        # place and not in a copy of the whole array. An order statistic does
-        # not depend on the order it is found in: the bounds are unchanged.
-        lower: np.ndarray = np.percentile(
-            bootstrap_samples, lower_q * 100, axis=0, overwrite_input=True
-        )
-        upper: np.ndarray = np.percentile(
-            bootstrap_samples, upper_q * 100, axis=0, overwrite_input=True
-        )
-        return lower, upper
 
 
 def evaluate_interval_quality(
