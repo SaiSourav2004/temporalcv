@@ -32,13 +32,25 @@ def test_sliding_inner_scores_match_explicit_training_slices(size: int) -> None:
         stop = len(X) - 3 + fold - gap
         start = stop - size
         assert record["n_inner_splits"] == 3
-        assert len(record["results"]) == len(alphas)
-        for candidate in record["results"]:
+        assert [candidate["params"] for candidate in record["results"]] == [
+            {"alpha": alpha} for alpha in alphas
+        ]
+        means = []
+        for alpha, candidate in zip(alphas, record["results"], strict=True):
             expected = []
             for t in range(stop - 3, stop):
                 train = slice(start, t - gap)
-                model = Ridge(**candidate["params"]).fit(X[train], y[train])
+                model = Ridge(alpha=alpha).fit(X[train], y[train])
                 error = y[t] - model.predict(X[t : t + 1])[0]
                 expected.append(-(error**2))
             np.testing.assert_allclose(candidate["scores"], expected, atol=1e-12)
-        assert cv.best_params_per_fold_[fold]["alpha"] != alphas[0]
+            means.append(np.mean(expected))
+
+        # The winner is the best mean, and the outer score is its fit on the whole window.
+        best = alphas[int(np.argmax(means))]
+        assert best != alphas[0]
+        assert cv.best_params_per_fold_[fold] == {"alpha": best}
+        test_row = stop + gap
+        outer = Ridge(alpha=best).fit(X[start:stop], y[start:stop])
+        outer_error = y[test_row] - outer.predict(X[test_row : test_row + 1])[0]
+        assert cv.outer_scores_[fold] == pytest.approx(-(outer_error**2), abs=1e-12)

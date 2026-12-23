@@ -517,6 +517,44 @@ class TestNestedInnerSearch:
             "insufficient_inner_splits"
         ] * 3
 
+    @pytest.mark.parametrize(("size", "fitting"), [(4, 0), (5, 1), (6, 2), (7, 3)])
+    def test_sliding_window_at_the_boundary_with_a_gap_of_three(
+        self, size: int, fitting: int
+    ) -> None:
+        """Horizon 2 and extra_gap 1: a window of ``size`` rows holds ``size - 4`` inner folds.
+
+        Each inner fold needs one training row, the gap of 3 and one validation row, so the
+        boundary moves with the whole gap. Three folds are requested.
+        """
+        model = NestedWalkForwardCV(
+            estimator=Ridge(),
+            param_grid={"alpha": [0.01, 100.0]},
+            n_outer_splits=3,
+            n_inner_splits=3,
+            horizon=2,
+            extra_gap=1,
+            window_type="sliding",
+            window_size=size,
+        )
+        messages = _inner_cv_warnings(model, 200)
+
+        if fitting < 2:
+            assert (
+                messages
+                == [f"Inner CV has only {fitting} splits. Returning first parameter combination."]
+                * 3
+            )
+            return
+        if fitting < 3:
+            assert [m.split(":")[0] for m in messages] == [
+                f"Inner CV uses {fitting} of the 3 folds requested"
+            ] * 3
+            assert f"an outer training fold of {size} samples" in messages[0]
+            assert "minimum inner training rows=1)" in messages[0]
+        else:
+            assert messages == []
+        assert _inner_folds_scored(model) == [fitting] * 3
+
 
 class TestGapSensitivity:
     def test_a_gap_that_holds_fewer_folds_is_not_scored(self) -> None:

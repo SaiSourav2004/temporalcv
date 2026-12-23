@@ -2200,10 +2200,17 @@ class NestedWalkForwardCV:
     extra_gap : int, optional
         Additional gap beyond the horizon. Defaults to zero.
     window_type : {"expanding", "sliding"}, default="expanding"
-        Outer training window type. Within a sliding outer window, inner
-        training sets expand from its left edge, preserving the forecast gap.
+        Outer training window type. The inner folds always expand inside the
+        outer training fold and keep the gap ``horizon + extra_gap``. Within a
+        sliding window they start at its left edge, so the earliest of ``k``
+        inner folds trains on ``window_size - (horizon + extra_gap) - k`` rows,
+        and the search tunes for a sample smaller than the outer fit's: keep
+        ``n_inner_splits`` small against ``window_size``.
     window_size : int, optional
-        Window size for sliding window mode.
+        Training rows. Required for ``window_type="sliding"``, where every
+        outer training fold holds exactly ``window_size`` rows and an inner
+        fold needs one training row at least. With ``"expanding"``, the
+        minimum number of training rows of every outer and inner fold.
     scoring : str or callable, default="neg_mean_squared_error"
         Scoring metric. Strings map to sklearn scorers. Callables should have
         signature scorer(y_true, y_pred) -> float where higher is better.
@@ -2473,7 +2480,8 @@ class NestedWalkForwardCV:
                 f"Inner CV uses {n_actual_splits} of the {self.n_inner_splits} folds requested: "
                 f"an outer training fold of {len(X)} samples holds no more "
                 f"(horizon={self.horizon}, extra_gap={self.extra_gap}, "
-                f"window_size={self.window_size}). Reduce n_inner_splits or provide more data.",
+                f"minimum inner training rows={min_train}). Reduce n_inner_splits or the gap, "
+                f"or give the outer training folds more rows.",
                 UserWarning,
                 stacklevel=3,
             )

@@ -260,6 +260,11 @@ For the three tests delegated to arch, the scripts and their outputs are in
   With a 120-row sliding window and three requested inner folds, `NestedWalkForwardCV`
   previously scored zero folds and selected the first candidate. It now scores all three
   by expanding the inner training set within the outer window, keeping the forecast gap.
+  Every sliding fit with more than one candidate can therefore select another candidate, so
+  `best_params_`, the outer scores and the refitted model can differ from 2.5.0. The
+  docstring and `SPECIFICATION.md` §5.3 no longer say that `window_type` sets the window of
+  both loops, and the warning for an inner search on fewer folds than requested names the
+  minimum inner training rows instead of `window_size`.
 
 - **The regime indicators of a row used later rows, and nothing said so**
   ([#133](https://github.com/brandon-behring/temporalcv/issues/133); audit of 2026-12-08,
