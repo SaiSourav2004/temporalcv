@@ -122,16 +122,19 @@ Result from Giacomini-White test for conditional predictive ability.
 ```python
 @dataclass
 class GWTestResult:
-    statistic: float       # GW test statistic (T × R²)
+    statistic: float       # GW test statistic (n × R² at horizon 1)
     pvalue: float          # P-value from χ²(q)
     r_squared: float       # R² from auxiliary regression
-    n: int                 # Effective sample size
+    n: int                 # Observations that have all their instruments
     n_lags: int            # Number of lags (τ)
-    q: int                 # Degrees of freedom (1 + n_lags)
+    q: int                 # Degrees of freedom: 1 + n_lags, less collinear products
     loss: str              # Loss function ("squared" or "absolute")
     alternative: str       # Alternative hypothesis
-    mean_loss_diff: float  # Mean loss differential
+    mean_loss_diff: float  # Mean loss differential of the n periods tested
+    horizon: int = 1       # Forecast horizon of the errors (new in 2.6.0)
 ```
+
+`SCHEMA_VERSION` is 2 since 2.6.0, when `horizon` was added as the last field.
 
 **Properties**:
 
@@ -141,7 +144,8 @@ class GWTestResult:
 | `significant_at_01` | `bool` | Is p-value < 0.01? |
 | `conditional_predictability` | `bool` | Alias for `significant_at_05` |
 
-**String representation**: `GW(τ): statistic (p=pvalue, R²=value)` with significance stars
+**String representation**: `GW(τ): statistic (p=pvalue, R²=value)` with significance stars;
+`GW(τ, h=horizon)` at a horizon above 1
 
 **Key Distinction from DM Test**:
 
@@ -399,6 +403,8 @@ def gw_test(
     n_lags: int = 1,
     loss: Literal["squared", "absolute"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
+    *,
+    horizon: int = 1,
 ) -> GWTestResult
 ```
 
@@ -411,10 +417,16 @@ def gw_test(
 | `n_lags` | `int` | `1` | Lags in conditioning set (1-10) |
 | `loss` | `str` | `"squared"` | Loss function: `"squared"` or `"absolute"` |
 | `alternative` | `str` | `"two-sided"` | `"two-sided"`, `"less"`, or `"greater"` |
+| `horizon` | `int` | `1` | Forecast horizon of the errors. Keyword-only. New in 2.6.0 |
 
 **Returns**: `GWTestResult`
 
-**Raises**: `ValueError` if fewer than 50 effective samples (after lag adjustment)
+**Raises**: `ValueError` if fewer than 50 observations have all their instruments (the first
+`horizon + n_lags − 1` periods have none), if `n − (horizon − 1)` is below `10 · (n_lags + 1)`,
+if `horizon` is not below the number of observations that have all their instruments, if
+`n_lags` or `horizon` is not a whole number in its range, or if a loss is not finite;
+`TypeError` if `n_lags` or `horizon` is not a number; `numpy.linalg.LinAlgError` if a
+decomposition of the products fails (2.5.0 returned a p-value of 1.0 with a warning)
 
 **Alternative hypotheses**:
 - `"two-sided"`: Conditional predictive ability differs
@@ -432,8 +444,59 @@ def gw_test(
 
 The constant is one of the instruments, so a difference in average loss alone also rejects.
 The statistic is a Wald test and has no direction: `"less"` and `"greater"` halve the p-value
-when the mean loss differential has the stated sign, as a heuristic. The test is valid for
-one-step forecasts only.
+when the mean loss differential of the periods tested has the stated sign, as a heuristic.
+
+**Degrees of freedom.** A product of instruments and loss differential that is a combination
+of the others in the sample (instruments that are collinear, or a lagged differential that is
+zero in every period where the differential is not) is left out, with a warning: the
+statistic has one degree of freedom for each product that varies, and `q` says how many.
+
+**Precision.** Each error is taken as known to one unit in its last place, as in `dm_test`. A
+period whose loss differential is within that precision of zero counts as zero, as a response,
+as an instrument and in the mean; where every period tested is such a period, the result is
+that of identical errors (statistic 0, p-value 1.0, `q` 0) with a warning.
+
+**Errors of multi-step forecasts.** For forecasts made `h` periods ahead, pass `horizon=h`.
+Two things then change, as in section 3.3 of Giacomini and White's working paper (April 2003):
+
+- The instruments are the loss differentials known when the forecast was made,
+  `d_{t−h}, …, d_{t−h−n_lags+1}`, and not `d_{t−1}`, which is not known then.
+- The products of instruments and loss differential are correlated up to lag `h − 1` when the
+  hypothesis holds. The statistic is `n · Z̄′ Ω⁻¹ Z̄`, where `Ω` adds the autocovariances of the
+  products up to that lag, each with weight one (the paper's equation (8)). With unit weights
+  `Ω` need not be positive definite on the products that vary: the function then warns and
+  uses Bartlett weights `1 − j/h` for that call.
+
+The test needs ten periods for each coefficient among the `n − (horizon − 1)` periods that the
+horizon leaves, and a horizon below the number of periods tested.
+
+At `horizon=1` this is `n · R²`, and the statistic and the two-sided p-value of 2.5.0 do not
+change, except where products are collinear in the sample, where the losses differ only in
+their last digits, and where 2.5.0 lost products in the unit of the errors: below the cutoff
+of its least-squares routine, below the smallest float, or beyond the largest. For one data
+set the statistic was 12.757033 in the unit of the errors and 12.121949 with the errors
+multiplied by 1e-8; it is now 12.757033 in both. `mean_loss_diff` no longer includes the
+first `n_lags` periods, and the one-sided p-values follow the sign of the mean, also where
+it is below the smallest float, unless the mean is within its precision of zero: then both
+are 1.0.
+
+Rejection rates at the 5% level when the hypothesis holds (`n_lags=1`, squared loss, errors
+that are moving averages of order `h − 1`; 10,000 samples per cell;
+`docs/audits/evidence_2.6.0/gw_multistep`):
+
+| h | n = 100 | n = 250 | n = 500 | n = 2,000 | The same errors without `horizon` |
+|---|---|---|---|---|---|
+| 1 | 0.040 | 0.045 | 0.051 | not run | the same call |
+| 2 | 0.033 | 0.039 | 0.044 | 0.047 | 0.296 to 1.000 |
+| 4 | 0.020 | 0.032 | 0.043 | 0.049 | 0.933 to 1.000 |
+| 8 | 0.012 | 0.026 | 0.035 | 0.042 | 0.996 to 1.000 |
+| 12 | 0.015 | 0.015 | 0.025 | 0.042 | 0.999 to 1.000 |
+
+With few observations for each step of the horizon the test rejects less often than its
+level, and it has less power than at one step. In a design in which the loss differential is
+predictable (the variance of one model's errors changes in regimes of mean length 50) it
+rejected in 23% of samples of 500 observations at h = 4, and in 55% at h = 1. Only
+`n_lags=1` was simulated.
 
 **Example**:
 
@@ -456,6 +519,9 @@ if gw_result.conditional_predictability:
 # Using multiple lags
 gw_result_3lag = gw_test(model_errors, baseline_errors, n_lags=3)
 print(f"3-lag R²: {gw_result_3lag.r_squared:.3f}")
+
+# Errors of four-step forecasts: name the horizon
+gw_result_h4 = gw_test(model_errors, baseline_errors, horizon=4)
 ```
 
 **When to Use GW vs DM**:
@@ -926,3 +992,5 @@ else:
 - Lobato, I.N. (2001). "Testing That a Dependent Process Is Uncorrelated." *Journal of the American Statistical Association*, 96(455), 1066-1076. [DOI: 10.1198/016214501753208726](https://doi.org/10.1198/016214501753208726)
 
 - Giacomini, R. & White, H. (2006). "Tests of Conditional Predictive Ability." *Econometrica*, 74(6), 1545-1578. [DOI: 10.1111/j.1468-0262.2006.00718.x](https://doi.org/10.1111/j.1468-0262.2006.00718.x)
+
+- Giacomini, R. & White, H. (2003). "Tests of Conditional Predictive Ability." Working paper, University of California, San Diego, April 2003. Sections 3.2 to 3.4 and Table 1 were read for the multi-step `gw_test`; its section and equation numbers are those cited on this page.

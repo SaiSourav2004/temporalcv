@@ -147,7 +147,7 @@ result.details = {
 
 1. **Computationally expensive**: n_shuffles × n_cv_splits model fits required
 2. **Cannot tell honest signal from leakage**: both HALT
-3. **Block permutation heuristics**: Block size n^(1/3) is rule of thumb
+3. **Block permutation heuristics**: Block size n^(1/3), rounded, is a rule of thumb
 4. **IID permutation**: its p-value assumes exchangeable observations, and a persistent series is not exchangeable
 
 ### When NOT to Use
@@ -239,7 +239,7 @@ if report.status == "HALT":
 
 - `alpha=0.05`: Conventional significance level
 - `threshold=0.05`: Conservative improvement threshold
-- `block_size=n^(1/3)`: Kunsch (1989) rule of thumb
+- `block_size=n^(1/3)`: the order of the block bootstrap's length (Kunsch 1989), with the constant 1
 
 ---
 

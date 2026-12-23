@@ -1,0 +1,9 @@
+sha256 of the statistical_tests.py that was imported: ee5ea492aed5322d
+n=   250 h=  1 n_lags= 1:     0.285 ms
+n=  1000 h=  1 n_lags= 1:     0.353 ms
+n=   250 h=  4 n_lags= 1:     0.524 ms
+n=  1000 h=  4 n_lags= 1:     0.710 ms
+n=  2000 h= 12 n_lags= 1:     1.577 ms
+n=  2000 h= 12 n_lags=10:     7.914 ms
+n= 10000 h= 30 n_lags=10:    87.504 ms
+n= 10000 h=100 n_lags= 1:    32.298 ms

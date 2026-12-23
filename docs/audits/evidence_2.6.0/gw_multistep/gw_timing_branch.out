@@ -1,0 +1,10 @@
+sha256 of the statistical_tests.py that was imported: e23586541426975a
+n=   250 h=  1 n_lags= 1:     0.284 ms
+n=  1000 h=  1 n_lags= 1:     0.351 ms
+n=   250 h=  4 n_lags= 1:     0.549 ms
+n=  1000 h=  4 n_lags= 1:     0.673 ms
+n=  2000 h= 12 n_lags= 1:     0.830 ms
+n=  2000 h= 12 n_lags=10:     3.952 ms
+n= 10000 h= 30 n_lags=10:    20.891 ms
+n= 10000 h=100 n_lags= 1:     2.108 ms
+ten values repeated, n=10000 h=2 n_lags=10, absolute loss:   404.882 ms

@@ -1,0 +1,36 @@
+sha256 of the changepoint.py that was imported: 41d6a864bfa1308e
+
+variance
+1. One series (seed 133): changepoints found on the first L rows
+  whole series: [60]
+  first L with a changepoint within 2 rows of 60: 67
+  prefixes with a changepoint the whole series does not have: 1 of 101
+    L =  67: [59]
+2. 200 series: indicators of row t, whole series against rows 0 to t
+    indicator              mean rows of 101  series with one
+    is_regime_change                   3.98            0.995
+    periods_since_change               7.25            1.000
+    regime_labels                      0.02            0.015
+3. 200 series: rows whose indicators change when the later rows change
+    train_size  with train_size, at most  without, mean  of them training rows
+            40                         0            0.0                    0.0
+            70                         0          117.6                   68.6
+           100                         0          118.8                   99.0
+
+pelt
+1. One series (seed 133): changepoints found on the first L rows
+  whole series: [60]
+  first L with a changepoint within 2 rows of 60: 62
+  prefixes with a changepoint the whole series does not have: 2 of 101
+    L =  62: [58]
+    L =  63: [59]
+2. 200 series: indicators of row t, whole series against rows 0 to t
+    indicator              mean rows of 101  series with one
+    is_regime_change                   2.01            0.670
+    periods_since_change              10.99            1.000
+    regime_labels                      7.18            0.605
+3. 200 series: rows whose indicators change when the later rows change
+    train_size  with train_size, at most  without, mean  of them training rows
+            40                         0           11.9                    3.9
+            70                         0          115.6                   66.9
+           100                         0          112.7                   93.6

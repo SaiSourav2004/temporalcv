@@ -27,6 +27,40 @@ For the three tests delegated to arch, the scripts and their outputs are in
   loads without the new field: reading it, or printing the result, raises `AttributeError`.
 - **`pp_test(bandwidth=...)`**, the number of lags of the long-run variance. The default is arch's,
   `12 · (n / 100)^(1/4)` rounded up. `StationarityTestResult.lags_used` reports it (it was 0).
+- **`gw_test(horizon=...)` and `GWTestResult.horizon`**, for the errors of forecasts made `h`
+  periods ahead ([#124](https://github.com/brandon-behring/temporalcv/issues/124)). The
+  instruments are the loss differentials known when the forecast was made,
+  `d_{t−h}, …, d_{t−h−n_lags+1}`. The covariance of the products of instruments and loss
+  differential adds their autocovariances up to lag `h − 1`, each with weight one: equation (8)
+  of Giacomini and White's working paper of April 2003. Where that matrix is not positive
+  definite, the function warns and uses Bartlett weights `1 − j/h` for that call. That choice,
+  and the statistic to within `2⁻³⁰` of its size, are those of exact arithmetic on the loss
+  differentials as the test forms them, along the directions of the products that floating
+  point keeps: where a bound on the rounding of the floating-point computation does not show
+  them, they are computed in exact arithmetic, on integers formed from the significands and
+  powers of two of the loss differentials. Where a direction is left out, floating point
+  chooses the directions in coordinates that every exact change of the unit of the errors
+  shares, so that the errors times 2, 3 or 7 give the same statistic. A statistic below
+  `2⁻¹⁰²²` is the float nearest to it, and one beyond the largest float is infinity, with a
+  warning. `horizon` is
+  keyword-only, as ADR 0003 asks of new parameters; its default of 1 gives the numbers of
+  2.5.0. `GWTestResult.SCHEMA_VERSION` is 2, and `to_dict()` has the new key. It is the last
+  field of the dataclass, with the default 1. A result pickled by 2.5.0 loads without the new
+  field: reading it, printing or comparing the result, or calling `to_dict()` raises
+  `AttributeError`.
+
+- **`block_length="politis_white"` in `moving_block_bootstrap`, `bootstrap_ci_mean` and
+  `bootstrap_ci_mae`, and `bootstrap_block_length="politis_white"` in `gate_signal_verification`,
+  `predictive_signal_test` and `gate_synthetic_ar1`** (#135; audit of 2026-12-08, 04 STAT-21 and
+  12 LIT-06). The block length is estimated from the data by the rule of Politis and White (2004),
+  as Patton, Politis and White (2009) correct it, for the variance of a mean; for the MAE, on the
+  absolute errors. It agrees with the authors' R code to a relative 1.5e-14 on 14 series. For the
+  mean of an AR(1) series of 200 rows the 95% interval covers 79.3% at coefficient 0.9, against
+  61.4% with the default block length of 5 rows; 85.1% against 71.0% with 800 rows; and as the
+  default does at 0 and 0.5 (1,000 series each, `docs/audits/evidence_2.6.0/block_length/`). The
+  interval of `bootstrap_ci_mae`, which the gates use, covers the MAE of the same series at 0.9 in
+  81.8% against 74.0% with 200 rows, and in 89.5% against 84.0% with 800. The
+  default stays `"auto"`, `floor(n ** (1/3))`, until a major version.
 
 ### Changed
 
@@ -88,6 +122,24 @@ For the three tests delegated to arch, the scripts and their outputs are in
     where its square overflowed: for errors of 0 and then 29 of 1e105, against zeros, no
     block was flagged, and at 1e154 the block scores were `nan`. The first block is now
     flagged at both sizes, as it is for errors of 0 and then 29 of 1.
+- **`gw_test`: `n_lags` must be a whole number, and a loss that is not finite raises.**
+  `2.0` and NumPy integers are accepted and become an `int` (2.5.0 raised `TypeError` for
+  `2.0`, and `OverflowError` for `np.int8(2)` with 200 observations). `2.5` raises
+  `ValueError`; a string, `True` or `False` raises `TypeError` naming `n_lags` (2.5.0 took
+  `True` for 1). Errors that are infinite, or whose squares overflow, raise `ValueError`;
+  2.5.0 returned `nan` with a p-value of 1.0 and a warning about a singular instrument matrix.
+- **`gw_test`: a decomposition that fails raises `numpy.linalg.LinAlgError`.** Release 2.5.0
+  caught that error of its least-squares routine, which does not fail on singular matrices,
+  and returned a p-value of 1.0 with a warning of a singular instrument matrix.
+- **`gw_test`: losses that differ only in their last digits are equal losses.** A period
+  whose loss differential is within the precision of the losses of zero (each error taken as
+  known to one unit in its last place, as in `dm_test`) counts as zero, as a response, as an
+  instrument and in the mean. Where every period tested is such a period, the result is that of
+  identical errors, a statistic of 0 and a p-value of 1.0, with a warning. Release 2.5.0
+  computed the statistic from the rounding: of 2,000 pairs of 200 standard normal errors,
+  the second moved by up to two units in its last place, 23 were rejected at the 5% level.
+  A constant differential that is not zero is unchanged: its statistic is the number of
+  observations, written with rounding in its last digits or not.
 
 - **`spa_test`, `reality_check_test` and `pp_test` raise `ImportError` without arch.** The message
   names the extra. They have no in-house fallback: a fallback would be a second implementation
@@ -190,6 +242,17 @@ For the three tests delegated to arch, the scripts and their outputs are in
   - Unchanged: fold 0 gets no prediction, so `n_splits=5` gives 4 folds; and the last fold takes
     the rows that remain (`test_size=10` on 100 rows gives folds of 10, 10, 10 and 60 rows).
 
+- **`moving_block_bootstrap`, `bootstrap_ci_mean` and `bootstrap_ci_mae` raise `ValueError` for
+  every `block_length` that is neither an integer nor a known keyword**, naming the keywords, as the
+  other options of the library do (#94). Release 2.5.0 raised `TypeError` for `5.5` or `"optimal"`:
+  the error is also a `TypeError`, so that code catching either goes on working. It took `True`
+  for a block length of 1 and refused a NumPy integer such as `np.int64(10)`, which is now a block
+  length; a NumPy duration, which NumPy counts among its integers, raises.
+- **`moving_block_bootstrap`, `bootstrap_ci_mean` and `bootstrap_ci_mae` raise `TypeError` for
+  data of complex numbers, durations or dates.** Release 2.5.0 cast them to floats: a complex
+  number lost its imaginary part, with only a `ComplexWarning`; a duration became a count of its
+  unit, and a date a count of its unit since 1970.
+
 ### Fixed
 
 - **Sliding nested cross-validation tunes the model in each outer window**
@@ -198,6 +261,29 @@ For the three tests delegated to arch, the scripts and their outputs are in
   previously scored zero folds and selected the first candidate. It now scores all three
   by expanding the inner training set within the outer window, keeping the forecast gap.
 
+- **The regime indicators of a row used later rows, and nothing said so**
+  ([#133](https://github.com/brandon-behring/temporalcv/issues/133); audit of 2026-12-08,
+  05 CVG-14). Both changepoint detectors find a changepoint with the rows after it, and
+  `classify_regimes_from_changepoints` labels each segment by statistics of all its rows,
+  against thresholds taken across all segments. On 200 series of 120 rows with a level shift
+  at row 60, `periods_since_change` from a detection on the whole series differed from the
+  value known at each row on 7.25 of 101 rows on average (10.99 with PELT), and PELT's labels
+  on 7.18. Changepoints from the training rows did not suffice: replacing the rows after the
+  first 70 changed the labels of 68.6 of the 70 training rows on average. The new keyword
+  `train_size` of `create_regime_indicators` and `classify_regimes_from_changepoints` takes
+  the labels from the training rows alone and gives every later row the last training label;
+  a changepoint at or after `train_size` raises `ValueError`. With it no indicator of any row
+  changed. The default is unchanged, and the docstrings now say that detection is offline
+  (`docs/audits/evidence_2.6.0/regime_indicators/`).
+
+- **The default block length of the block bootstrap was called optimal** (#135; 04 STAT-21, 12
+  LIT-06). `n ** (1/3)` is the order at which the block length that minimizes the mean squared
+  error of a bootstrap variance grows (Kunsch 1989; Hall, Horowitz and Jing 1995); the constant
+  that makes it optimal grows with the persistence of the data. `compute_block_length`, the
+  module of `moving_block_bootstrap`, the gates, `MovingBlockBootstrap` and `SPECIFICATION.md`
+  tagged `floor(n ** (1/3))` "[T1] optimal" and credited it to Politis and Romano (1994), who did
+  not give it. The order is now [T1] and its constant 1 [T3], and the documentation says that the
+  default is too short for persistent data. The numbers do not change.
 - **The quadratic spectral kernel weighs every lag**
   ([#89](https://github.com/brandon-behring/temporalcv/issues/89); audit of 2026-12-08).
   `long_run_covariance`, `newey_west_se` and `newey_west_covariance` with
@@ -308,6 +394,70 @@ For the three tests delegated to arch, the scripts and their outputs are in
   to 1e-10 and the p-value to an absolute 1e-15 on the 270 rows where R's variance estimate
   is positive. Release 2.5.0 met that at `h = 1` only: at `h = 8` it differed from R by up
   to 3.46 in the statistic and 0.11 in the p-value.
+- **`gw_test` on the errors of multi-step forecasts rejected a true hypothesis in most samples**
+  ([#124](https://github.com/brandon-behring/temporalcv/issues/124); audit of 2026-12-08, C04
+  STAT-03, 16 E3). Release 2.5.0 had no horizon. It took every error for a one-step error,
+  used as instrument the loss differential one period back, which is not known when an
+  `h`-step forecast is made, and ignored the correlation of the products up to lag `h − 1`.
+  Rejection rates at the 5% level when the hypothesis holds, on the audit's design (two
+  independent moving averages of order 3 in two designs, squared loss, `n_lags=1`; 10,000
+  samples per cell):
+
+  | n | 2.5.0 | `horizon=4` |
+  |---|---|---|
+  | 100 | 0.876 to 0.933 | 0.020 to 0.023 |
+  | 250 | 0.999 to 1.000 | 0.032 to 0.034 |
+  | 500 | 1.000 | 0.039 to 0.043 |
+  | 2,000 | 1.000 | 0.048 to 0.049 |
+
+  The test is conservative where there are few observations for each step of the horizon
+  (0.012 at `h = 8` and 0.015 at `h = 12` with 100 observations), and it has less power than
+  at one step. Called without `horizon`, the function returns the statistic and p-value of
+  2.5.0, except in the cases of the entries below. `n_lags` needs ten periods for each
+  coefficient among the `n − (horizon − 1)` periods that the horizon leaves (the rule of
+  2.5.0 at `h = 1`), and `horizon` must be below the number of periods tested.
+- **`gw_test`: products that vary in fewer directions than there are instruments.** Where a
+  product of instruments and loss differential is a combination of the others in the sample
+  (the instruments are collinear, or a lagged differential is zero in every period where the
+  differential is not), it is left out, the statistic has one degree of freedom fewer, and
+  the function warns; `GWTestResult.q` is the number of products that vary (0 where the loss
+  differential is zero in every period tested, where 2.5.0 gave `1 + n_lags`). Release 2.5.0
+  compared the statistic with χ²(1 + `n_lags`) in every case: for the differential
+  `[0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1]` repeated five times, whose lagged product is zero in
+  every period, the statistic 5 had a p-value of 0.0821 and now has 0.0253; for a constant
+  differential over 80 periods, 7.0e-18 and now 6.2e-19.
+- **`gw_test`: the mean and the direction are those of the periods tested.** The first
+  `n_lags` periods (at a horizon above 1, `horizon + n_lags − 1`) are instruments only.
+  Release 2.5.0 took `mean_loss_diff`, and the direction of the `"less"` and `"greater"`
+  alternatives, from every period: for four differentials of 100 and then 100 of −1, with
+  `n_lags=4`, it reported a mean of 2.88 and gave `"greater"` a p-value of 2.6e-20, though
+  every period tested favours model 1. The mean is now −1.0, and `"less"` has that p-value.
+  `mean_loss_diff` changes for any data, by the first `n_lags` periods, and a period whose
+  differential is within the precision of the losses of zero counts as zero in it. A mean
+  within its own precision of zero (the mean of the uncertainties of the differentials that
+  count, and its rounding) has no direction, and both one-sided alternatives return 1.0.
+  With squared loss, for errors of −0.891, −0.455 and −0.992 twenty times against −0.992,
+  −0.891 and −0.455, after a first period that is an instrument only, the mean of the periods
+  tested is exactly zero, and computed it is a rounding, −2.8e-17. Release 2.5.0 gave
+  `"greater"` a p-value of 3.4e-13, from the mean of all periods, 0.0031; both alternatives
+  now return 1.0.
+- **`gw_test` in small or large units.** For one data set 2.5.0 returned a statistic of
+  12.757033 in the unit of the errors, and 12.121949 with the errors multiplied by 1e-8: the
+  products of the second instrument, of the order of 1e-32, fell below the cutoff of its
+  least-squares routine, and the statistic was that of the constant alone. With the errors
+  multiplied by 1e-170 it returned 0.0 with a p-value of 1.0 (their squares vanish), and at
+  1e80 `nan`. The loss differential of each period is now formed from that period's errors
+  divided by the power of two above the larger of them, and kept with that power, so that a
+  period of large errors sets no unit in which the others vanish or lose their precision.
+  Each column of products is formed relative to its largest product, from the values of its
+  factors and their powers of two, and the mean relative to the largest differential. The statistic
+  is 12.757033 in each of these units, and a power of two as the factor changes no bit of it.
+  Where the mean may be below `2⁻¹⁰²¹`, `mean_loss_diff` is the exact mean of the loss
+  differentials as the test forms them (each rounded in the unit of its period) rounded once,
+  below the smallest normal float a subnormal float or a zero of its sign, and the one-sided
+  alternatives take the sign of the mean before that rounding: for 61 squared errors of 2⁻⁵³⁸
+  against zeros, 2.5.0 returned a statistic of 0.0 with p-values of 1.0, and `"greater"` now
+  has 4.7e-15.
 - **`gate_suspicious_improvement` allows for the persistence of the series when it is given the
   series, and `run_gates_stratified` does so in each regime**
   ([#113](https://github.com/brandon-behring/temporalcv/issues/113); audit of 2026-12-08, C05 CVG-09). The gate HALTs a model more than 20% better

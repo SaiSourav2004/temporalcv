@@ -1,0 +1,12 @@
+sha256 of the statistical_tests.py that was imported: e23586541426975a
+design         calls  settled in floating point (Bartlett weights)  exact
+normal           788       788 (  23)                                  0
+cancelling       758       540 ( 224)                                218
+near constant    784       250 (   4)                                534
+alternating      783       291 ( 228)                                492
+heavy            793       793 (  53)                                  0
+left out,   67: Insufficient samples for reliable GW test after lag adjustment. Need >
+left out,   27: no product varies
+largest relative error of a settled statistic: 3.445e-12 (allowed 9.313e-10)
+largest relative error of a settled R-squared: 1.362e-14
+settled with other weights, or a statistic beyond 2**-30: 0
