@@ -2554,47 +2554,47 @@ class TestMultiHorizonResult:
         assert "✓" in md  # Significant marker
 
 
+def _by_horizon(
+    rng: np.random.Generator, scale: float, horizons: tuple[int, ...], n: int = 100
+) -> dict[int, np.ndarray]:
+    """Errors of one model at each horizon, drawn separately for each."""
+    return {h: rng.normal(0, scale, n) for h in horizons}
+
+
 class TestCompareHorizons:
     """Tests for compare_horizons function."""
 
     def test_basic_comparison(self) -> None:
         """Should compare models across multiple horizons."""
         rng = np.random.default_rng(42)
-        n = 100
 
         # Model 1 better than model 2
-        errors_1 = rng.normal(0, 0.5, n)
-        errors_2 = rng.normal(0, 1.5, n)
+        errors_1 = _by_horizon(rng, 0.5, (1, 2, 4))
+        errors_2 = _by_horizon(rng, 1.5, (1, 2, 4))
 
-        result = compare_horizons(
-            errors_1,
-            errors_2,
-            horizons=(1, 2, 4),
-        )
+        result = compare_horizons(errors_1, errors_2)
 
         assert isinstance(result, MultiHorizonResult)
         assert result.horizons == (1, 2, 4)
         assert len(result.dm_results) == 3
 
     def test_default_horizons(self) -> None:
-        """Default horizons should be (1, 2, 3, 4)."""
+        """By default the horizons of the mappings, in increasing order."""
         rng = np.random.default_rng(42)
-        n = 100
 
-        errors_1 = rng.normal(0, 0.5, n)
-        errors_2 = rng.normal(0, 1.5, n)
+        errors_1 = _by_horizon(rng, 0.5, (4, 1, 2))
+        errors_2 = _by_horizon(rng, 1.5, (2, 4, 1))
 
         result = compare_horizons(errors_1, errors_2)
 
-        assert result.horizons == (1, 2, 3, 4)
+        assert result.horizons == (1, 2, 4)
 
     def test_different_horizons_different_results(self) -> None:
         """Different horizons should have different HAC bandwidths."""
         rng = np.random.default_rng(42)
-        n = 100
 
-        errors_1 = rng.normal(0, 0.5, n)
-        errors_2 = rng.normal(0, 1.5, n)
+        errors_1 = _by_horizon(rng, 0.5, (1, 4, 8))
+        errors_2 = _by_horizon(rng, 1.5, (1, 4, 8))
 
         result = compare_horizons(errors_1, errors_2, horizons=(1, 4, 8))
 
@@ -2728,46 +2728,170 @@ class TestCompareHorizons:
         rng = np.random.default_rng(42)
         n = 150
 
-        # Model 1 clearly better at h=1, similar at h=8
-        errors_1 = rng.normal(0, 0.3, n)
-        errors_2 = rng.normal(0, 1.5, n)
+        # Model 1 clearly better at every horizon
+        errors_1 = _by_horizon(rng, 0.3, (1, 2, 4, 8), n)
+        errors_2 = _by_horizon(rng, 1.5, (1, 2, 4, 8), n)
 
-        result = compare_horizons(
-            errors_1,
-            errors_2,
-            horizons=(1, 2, 4, 8),
-            alternative="less",
-        )
+        result = compare_horizons(errors_1, errors_2, alternative="less")
 
         # With such a clear difference, all horizons should be significant
         # but pattern can still be analyzed
         assert result.degradation_pattern in ["consistent", "degrading"]
 
     def test_n_per_horizon_tracked(self) -> None:
-        """Should track sample size per horizon."""
+        """The sample size of each horizon, which can differ: fewer origins reach far."""
         rng = np.random.default_rng(42)
-        n = 100
 
-        errors_1 = rng.normal(0, 0.5, n)
-        errors_2 = rng.normal(0, 1.5, n)
+        errors_1 = {1: rng.normal(0, 0.5, 100), 4: rng.normal(0, 0.5, 97)}
+        errors_2 = {1: rng.normal(0, 1.5, 100), 4: rng.normal(0, 1.5, 97)}
 
-        result = compare_horizons(errors_1, errors_2, horizons=(1, 4))
+        result = compare_horizons(errors_1, errors_2)
 
-        assert result.n_per_horizon[1] == n
-        assert result.n_per_horizon[4] == n
+        assert result.n_per_horizon == {1: 100, 4: 97}
 
     def test_list_horizons_converted_to_tuple(self) -> None:
         """List horizons should be converted to tuple."""
         rng = np.random.default_rng(42)
-        n = 100
 
-        errors_1 = rng.normal(0, 0.5, n)
-        errors_2 = rng.normal(0, 1.5, n)
+        errors_1 = _by_horizon(rng, 0.5, (1, 2, 4))
+        errors_2 = _by_horizon(rng, 1.5, (1, 2, 4))
 
         result = compare_horizons(errors_1, errors_2, horizons=[1, 2, 4])
 
         assert isinstance(result.horizons, tuple)
         assert result.horizons == (1, 2, 4)
+
+
+class TestCompareHorizonsErrorsOfEachHorizon:
+    """#118: the result at each horizon is the DM test on the errors of that horizon."""
+
+    @pytest.mark.parametrize("loss", ["squared", "absolute"])
+    @pytest.mark.parametrize("alternative", ["two-sided", "less", "greater"])
+    @pytest.mark.parametrize("variance_method", ["hac", "self_normalized"])
+    def test_each_horizon_is_dm_test_on_its_errors(
+        self, loss: str, alternative: str, variance_method: str
+    ) -> None:
+        rng = np.random.default_rng(118)
+        errors_1 = {h: rng.normal(0, 1.0 + 0.1 * h, 120 - h) for h in (1, 3, 6)}
+        errors_2 = {h: rng.normal(0, 1.4, 120 - h) for h in (1, 3, 6)}
+
+        result = compare_horizons(
+            errors_1,
+            errors_2,
+            loss=loss,  # type: ignore[arg-type]
+            alternative=alternative,  # type: ignore[arg-type]
+            variance_method=variance_method,  # type: ignore[arg-type]
+        )
+
+        for h in (1, 3, 6):
+            alone = dm_test(
+                errors_1[h],
+                errors_2[h],
+                h=h,
+                loss=loss,  # type: ignore[arg-type]
+                alternative=alternative,  # type: ignore[arg-type]
+                variance_method=variance_method,  # type: ignore[arg-type]
+            )
+            assert result.dm_results[h].statistic == alone.statistic
+            assert result.dm_results[h].pvalue == alone.pvalue
+            assert result.dm_results[h].h == h
+
+    def test_different_errors_give_different_tests(self) -> None:
+        """The audit's case: one pair at every horizon gave p-values that only the bandwidth
+        moved. With the errors of each horizon, each test reads its own errors."""
+        rng = np.random.default_rng(7)
+        errors_1 = _by_horizon(rng, 0.9, (1, 2))
+        errors_2 = _by_horizon(rng, 1.0, (1, 2))
+        swapped = {1: errors_1[2], 2: errors_1[1]}
+
+        first = compare_horizons(errors_1, errors_2)
+        second = compare_horizons(swapped, errors_2)
+
+        assert first.dm_results[1].statistic != second.dm_results[1].statistic
+
+    @pytest.mark.parametrize("horizons", [(1, 2, 4, 8, 12), (1, 4), None])
+    def test_one_pair_for_several_horizons_or_none_raises(
+        self, horizons: tuple[int, ...] | None
+    ) -> None:
+        """One pair of arrays is the errors of one horizon (2.5.0 tested it at every h)."""
+        rng = np.random.default_rng(42)
+        errors_1, errors_2 = rng.normal(0, 0.5, 100), rng.normal(0, 1.5, 100)
+
+        with pytest.raises(ValueError, match="one array each, the errors of one horizon"):
+            compare_horizons(errors_1, errors_2, horizons=horizons)
+
+    def test_one_pair_for_one_horizon_is_dm_test(self) -> None:
+        rng = np.random.default_rng(42)
+        errors_1, errors_2 = rng.normal(0, 0.5, 100), rng.normal(0, 1.5, 100)
+
+        result = compare_horizons(errors_1, errors_2, horizons=(4,))
+
+        assert result.horizons == (4,)
+        assert result.dm_results[4].pvalue == dm_test(errors_1, errors_2, h=4).pvalue
+
+    def test_a_mapping_and_an_array_raise(self) -> None:
+        rng = np.random.default_rng(42)
+        with pytest.raises(TypeError, match="map horizons to errors"):
+            compare_horizons(_by_horizon(rng, 0.5, (1, 2)), rng.normal(0, 1.5, 100))
+
+    def test_mappings_of_different_horizons_raise(self) -> None:
+        rng = np.random.default_rng(42)
+        with pytest.raises(ValueError, match=r"horizons \[1, 2\] and those of 'errors_2' \[1, 4\]"):
+            compare_horizons(_by_horizon(rng, 0.5, (1, 2)), _by_horizon(rng, 1.5, (1, 4)))
+
+    def test_horizons_select_and_order(self) -> None:
+        rng = np.random.default_rng(42)
+        errors_1 = _by_horizon(rng, 0.5, (1, 2, 4))
+        errors_2 = _by_horizon(rng, 1.5, (1, 2, 4))
+
+        result = compare_horizons(errors_1, errors_2, horizons=(4, 1))
+
+        assert result.horizons == (4, 1)
+        assert list(result.dm_results) == [4, 1]
+
+    def test_a_horizon_the_mappings_lack_raises(self) -> None:
+        rng = np.random.default_rng(42)
+        with pytest.raises(ValueError, match=r"horizons \[8\] are not among"):
+            compare_horizons(
+                _by_horizon(rng, 0.5, (1, 2)), _by_horizon(rng, 1.5, (1, 2)), horizons=(1, 8)
+            )
+
+    def test_a_horizon_named_twice_raises(self) -> None:
+        rng = np.random.default_rng(42)
+        with pytest.raises(ValueError, match="names a horizon twice"):
+            compare_horizons(
+                _by_horizon(rng, 0.5, (1, 2)), _by_horizon(rng, 1.5, (1, 2)), horizons=(1, 1)
+            )
+
+    def test_no_horizon_raises(self) -> None:
+        with pytest.raises(ValueError, match="hold no horizon"):
+            compare_horizons({}, {})
+
+    @pytest.mark.parametrize(
+        ("bad", "error"),
+        [(1.5, ValueError), (True, TypeError), ("1", TypeError), (-2, ValueError)],
+    )
+    def test_a_horizon_that_is_not_one_raises(self, bad: object, error: type) -> None:
+        rng = np.random.default_rng(42)
+        errors_1 = {bad: rng.normal(0, 0.5, 100)}
+        errors_2 = {bad: rng.normal(0, 1.5, 100)}
+        with pytest.raises(error):
+            compare_horizons(errors_1, errors_2)  # type: ignore[arg-type]
+
+    def test_a_number_for_horizons_raises(self) -> None:
+        rng = np.random.default_rng(42)
+        with pytest.raises(TypeError, match="a sequence of horizons"):
+            compare_horizons(rng.normal(0, 0.5, 100), rng.normal(0, 1.5, 100), horizons=4)  # type: ignore[arg-type]
+
+    def test_numpy_and_float_horizons_become_integers(self) -> None:
+        rng = np.random.default_rng(42)
+        errors_1 = {np.int64(1): rng.normal(0, 0.5, 100), 4.0: rng.normal(0, 0.5, 100)}
+        errors_2 = {1: rng.normal(0, 1.5, 100), np.int32(4): rng.normal(0, 1.5, 100)}
+
+        result = compare_horizons(errors_1, errors_2)  # type: ignore[arg-type]
+
+        assert result.horizons == (1, 4)
+        assert all(type(h) is int for h in result.horizons)
 
 
 class TestMultiModelHorizonResult:
@@ -2961,30 +3085,29 @@ class TestCompareModelsHorizons:
         n = 100
 
         errors = {
-            "Good": rng.normal(0, 0.5, n),
-            "Medium": rng.normal(0, 1.0, n),
-            "Bad": rng.normal(0, 1.5, n),
+            "Good": _by_horizon(rng, 0.5, (1, 2, 4), n),
+            "Medium": _by_horizon(rng, 1.0, (1, 2, 4), n),
+            "Bad": _by_horizon(rng, 1.5, (1, 2, 4), n),
         }
 
-        result = compare_models_horizons(errors, horizons=(1, 2, 4))
+        result = compare_models_horizons(errors)
 
         assert isinstance(result, MultiModelHorizonResult)
         assert result.horizons == (1, 2, 4)
         assert result.model_names == ("Good", "Medium", "Bad")
 
     def test_default_horizons(self) -> None:
-        """Default horizons should be (1, 2, 3, 4)."""
+        """By default the horizons of the mappings, in increasing order."""
         rng = np.random.default_rng(42)
-        n = 100
 
         errors = {
-            "A": rng.normal(0, 0.5, n),
-            "B": rng.normal(0, 1.5, n),
+            "A": _by_horizon(rng, 0.5, (3, 1, 2)),
+            "B": _by_horizon(rng, 1.5, (2, 3, 1)),
         }
 
         result = compare_models_horizons(errors)
 
-        assert result.horizons == (1, 2, 3, 4)
+        assert result.horizons == (1, 2, 3)
 
     def test_pairwise_results_per_horizon(self) -> None:
         """Should have MultiModelComparisonResult for each horizon."""
@@ -2992,11 +3115,11 @@ class TestCompareModelsHorizons:
         n = 100
 
         errors = {
-            "A": rng.normal(0, 0.5, n),
-            "B": rng.normal(0, 1.5, n),
+            "A": _by_horizon(rng, 0.5, (1, 4), n),
+            "B": _by_horizon(rng, 1.5, (1, 4), n),
         }
 
-        result = compare_models_horizons(errors, horizons=(1, 4))
+        result = compare_models_horizons(errors)
 
         assert 1 in result.pairwise_by_horizon
         assert 4 in result.pairwise_by_horizon
@@ -3009,12 +3132,12 @@ class TestCompareModelsHorizons:
         n = 150
 
         errors = {
-            "Best": rng.normal(0, 0.2, n),  # Clearly best
-            "Medium": rng.normal(0, 1.0, n),
-            "Worst": rng.normal(0, 2.0, n),
+            "Best": _by_horizon(rng, 0.2, (1, 2, 4), n),  # Clearly best
+            "Medium": _by_horizon(rng, 1.0, (1, 2, 4), n),
+            "Worst": _by_horizon(rng, 2.0, (1, 2, 4), n),
         }
 
-        result = compare_models_horizons(errors, horizons=(1, 2, 4))
+        result = compare_models_horizons(errors)
 
         # Best model should win at all horizons
         assert result.consistent_best == "Best"
@@ -3057,6 +3180,46 @@ class TestCompareModelsHorizons:
             for dm_result in comp.pairwise_results.values():
                 assert dm_result.loss == "absolute"
 
+    def test_each_horizon_is_compare_multiple_models_on_its_errors(self) -> None:
+        """#118: at each horizon, the comparison of that horizon's errors."""
+        rng = np.random.default_rng(118)
+        errors = {
+            name: {h: rng.normal(0, scale + 0.1 * h, 150 - h) for h in (1, 4, 12)}
+            for name, scale in (("A", 0.9), ("B", 1.0), ("C", 1.3))
+        }
+
+        result = compare_models_horizons(errors)
+
+        for h in (1, 4, 12):
+            alone = compare_multiple_models({name: errors[name][h] for name in errors}, h=h)
+            got = result.pairwise_by_horizon[h]
+            assert got.best_model == alone.best_model
+            for pair, dm_result in alone.pairwise_results.items():
+                assert got.pairwise_results[pair].pvalue == dm_result.pvalue
+
+    @pytest.mark.parametrize("horizons", [(1, 2, 4), None])
+    def test_arrays_for_several_horizons_or_none_raise(
+        self, horizons: tuple[int, ...] | None
+    ) -> None:
+        with pytest.raises(ValueError, match="one array each, the errors of one horizon"):
+            compare_models_horizons(
+                {"A": np.random.randn(50), "B": np.random.randn(50)}, horizons=horizons
+            )
+
+    def test_models_with_different_horizons_raise(self) -> None:
+        rng = np.random.default_rng(42)
+        with pytest.raises(ValueError, match="every model needs errors at the same horizons"):
+            compare_models_horizons(
+                {"A": _by_horizon(rng, 1.0, (1, 2)), "B": _by_horizon(rng, 1.0, (1, 3))}
+            )
+
+    def test_a_mapping_and_an_array_raise(self) -> None:
+        rng = np.random.default_rng(42)
+        with pytest.raises(TypeError, match="map horizons to errors"):
+            compare_models_horizons(
+                {"A": _by_horizon(rng, 1.0, (1, 2)), "B": rng.normal(0, 1, 100)}
+            )
+
 
 class TestMultiHorizonIntegration:
     """Integration tests for multi-horizon comparison."""
@@ -3066,15 +3229,10 @@ class TestMultiHorizonIntegration:
         rng = np.random.default_rng(42)
         n = 100
 
-        errors_1 = rng.normal(0, 0.5, n)
-        errors_2 = rng.normal(0, 1.5, n)
+        errors_1 = _by_horizon(rng, 0.5, (1, 2, 4, 8), n)
+        errors_2 = _by_horizon(rng, 1.5, (1, 2, 4, 8), n)
 
-        result = compare_horizons(
-            errors_1,
-            errors_2,
-            horizons=(1, 2, 4, 8),
-            alternative="less",
-        )
+        result = compare_horizons(errors_1, errors_2, alternative="less")
 
         # Check all properties are accessible and have correct types
         assert isinstance(result.significant_horizons, list)
@@ -3091,14 +3249,14 @@ class TestMultiHorizonIntegration:
         n = 100
 
         # Create scenario: model advantage degrades with horizon
-        errors_model = rng.normal(0, 0.5, n)
-        errors_baseline = rng.normal(0, 1.2, n)
+        horizons = (1, 2, 4, 8, 12)
+        errors_model = {h: rng.normal(0, 0.5 + 0.06 * h, n) for h in horizons}
+        errors_baseline = _by_horizon(rng, 1.2, horizons, n)
 
         # Two-model comparison across horizons
         result = compare_horizons(
             errors_model,
             errors_baseline,
-            horizons=(1, 2, 4, 8, 12),
             alternative="less",
             model_1_name="Model",
             model_2_name="Baseline",
@@ -3120,16 +3278,12 @@ class TestMultiHorizonIntegration:
         n = 100
 
         errors = {
-            "ARIMA": rng.normal(0, 0.6, n),
-            "RF": rng.normal(0, 0.8, n),
-            "Naive": rng.normal(0, 1.2, n),
+            "ARIMA": _by_horizon(rng, 0.6, (1, 4, 12), n),
+            "RF": _by_horizon(rng, 0.8, (1, 4, 12), n),
+            "Naive": _by_horizon(rng, 1.2, (1, 4, 12), n),
         }
 
-        result = compare_models_horizons(
-            errors,
-            horizons=(1, 4, 12),
-            alpha=0.05,
-        )
+        result = compare_models_horizons(errors, alpha=0.05)
 
         # Should have results for all horizons
         assert len(result.pairwise_by_horizon) == 3

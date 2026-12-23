@@ -48,9 +48,10 @@ graph TD
 
 - **Comparing horizons with the errors of one horizon**
   - The errors of an h-step forecast are a different series for each h: compute them for each
-    horizon and call `dm_test(errors_1_h, errors_2_h, h=h)`
-  - `compare_horizons()` does not do this yet: it tests the one pair of series it is given at every
-    `h` (see its section below)
+    horizon and pass them by horizon, `compare_horizons({1: e1_h1, 4: e1_h4}, {1: e2_h1, 4: e2_h4})`,
+    which runs `dm_test(errors_1[h], errors_2[h], h=h)` at each
+  - Since 2.6.0 one pair of arrays with several horizons raises; release 2.5.0 tested that one
+    pair at every `h` (see its section below)
 
 **See Also**: [Example 03](../tutorials/examples_index.md#03-statistical-tests), [Example 13](../tutorials/examples_index.md#13-macro-gdp), [Example 18](../tutorials/examples_index.md#18-nested-dm-test-failure)
 
@@ -206,9 +207,10 @@ The CW test adjusts the DM test for the bias caused by estimating extra paramete
 
 ## Functions
 
-`dm_test`, `gw_test`, `cw_test`, `pt_test`, `compare_horizons` and `forecast_encompassing_test`
-take one-dimensional arrays, one value per observation. An array of another shape raises
-`ValueError`: two columns are not two tests, and a column against a flat array would broadcast.
+`dm_test`, `gw_test`, `cw_test`, `pt_test` and `forecast_encompassing_test` take one-dimensional
+arrays, one value per observation, and `compare_horizons` one such array for each horizon. An array
+of another shape raises `ValueError`: two columns are not two tests, and a column against a flat
+array would broadcast.
 
 ### `dm_test`
 
@@ -811,9 +813,13 @@ class MultiHorizonResult:
 | Property | Type | Description |
 |----------|------|-------------|
 | `significant_horizons` | `List[int]` | Horizons where p < alpha |
-| `first_insignificant_horizon` | `Optional[int]` | First h where significance is lost |
+| `first_insignificant_horizon` | `Optional[int]` | First h, in increasing order, where p ≥ alpha |
 | `best_horizon` | `int` | Horizon with smallest p-value |
 | `degradation_pattern` | `str` | "consistent" \| "degrading" \| "none" \| "irregular" |
+
+The tests of the horizons are separate tests, not adjusted for their number, and these properties
+describe their p-values. A horizon where the test does not reject is not evidence that model 1 has
+lost its advantage there: a small advantage, or few errors, also gives a large p-value.
 
 **Methods**:
 
@@ -828,23 +834,23 @@ class MultiHorizonResult:
 
 ### `compare_horizons`
 
-Run the DM test on one pair of error series with the settings of several horizons.
+Run the DM test at each horizon, on the errors of that horizon: `errors_1[h]` and `errors_2[h]`
+are the errors of the two models' forecasts made `h` periods ahead, and the result at `h` is
+`dm_test(errors_1[h], errors_2[h], h=h)`.
 
-```{warning}
-Known issue ([#118](https://github.com/brandon-behring/temporalcv/issues/118)). The function takes
-one pair of error series and tests that same pair at every `h`; only the bandwidth and the
-small-sample factor change with `h`. The errors of an h-step forecast are a different series for
-each h, so the result is not a comparison across horizons, and a "degrading" pattern or a first
-insignificant horizon can come from one series alone. Until this is changed, compute the errors of
-each horizon and call `dm_test(errors_1_h, errors_2_h, h=h)` for each. `compare_models_horizons`
-has the same loop.
+```{versionchanged} 2.6.0
+`errors_1` and `errors_2` map each horizon to its errors, and `horizons` defaults to their
+horizons ([#118](https://github.com/brandon-behring/temporalcv/issues/118)). Release 2.5.0 took one
+pair of error series and tested that same pair at every `h`, changing only the bandwidth and the
+small-sample factor, so that a "degrading" pattern or a first insignificant horizon could come from
+one series alone. One pair of arrays now raises unless `horizons` names one horizon.
 ```
 
 ```python
 def compare_horizons(
-    errors_1: np.ndarray,
-    errors_2: np.ndarray,
-    horizons: Sequence[int] = (1, 2, 3, 4),
+    errors_1: Mapping[int, ArrayLike] | ArrayLike,
+    errors_2: Mapping[int, ArrayLike] | ArrayLike,
+    horizons: Sequence[int] | None = None,
     *,
     loss: Literal["squared", "absolute"] = "squared",
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
@@ -860,9 +866,9 @@ def compare_horizons(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `errors_1` | `np.ndarray` | required | Errors from model 1 (candidate) |
-| `errors_2` | `np.ndarray` | required | Errors from model 2 (baseline) |
-| `horizons` | `Sequence[int]` | `(1, 2, 3, 4)` | Forecast horizons to test |
+| `errors_1` | `Mapping[int, ArrayLike]` | required | Errors of model 1 (candidate) at each horizon; one array is the errors of the one horizon `horizons` names |
+| `errors_2` | `Mapping[int, ArrayLike]` | required | Errors of model 2 (baseline), at the same horizons |
+| `horizons` | `Sequence[int] \| None` | `None` | Horizons to test, in the order of the result; by default those of the mappings, in increasing order |
 | `loss` | `str` | `"squared"` | Loss function for DM test |
 | `alternative` | `str` | `"two-sided"` | Alternative hypothesis |
 | `alpha` | `float` | `0.05` | Significance level |
@@ -873,21 +879,31 @@ def compare_horizons(
 
 **Returns**: `MultiHorizonResult`
 
+**Raises**: `ValueError` if one array each is given with several horizons or none, the mappings
+hold different horizons, `horizons` is empty, names a horizon twice or one the mappings do not
+hold, or a horizon is below 1; `TypeError` if one argument is a mapping and the other is not, or a
+horizon is not a whole number.
+
 **Example**:
 
 ```python
+import numpy as np
 from temporalcv import compare_horizons
 
-# Compare model to baseline across horizons
+rng = np.random.default_rng(0)
+horizons = (1, 2, 4, 8, 12)
+# The errors of each horizon: the model's grow with h, the baseline's do not
+model_errors = {h: rng.normal(0.0, 0.6 + 0.08 * h, 200) for h in horizons}
+baseline_errors = {h: rng.normal(0.0, 1.0, 200) for h in horizons}
+
 result = compare_horizons(
     model_errors, baseline_errors,
-    horizons=(1, 2, 4, 8, 12),
     alternative="less",  # Test if model is better
 )
 
-print(result.significant_horizons)      # [1, 2, 4]
-print(result.first_insignificant_horizon)  # 8
-print(result.degradation_pattern)       # "degrading"
+print(result.significant_horizons)         # [1, 2]
+print(result.first_insignificant_horizon)  # 4
+print(result.degradation_pattern)          # degrading
 
 # Print results table
 print(result.to_markdown())
@@ -897,10 +913,10 @@ print(result.to_markdown())
 
 | Pattern | Definition |
 |---------|------------|
-| `consistent` | All horizons significant OR all insignificant |
-| `degrading` | P-values increase with horizon (advantage fades) |
+| `consistent` | All horizons significant |
+| `degrading` | p-values increase with the horizon, with one decrease allowed |
 | `none` | No significant horizons |
-| `irregular` | Non-monotonic pattern (>1 violation) |
+| `irregular` | More than one decrease |
 
 ---
 
@@ -928,12 +944,14 @@ class MultiModelHorizonResult:
 
 ### `compare_models_horizons`
 
-Compare multiple models across multiple horizons.
+Compare several models at each horizon, on the errors of that horizon: at `h`, the result is
+`compare_multiple_models` on the errors of every model at `h`, pairwise DM tests with Holm's
+correction. Changed in 2.6.0, as `compare_horizons`.
 
 ```python
 def compare_models_horizons(
-    errors_dict: Dict[str, np.ndarray],
-    horizons: Sequence[int] = (1, 2, 3, 4),
+    errors_dict: Mapping[str, Mapping[int, ArrayLike] | ArrayLike],
+    horizons: Sequence[int] | None = None,
     *,
     loss: Literal["squared", "absolute"] = "squared",
     alpha: float = 0.05,
@@ -945,10 +963,10 @@ def compare_models_horizons(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `errors_dict` | `Dict[str, np.ndarray]` | required | Model name → error array |
-| `horizons` | `Sequence[int]` | `(1, 2, 3, 4)` | Forecast horizons to test |
+| `errors_dict` | `Mapping[str, Mapping[int, ArrayLike]]` | required | Model name → its errors at each horizon; arrays are the errors of the one horizon `horizons` names |
+| `horizons` | `Sequence[int] \| None` | `None` | Horizons to test; by default those of the mappings, in increasing order |
 | `loss` | `str` | `"squared"` | Loss function |
-| `alpha` | `float` | `0.05` | Significance level |
+| `alpha` | `float` | `0.05` | Family-wise level of the comparisons at each horizon |
 | `harvey_correction` | `bool` | `True` | Apply small-sample adjustment |
 
 **Returns**: `MultiModelHorizonResult`
@@ -956,19 +974,24 @@ def compare_models_horizons(
 **Example**:
 
 ```python
+import numpy as np
 from temporalcv import compare_models_horizons
 
-# Compare multiple models across horizons
-result = compare_models_horizons(
-    {"ARIMA": arima_errors, "RF": rf_errors, "Naive": naive_errors},
-    horizons=(1, 4, 12),
-)
+rng = np.random.default_rng(1)
+horizons = (1, 4, 12)
+errors = {
+    "ARIMA": {h: rng.normal(0.0, 0.7 + 0.03 * h, 200) for h in horizons},
+    "RF": {h: rng.normal(0.0, 0.6 + 0.06 * h, 200) for h in horizons},
+    "Naive": {h: rng.normal(0.0, 1.0, 200) for h in horizons},
+}
+
+result = compare_models_horizons(errors)
 
 # Check if one model consistently wins
 if result.consistent_best:
     print(f"Consistent winner: {result.consistent_best}")
 else:
-    print("Best model varies by horizon:")
+    print("Best model varies by horizon:")  # here: ARIMA at 1 and 4, Naive at 12
     for h, model in result.best_model_by_horizon.items():
         print(f"  h={h}: {model}")
 ```

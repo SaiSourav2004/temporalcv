@@ -133,10 +133,10 @@ Ensuring models are tested across market conditions. Demonstrates:
 ### 09: Multi-Horizon
 **File**: [`examples/09_multi_horizon.py`](../../examples/09_multi_horizon.py)
 
-Finding the predictability horizon. Demonstrates:
-- `compare_horizons()` for systematic horizon analysis
-- Decay of predictive power with horizon
-- Optimal horizon selection
+Comparing models at several horizons. Demonstrates:
+- Direct forecasting: one model per horizon, on features known at the origin
+- `compare_horizons()` and `compare_models_horizons()` on the errors of each horizon
+- Why the first horizon where the test does not reject marks no end of an advantage
 
 **When to use**: Determining how far ahead to forecast.
 

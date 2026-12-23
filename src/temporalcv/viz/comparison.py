@@ -61,8 +61,8 @@ class MetricComparisonDisplay(BaseDisplay):
 
     See Also
     --------
-    temporalcv.compare.compare_horizons : Compare across horizons.
-    temporalcv.compare.compare_models : Compare model performance.
+    temporalcv.statistical_tests.compare_horizons : Compare two models at several horizons.
+    temporalcv.compare.run_comparison : Compare model performance.
 
     Examples
     --------

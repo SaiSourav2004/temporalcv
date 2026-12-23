@@ -55,6 +55,7 @@ _E1 = _RNG.standard_normal(80)
 _E2 = _RNG.standard_normal(80)
 _Y = _RNG.standard_normal(80)
 _MODELS = {"a": _E1, "b": _E2}
+_BY_H1, _BY_H2 = {1: _E1, 2: _E2}, {1: _E2, 2: _E1}  # errors at horizons 1 and 2
 _X = _RNG.standard_normal((80, 2))
 _VOLATILITY = np.abs(_E2) + 0.5
 _PROBABILITY = np.linspace(0.05, 0.95, 80)
@@ -105,19 +106,19 @@ CALLS: dict[tuple[str, str, str], Callable[[Any], object]] = {
         "loss",
     ): lambda v: st.compare_multiple_models(_MODELS, loss=v),
     ("temporalcv.statistical_tests", "compare_horizons", "alternative"): lambda v: (
-        st.compare_horizons(_E1, _E2, horizons=(1, 2), alternative=v)
+        st.compare_horizons(_BY_H1, _BY_H2, alternative=v)
     ),
     ("temporalcv.statistical_tests", "compare_horizons", "loss"): lambda v: st.compare_horizons(
-        _E1, _E2, horizons=(1, 2), loss=v
+        _BY_H1, _BY_H2, loss=v
     ),
     ("temporalcv.statistical_tests", "compare_horizons", "variance_method"): lambda v: (
-        st.compare_horizons(_E1, _E2, horizons=(1, 2), variance_method=v)
+        st.compare_horizons(_BY_H1, _BY_H2, variance_method=v)
     ),
     (
         "temporalcv.statistical_tests",
         "compare_models_horizons",
         "loss",
-    ): lambda v: st.compare_models_horizons(_MODELS, horizons=(1, 2), loss=v),
+    ): lambda v: st.compare_models_horizons({"a": _BY_H1, "b": _BY_H2}, loss=v),
     ("temporalcv.statistical_tests", "reality_check_test", "loss"): lambda v: st.reality_check_test(
         _E1, {"b": _E2}, loss=v, n_bootstrap=20, random_state=0
     ),

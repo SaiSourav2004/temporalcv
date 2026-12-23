@@ -231,6 +231,25 @@ For the three tests delegated to arch, the scripts and their outputs are in
 
 ### Fixed
 
+- **`compare_horizons` and `compare_models_horizons` test each horizon on its own errors**
+  ([#118](https://github.com/brandon-behring/temporalcv/issues/118); audit of 2026-12-08, 04
+  STAT-08). Release 2.5.0 took one pair of error series, or one array per model, and ran the test
+  on it at every horizon. Only the HAC bandwidth and the small-sample factor changed with `h`, so
+  that a "degrading" pattern or a first insignificant horizon came from one series alone: in the
+  audit's case, p-values from 0.0212 at h = 1 to 0.0796 at h = 12 from identical data, and a first
+  insignificant horizon above 1 in 47 of 400 seeds. The errors of each model now map each horizon
+  to its errors, `{1: errors_h1, 4: errors_h4}`, and the result at `h` is
+  `dm_test(errors_1[h], errors_2[h], h=h)`, or `compare_multiple_models` on the errors of `h`.
+  - `horizons` defaults to the horizons of the mappings, in increasing order; given, it selects
+    and orders them. The default `(1, 2, 3, 4)` is gone with the call it served.
+  - One array each with several horizons, or with none, raises `ValueError`, which names the
+    mapping to pass. One array each with one horizon is the test at that horizon, as before.
+  - The mappings must hold the same horizons; a horizon must be a whole number, at least 1, and
+    `horizons` must not name one twice or one the mappings lack.
+  - `MultiHorizonResult.to_markdown()` labels the first horizon where the test does not reject
+    "First horizon not significant", not "Predictability horizon": a test that does not reject is
+    not evidence that an advantage is gone.
+
 - **The quadratic spectral kernel weighs every lag**
   ([#89](https://github.com/brandon-behring/temporalcv/issues/89); audit of 2026-12-08).
   `long_run_covariance`, `newey_west_se` and `newey_west_covariance` with
@@ -657,6 +676,16 @@ For the three tests delegated to arch, the scripts and their outputs are in
     another key or none. `list_checkpoints` names each dataset once, in sorted order.
 
 ### Documentation
+
+- **Example 09 forecasts each horizon**
+  ([#118](https://github.com/brandon-behring/temporalcv/issues/118)). It trains one model per
+  horizon on features known at the origin, every horizon forecasting the same test periods, and
+  passes the errors of each horizon to `compare_horizons` and `compare_models_horizons`; it passed
+  one-step errors before. Its series had an AR coefficient of 0.8 and a seasonal one of 0.3, which
+  sum to more than 1, so that the series grew without bound; the seasonal coefficient is 0.15.
+  `docs/api/statistical_tests.md`, the multi-horizon and lag-selection tutorials and
+  `SPECIFICATION.md` §3.7 show the new input. Their tables of patterns said that "consistent"
+  includes "all insignificant", which the code calls "none".
 
 - **Examples 14 and 19 lag their features by the forecast horizon**
   ([#177](https://github.com/brandon-behring/temporalcv/issues/177)). Both said that the gap of

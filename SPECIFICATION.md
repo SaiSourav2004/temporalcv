@@ -307,11 +307,11 @@ the stated sign. The test is valid for one-step forecasts only.
 
 ### 3.7 Multi-Horizon Comparison [T1]
 
-Compare models across multiple forecast horizons to identify the "predictability horizon" — the forecast horizon beyond which a model's advantage disappears.
+Compare models at several forecast horizons, each on its own errors: the errors of every model map each horizon to the errors of its forecasts made that many periods ahead, and the result at `h` is the DM test (or the comparison of several models) on the errors of `h`. The tests of the horizons are separate and not adjusted for their number; the first horizon where the test does not reject describes the p-values, not a horizon beyond which a model's advantage disappears.
 
 | Parameter | Default | Reference |
 |-----------|---------|-----------|
-| `horizons` | (1, 2, 3, 4) | Default horizon range |
+| `horizons` | None | The horizons of the errors, which map each horizon to its errors |
 | `alpha` | 0.05 | Significance level |
 | `harvey_correction` | True | Small-sample adjustment |
 | `variance_method` | "hac" | HAC or self-normalized |
@@ -323,10 +323,10 @@ Compare models across multiple forecast horizons to identify the "predictability
 **Degradation Patterns** (from `MultiHorizonResult.degradation_pattern`):
 | Pattern | Definition |
 |---------|------------|
-| `consistent` | All horizons significant or all insignificant |
-| `degrading` | P-values increase with horizon (advantage fades) |
+| `consistent` | All horizons significant |
+| `degrading` | p-values increase with the horizon, with one decrease allowed |
 | `none` | No significant horizons |
-| `irregular` | Non-monotonic pattern (>1 violation) |
+| `irregular` | More than one decrease |
 
 **Key Metrics**:
 - `significant_horizons`: List of h where p < alpha
